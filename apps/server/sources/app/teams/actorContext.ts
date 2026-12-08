@@ -152,7 +152,8 @@ export async function readActiveTeamMembershipsInTx(
     }
     const pairs = [...requested].flatMap(([teamId, accounts]) => [...accounts].map(accountId => ({ teamId, accountId })));
     const active = new Map<string, Set<string>>();
-    for (const memberships of portableQueryChunks({ values: pairs, bindingsPerValue: 2, fixedBindings: 2 })) {
+    // Two status predicates plus the bind slots Prisma needs to emit the SQLite query.
+    for (const memberships of portableQueryChunks({ values: pairs, bindingsPerValue: 2, fixedBindings: 4 })) {
         const rows = await tx.teamMembership.findMany({
             where: { OR: [...memberships], status: TeamMembershipStatus.active, account: { status: AccountStatus.active } },
             select: { teamId: true, accountId: true },
