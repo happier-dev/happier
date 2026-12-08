@@ -20,6 +20,7 @@ import {
   normalizeHappierSpinnerStyleId,
   isHappierSpinnerStyleId,
   normalizeHappierSpinnerTiming,
+  dotSpinnerPass,
   type DotSpinnerStyleId,
   type HappierSpinnerTiming,
 } from './spinnerStyles.js';
@@ -191,5 +192,19 @@ describe('dot spinner frames', () => {
         expect(Math.abs(series[frame]! - series[frame - 1]!)).toBeLessThan(0.1);
       }
     }
+  });
+
+  it('measures one pass of a resting style: its loop as played and how long its light takes from the foot to the top-right', () => {
+    // The Wave's light reaches the top-right dot four 110 ms diagonals after the foot.
+    const normal = dotSpinnerPass('wave', DEFAULT);
+    expect(normal.crossingMs).toBeCloseTo(440, 0);
+    expect(normal.loopMs).toBeCloseTo(getDotSpinnerFrames('wave', DEFAULT).cycleMs, 0);
+    const slow = dotSpinnerPass('wave', { speed: 'slow', pause: 'short' });
+    expect(slow.crossingMs).toBeCloseTo(440 / 0.75, 0);
+    expect(slow.loopMs).toBeCloseTo(804 / 0.75 + 200, 0);
+    // The pause lengthens the loop, never the crossing.
+    const long = dotSpinnerPass('wave', { speed: 'slow', pause: 'long' });
+    expect(long.crossingMs).toBe(slow.crossingMs);
+    expect(long.loopMs - slow.loopMs).toBeCloseTo(300, 6);
   });
 });

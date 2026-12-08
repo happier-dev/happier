@@ -5,7 +5,7 @@ import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
 import { createLoadingMarkScene, loadingMarkRadius, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
 import type { GlyphMotion, GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
-import { loadingMarkColour, loadingMarkInk } from '@/components/atmosphere/moments/planetMomentTimeline';
+import { loadingMarkColour, loadingMarkInk, loadingMarkRhythm } from '@/components/atmosphere/moments/planetMomentTimeline';
 import type { LoadingMarkInk } from '@happier-dev/brand/glyph-scene';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -160,7 +160,7 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
   const originRef = React.useRef<{ cx: number; cy: number; R: number } | undefined>(undefined);
   originRef.current = appearIn ? { cx: box.width / 2, cy: box.height / 2, R: loadingMarkRadius } : undefined;
   const scene = React.useMemo<GlyphSurfaceProps['scene']>(() => {
-    const load = createLoadingMarkScene();
+    const load = createLoadingMarkScene(loadingMarkRhythm);
     const leaveS = motionTokens.atmosphere.leaveFadeMs / 1_000;
     let startedAt: number | null = null;
     let leftAt: number | null = null;
@@ -175,8 +175,10 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
         // The renderer's clock is the performance clock in seconds (the `sequence` motion's default).
         if (appearIn && origin) publishLaunchCurtainMark({ decodeStartMs: startedAt * 1_000, origin });
       }
-      // Appearing in, the decode starts on the renderer's own clock at its first frame after the grace.
-      return appearIn ? load(seconds, origin, 1, startedAt, tone) : load(seconds - startedAt, undefined, 1, undefined, tone);
+      // Appearing in, the decode starts on the renderer's own clock at its first frame after the grace. The curtain's
+      // leave is its ready: the sweep in flight settles with the colour flowing in and no new pass starts.
+      return appearIn ? load(seconds, origin, 1, startedAt, tone, undefined, leftAt ?? undefined)
+        : load(seconds - startedAt, undefined, 1, undefined, tone, undefined, leftAt === null ? undefined : leftAt - startedAt);
     };
   }, [appearIn, ink]);
   const motion = graceElapsed ? liveLoadingMotion : waitingForGrace;

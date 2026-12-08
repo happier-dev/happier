@@ -12,6 +12,7 @@ import {
   loadingMarkLayers,
   loadingMarkOrigin,
   loadingMarkPhase,
+  loadingMarkRhythm,
   type LoadingMarkPhase,
   type PlanetMomentOrigin,
   type PlanetMomentTarget,
@@ -272,7 +273,7 @@ function HomeLoadingGlyph(props: Readonly<{
   React.useEffect(() => {
     if (ready && phase.current.kind !== 'landed') onStage('resolving', false, still);
   }, [onStage, ready, still]);
-  const loadingScene = React.useMemo(createLoadingMarkScene, []);
+  const loadingScene = React.useMemo(() => createLoadingMarkScene(loadingMarkRhythm), []);
   // Grey in the theme's ink while loading; the brand's colour flows in on ready.
   const ink = loadingMarkInk(useUnistyles().theme);
   const scene = React.useCallback((_seconds: number, readiness?: GlyphSurfaceReadiness) => {

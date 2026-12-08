@@ -654,3 +654,109 @@ test('flying and floating glyphs are ramp characters: dense in open space, the b
     assert.equal(flying.length, cells.length);
     flying.forEach((sprite, n) => assert.equal(sprite.tile, cells[n].tile - glyphRampFirstTile, `glyph ${n}`));
 });
+
+// The Loading mark's sweep (owner, 2026-12-08): one soft crest from the foot to the top-right corner, on the small
+// loader's rhythm, which the app passes in (the loader's Wave at Slow with its Short pause: a 1.272 s loop whose light
+// crosses its grid in 440 ms / 0.75).
+const slowWave = { loopS: 1.272, crossingS: 0.44 / 0.75 };
+const sweepOf = (layers) => layers[0].sweep;
+const unswept = (layer) => ({ ...layer, sweep: undefined });
+
+test('the Loading mark sweeps on the rhythm it is given: first crest right behind the decode front, then one per loop', async () => {
+    const { createLoadingMarkScene, loadingMarkSweepFootS } = await import('./glyph-scene.mjs');
+    const decodeFrom = 0.25;
+    const plain = createLoadingMarkScene();
+    for (let t = 0; t < 6; t += 0.05) assert.equal(sweepOf(plain(t, undefined, 1, decodeFrom)), undefined, 'no rhythm, no sweep');
+    const scene = createLoadingMarkScene(slowWave);
+    // The first crest's centre reaches the foot `loadingMarkSweepFootS` into the decode, while the front is half way.
+    const atFoot = sweepOf(scene(decodeFrom + loadingMarkSweepFootS, undefined, 1, decodeFrom));
+    assert.ok(Math.abs(atFoot.centre) < 1e-9, `centre ${atFoot.centre} at the foot`);
+    assert.ok(loadingMarkSweepFootS < 0.8 / 2 + 0.01, 'the first crest crosses the half-built mark');
+    assert.equal(sweepOf(scene(decodeFrom, undefined, 1, decodeFrom)), undefined, 'nothing before the mark has begun to decode');
+    // The centre moves one diagonal per crossing, whatever the rhythm says the crossing is.
+    for (const rhythm of [slowWave, { loopS: 1.0, crossingS: 0.44 }]) {
+        const s = createLoadingMarkScene(rhythm);
+        const a = sweepOf(s(decodeFrom + loadingMarkSweepFootS, undefined, 1, decodeFrom)).centre;
+        const b = sweepOf(s(decodeFrom + loadingMarkSweepFootS + 0.2, undefined, 1, decodeFrom)).centre;
+        assert.ok(Math.abs((b - a) - 0.2 / rhythm.crossingS) < 1e-9, `${rhythm.crossingS}: crosses at the loader's speed`);
+    }
+    // One pass per loop, the same crest each time.
+    for (let t = 0.7; t < 2.5; t += 0.1) {
+        const now = sweepOf(scene(t, undefined, 1, decodeFrom));
+        const later = sweepOf(scene(t + 2 * slowWave.loopS, undefined, 1, decodeFrom));
+        assert.deepEqual({ ...later, centre: 0 }, { ...now, centre: 0 }, `periodic at ${t.toFixed(2)} s`);
+        assert.ok(Math.abs(later.centre - now.centre) < 1e-9);
+    }
+});
+
+test('on ready the pass in flight fades out within the settle and no new pass starts', async () => {
+    const { createLoadingMarkScene, loadingMarkSweepFootS, loadingMarkSweepSettleS, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const scene = createLoadingMarkScene(slowWave);
+    const firstPass = loadingMarkSweepFootS - 0.19 * 1.6 * slowWave.crossingS;
+    const readyS = firstPass + 3 * slowWave.loopS + 0.3;
+    const at = (t) => sweepOf(scene(t, undefined, 1, 0, undefined, undefined, readyS));
+    assert.equal(at(readyS - 0.01).amp, 1, 'in full until ready');
+    const mid = at(readyS + loadingMarkSweepSettleS / 2);
+    assert.ok(mid.amp > 0 && mid.amp < 1, `settling (${mid.amp})`);
+    for (let t = readyS + loadingMarkSweepSettleS; t < readyS + 3 * slowWave.loopS; t += 0.02) assert.equal(at(t), undefined, `nothing at ${t.toFixed(2)} s`);
+    // Ready just before a pass would start: that pass never enters.
+    const nextPass = firstPass + 4 * slowWave.loopS;
+    const late = (t) => sweepOf(scene(t, undefined, 1, 0, undefined, undefined, nextPass - 0.01));
+    for (let t = nextPass; t < nextPass + slowWave.loopS; t += 0.02) assert.equal(late(t), undefined, `no new pass at ${t.toFixed(2)} s`);
+    // Once settled the frame is the mark's own.
+    const t = readyS + 0.5;
+    const settled = scene(t, undefined, 1, 0, undefined, undefined, readyS);
+    assert.deepEqual(loadingDraw(settled, loadingMarkSize, t, 'dark'), loadingDraw(createLoadingMarkScene()(t, undefined, 1, 0), loadingMarkSize, t, 'dark'));
+});
+
+test('reduce motion keeps the Still frame: no sweep at the first moment', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    for (const theme of ['dark', 'light']) {
+        const swept = createLoadingMarkScene(slowWave)(0);
+        assert.equal(sweepOf(swept), undefined);
+        assert.deepEqual(loadingDraw(swept, loadingMarkSize, 0, theme), loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme));
+    }
+});
+
+test('the crest is dense and retyping at its centre, thins to nothing at its edge, and lifts the halo only softly', async () => {
+    const { createLoadingMarkScene, loadingMarkSweepFootS, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const scene = createLoadingMarkScene(slowWave);
+    const span = 1.45 * origin.R * Math.SQRT2;
+    const uOf = ({ x, y }) => ((x - origin.cx) - (y - origin.cy)) / (2 * span) + 0.5;
+    let centreCells = 0, centreChanged = 0, centreStep = 0, edgeCells = 0, haloLift = 0, haloSeen = 0;
+    for (const theme of ['dark', 'light']) for (const k of [0.4, 0.5, 0.6]) {
+        const t = loadingMarkSweepFootS + (0.19 * 1.6 + k) * slowWave.crossingS + 1;
+        const [planet] = scene(t, origin, 1, 0);
+        const centre = planet.sweep.centre;
+        const all = (tile) => isRamp(tile) || tile === glyphLatticeTile;
+        const lit = spritesOf(loadingDraw([planet], loadingMarkSize, t, theme), all);
+        const rest = spritesOf(loadingDraw([unswept(planet)], loadingMarkSize, t, theme), all);
+        assert.equal(lit.length, rest.length, 'the crest adds and drops no cell');
+        lit.forEach((cell, n) => {
+            const before = rest[n];
+            const d = Math.abs(uOf(cell) - centre);
+            if (d > 0.19 * 1.6) {
+                edgeCells++;
+                assert.deepEqual(cell, before, `untouched past the crest's edge (d ${d.toFixed(2)})`);
+                return;
+            }
+            if (cell.tile === glyphLatticeTile) {
+                if (markDepth(origin, cell.x, cell.y) < -0.2 && d < 0.05) {
+                    haloSeen++;
+                    haloLift = Math.max(haloLift, cell.alpha / Math.max(1, before.alpha));
+                }
+                return;
+            }
+            if (d < 0.04) {
+                centreCells++;
+                if (cell.tile !== before.tile) centreChanged++;
+                centreStep += cell.tile - before.tile;
+            }
+        });
+    }
+    assert.ok(edgeCells > 100, `${edgeCells} cells past the edge`);
+    assert.ok(centreCells > 20 && centreChanged / centreCells > 0.7, `${centreChanged} of ${centreCells} centre cells changed`);
+    assert.ok(centreStep / centreCells > 1.5, `centre cells denser by ${(centreStep / centreCells).toFixed(2)} steps`);
+    assert.ok(haloSeen > 0 && haloLift > 1.05 && haloLift <= 1 + 2.2 * 0.25 + 0.05, `halo lift ×${haloLift.toFixed(2)}`);
+});

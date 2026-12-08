@@ -38,7 +38,23 @@ export type PlanetGlyphOptions = Readonly<{
     turn?: number;
     /** The body looked at cell by cell (re-shaded every frame while set); see `GlyphCellLook`. */
     cells?: GlyphCellLook;
+    /** The Loading mark's sweep this frame (set by `createLoadingMarkScene`); see `LoadingMarkSweep`. */
+    sweep?: LoadingMarkSweep;
 }>;
+/**
+ * The Loading mark's crest this frame: its `centre` along the mark's diagonal (0 the foot, 1 the top-right), its
+ * strength `amp` (1 while loading, settling to 0 after ready), the retype `step` it is on, and the mark's resting `R`.
+ */
+export type LoadingMarkSweep = Readonly<{ centre: number; amp: number; step: number; R: number }>;
+/**
+ * The small loader's pass, from its owner (`@happier-dev/plugin-ui` spinner styles): how long one loop lasts and how
+ * long its light takes to cross from the foot to the top-right corner, in seconds.
+ */
+export type LoadingMarkRhythm = Readonly<{ loopS: number; crossingS: number }>;
+/** The first sweep's centre reaches the mark's foot this long into its decode. */
+export const loadingMarkSweepFootS: number;
+/** On ready the sweep in flight settles out over this; no new pass starts. */
+export const loadingMarkSweepSettleS: number;
 /**
  * One body cell's look, called for every cell within the body's reach with its offset from the body's centre in radii
  * (before any turn). It may set `colour` (0 the layer's tone, 1 the brand's colour; a layer without a tone is already
@@ -168,11 +184,13 @@ export function loadingGatheringFlight(index: number, cycle: number, origin?: Pi
  * The Loading mark on its surface's clock: the Happier mark drawn as the glyph planet, breathing while digits gather
  * into it. The first moment is the Still frame (whole mark, no digit in flight); a mark that was not on screen passes
  * `decodeFromS`, the clock time from which it decodes in over `loadingMarkDecodeS`. `tone` greys it in the theme's
- * ink while loading and carries the brand's colour into it on ready; without one it is the colour mark.
+ * ink while loading and carries the brand's colour into it on ready; without one it is the colour mark. With a
+ * `rhythm` a soft crest sweeps it foot to top-right once per loop; `readyS` (clock time of ready) settles the pass in
+ * flight and starts no other.
  */
-export function createLoadingMarkScene(): (
+export function createLoadingMarkScene(rhythm?: LoadingMarkRhythm): (
     seconds: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, digitOpacity?: number, decodeFromS?: number,
-    tone?: GlyphTone, pose?: LoadingMarkPose,
+    tone?: GlyphTone, pose?: LoadingMarkPose, readyS?: number,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];
 export function frontGlyphLayer(options: FrontGlyphOptions): FrontGlyphLayer;
 /** Pre-positioned cells packed as CSS x, CSS y, atlas index, R, G, B, and opacity. */

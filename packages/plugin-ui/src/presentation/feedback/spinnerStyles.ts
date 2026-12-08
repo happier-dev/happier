@@ -347,3 +347,29 @@ export function happierSpinnerStyleTimingControls(styleId: HappierSpinnerStyleId
   if (styleId === 'classicRing') return { speed: false, pause: false };
   return { speed: true, pause: DOT_SPINNER_STYLES[styleId].loop === 'rests' };
 }
+
+/**
+ * One pass of a dot style as played at `timing`, for motion that keeps the loader's pace (the Loading mark's sweep):
+ * its loop (the motion at the speed, then the pause for a resting style) and how long its light takes to cross the
+ * grid, from the moment the foot dot peaks to the moment the top-right dot peaks, both in ms.
+ */
+export function dotSpinnerPass(styleId: DotSpinnerStyleId, timing: HappierSpinnerTiming): Readonly<{ loopMs: number; crossingMs: number }> {
+  const style = DOT_SPINNER_STYLES[styleId];
+  const rate = HAPPIER_SPINNER_SPEED_RATES[timing.speed];
+  const restMs = style.loop === 'rests' ? HAPPIER_SPINNER_PAUSE_MS[timing.pause] : 0;
+  const peakMs = (dot: SpinnerDot) => {
+    let best = -1;
+    let at = 0;
+    for (let tMs = 0; tMs < style.motionMs; tMs++) {
+      const value = style.opacity(dot, tMs);
+      if (value > best) {
+        best = value;
+        at = tMs;
+      }
+    }
+    return at;
+  };
+  const foot = style.dots.find((dot) => dot.col === 0 && dot.row === 2)!;
+  const corner = style.dots.find((dot) => dot.col === 2 && dot.row === 0)!;
+  return { loopMs: style.motionMs / rate + restMs, crossingMs: Math.max(1, peakMs(corner) - peakMs(foot)) / rate };
+}

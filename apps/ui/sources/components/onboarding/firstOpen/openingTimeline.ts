@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/brand/glyph-scene';
 import { welcomePlanetPose, type WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
+import { loadingMarkRhythm } from '@/components/atmosphere/moments/planetMomentTimeline';
 import { unauthShellLayoutFor } from '@/components/onboarding/unauthShell/useUnauthShellLayout';
 
 export const openingSceneSeconds = 3.17;
@@ -138,11 +139,13 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
     const landingSince = sinceAtZero + (firstLandingS + 0.25);
     const breathAt = (since: number) => loadingMarkRadiusAt({ R: 0 }, since);
     const markBase = markRadius - breathAt(landingSince);
-    const loadingMark = createLoadingMarkScene();
+    // The curtain's sweep carries on into a slow boot's opening and settles there: the opening is the mark's ready, so
+    // the pass in flight fades as the curtain's would and no new one starts (a fast boot, ready at 0, draws none).
+    const loadingMark = createLoadingMarkScene(loadingMarkRhythm);
     // Source cells come from the Loading mark itself, as it stands when the flyers land, so the opening never traces a
     // second mark: one source per body cell, with that cell's character.
     const landing = glyphFrame({ view: { w: width, h: height }, cell, dpr: 1, theme,
-        layers: [loadingMark(landingSince, { cx: centre.x, cy: centre.y, R: markBase })[0]] }, { time: landingSince });
+        layers: [loadingMark(landingSince, { cx: centre.x, cy: centre.y, R: markBase }, 1, undefined, undefined, undefined, sinceAtZero)[0]] }, { time: landingSince });
     const markCells: number[] = [];
     landing.sprites.glyph.forEach((glyph, index) => {
         if (glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + glyphRampChars.length) markCells.push(index);
@@ -338,7 +341,7 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
             lookAt = seconds;
             const pose = seconds >= turnStart ? { turn: sine(progress(seconds, turnStart, turnEnd)), cells: look }
                 : looked && ink ? { cells: look } : undefined;
-            layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, 0, ink && { ink, colour }, pose));
+            layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, 0, ink && { ink, colour }, pose, sinceAtZero));
         }
         const planetLayer = planet ? planetAt(seconds) : null;
         if (planetLayer) layers.push(planetLayer);

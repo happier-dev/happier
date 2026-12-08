@@ -8,7 +8,7 @@ import { createThemeHorizonGlyphSampler, themeHorizonGlyphCell } from '@happier-
 import { PairingQrMomentCanvas } from '@/components/auth/pairing/PairingQrMoment';
 import { GlyphSurface } from '@/components/atmosphere/glyph/GlyphSurface';
 import { sessionRippleLayer } from '@/components/atmosphere/sessionRipple';
-import { loadingMarkInk, loadingMarkLayers, loadingMarkOrigin, loadingMarkPhase } from '@/components/atmosphere/moments/planetMomentTimeline';
+import { loadingMarkInk, loadingMarkLayers, loadingMarkOrigin, loadingMarkPhase, loadingMarkRhythm } from '@/components/atmosphere/moments/planetMomentTimeline';
 import { darkTheme, lightTheme } from '@/theme';
 import { homeRiseFootFade } from '@/components/atmosphere/homePlanetPlacement';
 
@@ -32,7 +32,7 @@ export default function GlyphSpecimen() {
     const dark = theme === 'dark';
     const palette = dark ? 'dark' : 'light';
     const themeFrame = React.useMemo(createThemeHorizonGlyphSampler, []);
-    const loadingFrame = React.useMemo(createLoadingMarkScene, []);
+    const loadingFrame = React.useMemo(() => createLoadingMarkScene(loadingMarkRhythm), []);
     const layers = React.useMemo(() => {
         const geometry = horizonPlanetGeometry(pane, { phone: true });
         const options = { geometry, intensity: 'quiet', digits: true } as const;

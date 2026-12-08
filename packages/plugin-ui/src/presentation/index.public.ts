@@ -698,6 +698,7 @@ export {
   HAPPIER_SPINNER_PAUSE_IDS,
   HAPPIER_SPINNER_SPEED_IDS,
   HAPPIER_SPINNER_STYLE_IDS,
+  dotSpinnerPass,
   happierSpinnerStyleTimingControls,
   isHappierSpinnerStyleId,
   normalizeHappierSpinnerStyleId,

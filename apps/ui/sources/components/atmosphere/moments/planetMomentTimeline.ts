@@ -12,8 +12,10 @@ import {
   type createLoadingMarkScene,
   type GlyphLayer,
   type LoadingMarkInk,
+  type LoadingMarkRhythm,
   type PlanetGlyphLayer,
 } from '@happier-dev/brand/glyph-scene';
+import { dotSpinnerPass } from '@happier-dev/plugin-ui/presentation';
 import type { HomePane } from '../homePlanetPlacement';
 
 /**
@@ -62,6 +64,14 @@ export function loadingMarkColour(sinceReadyS: number, windowS: number = L4.RESO
   return Math.min(1, Math.max(0, sinceReadyS / windowS));
 }
 
+/**
+ * The Loading mark's sweep keeps the small loader's pace: its default Wave at Slow with the Short pause (owner,
+ * 2026-12-08: "we should have the slow rhythm"; Normal reads stressful on a mark this size). Fixed, not the person's
+ * loader speed setting, whose default is Normal.
+ */
+const slowWave = dotSpinnerPass('wave', { speed: 'slow', pause: 'short' });
+export const loadingMarkRhythm: LoadingMarkRhythm = { loopS: slowWave.loopMs / 1000, crossingS: slowWave.crossingMs / 1000 };
+
 /** What Home shows when Loading resolves: its resting planet or no planet. */
 export type PlanetMomentTarget =
   | Readonly<{ kind: 'planet'; layer: PlanetGlyphLayer; pane: HomePane }>
@@ -82,7 +92,7 @@ export function loadingMarkLayers(
   if (phase.kind === 'landed') return !phase.fast && target ? [target.layer] : [];
   if (phase.kind === 'assembly')
     return loading(phase.seconds, origin, phase.orbitOpacity, phase.decode ? L4.GRACE : undefined,
-      ink ? { ink, colour: phase.colour } : undefined);
+      ink ? { ink, colour: phase.colour } : undefined, undefined, phase.readyS);
   if (!target) return [];
   const [departing] = loading(phase.seconds, origin, 0, L4.GRACE);
   const from = departing.geometry;
@@ -123,6 +133,8 @@ export type LoadingMarkPhase =
       orbitOpacity: number;
       opacity: number;
       cover: number;
+      /** When the app was ready on this clock (the colour's own start); the sweep settles from it. */
+      readyS?: number;
     }>
   /** The mark travelling, scaling and opening into Home's planet at its placement; `k` is the spring's progress 0..1. */
   | Readonly<{ kind: 'travel'; k: number; cover: number; seconds: number; startS: number }>
@@ -162,13 +174,14 @@ export function loadingMarkPhase(
       orbitOpacity: options.toPlanet && after > 0 ? 1 - Math.min(1, after / L4.RESOLVE) : 1,
       opacity: 1,
       cover,
+      ...settled === null ? {} : { readyS: settled },
     };
   if (settled === null) return { kind: 'none' };
   if (!options.toPlanet) {
     // Home shows no planet: the whole mark stays centred and cross-fades away.
     const fade = after - L4.RESOLVE;
     if (fade >= CROSSFADE_S) return { kind: 'landed', fast: false };
-    return { kind: 'assembly', seconds, decode: true, colour: loadingMarkColour(after), orbitOpacity: 1, opacity: 1 - fade / CROSSFADE_S, cover: 0 };
+    return { kind: 'assembly', seconds, decode: true, colour: loadingMarkColour(after), orbitOpacity: 1, opacity: 1 - fade / CROSSFADE_S, cover: 0, readyS: settled };
   }
   if (frame.rest) return { kind: 'landed', fast: false };
   const startS = settled + L4.RESOLVE;

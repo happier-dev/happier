@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { visualAt } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import { createOpeningPlanet, createOpeningTimeline, openingClimbSeconds, openingContinueSeconds, openingSceneSeconds } from './openingTimeline';
+import { loadingMarkRhythm } from '@/components/atmosphere/moments/planetMomentTimeline';
 
 const ink: LoadingMarkInk = { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 18, 18] };
 /** The Loading mark's own layers in an opening frame: its body, its decode front and its gathering glyphs. */
@@ -50,8 +51,8 @@ describe('first-open scene timing', () => {
         const curtain = { cx: 720, cy: 450, R: 77 };
         const sinceS = 2.4;
         const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false, continueFrom: { sinceS, origin: curtain } });
-        const loader = createLoadingMarkScene();
-        // Its first frame is the curtain's own frame: same place, size, clock and grey, on the same window grid.
+        const loader = createLoadingMarkScene(loadingMarkRhythm);
+        // Its first frame is the curtain's own frame: same place, size, clock, grey and sweep, on the same window grid.
         expect(draw(markLayers(sample(0)), sinceS).sprites).toEqual(draw(loader(sinceS, curtain, 1, 0, { ink, colour: 0 }), sinceS).sprites);
         expect(sample(0.1).some(layer => layer.kind === 'front')).toBe(false);
         // It grows into the place a fast boot's mark stands, and both boots then draw the same mark.

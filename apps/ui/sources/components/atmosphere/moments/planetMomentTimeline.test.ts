@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
-import { createLoadingMarkScene, glyphFrame, loadingMarkBreathS, loadingMarkDecodeS, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, loadingMarkBreathS, loadingMarkDecodeS, loadingMarkSweepSettleS, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { darkTheme, lightTheme } from '@/theme';
 import {
@@ -9,8 +9,10 @@ import {
   loadingMarkLayers,
   loadingMarkOrigin,
   loadingMarkPhase,
+  loadingMarkRhythm,
   type LoadingMarkPhase,
 } from './planetMomentTimeline';
+import { dotSpinnerPass } from '@happier-dev/plugin-ui/presentation';
 
 const { L4 } = PLANET_MOMENT_TIMINGS;
 const FRAME = 1 / 60;
@@ -236,5 +238,34 @@ describe('Loading planet timeline', () => {
     expect(loadingMarkInk(lightTheme)).toEqual({ primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] });
     expect(loadingMarkInk(darkTheme)?.primary).toEqual([239, 239, 239]);
     expect(loadingMarkInk(darkTheme)).toBe(loadingMarkInk(darkTheme));
+  });
+
+  it('sweeps the mark at the small loader\'s Slow pace while loading, settles the pass in flight on ready and starts no other', () => {
+    // Owner (2026-12-08): the slow rhythm, fixed; the person's loader speed setting does not change the Loading mark.
+    const slow = dotSpinnerPass('wave', { speed: 'slow', pause: 'short' });
+    const origin = loadingMarkOrigin(pane);
+    const scene = createLoadingMarkScene(loadingMarkRhythm);
+    const ready = 2.4;
+    const frames = play(ready, { reducedMotion: false, toPlanet: true });
+    const sweepAt = (phase: LoadingMarkPhase) => {
+      const [planet] = loadingMarkLayers(scene, phase, origin, null);
+      return planet && 'sweep' in planet ? planet.sweep : undefined;
+    };
+    // While loading: the crest moves one diagonal per crossing of the loader at Slow, one pass per Slow loop.
+    const loading = frames.filter(({ t }) => t > 0.9 && t < ready).map(({ t, phase }) => ({ t, sweep: sweepAt(phase) }));
+    expect(loading.every(({ sweep }) => sweep !== undefined && sweep.amp === 1)).toBe(true);
+    const passStarts = loading.filter((frame, i) => i > 0 && frame.sweep!.centre < loading[i - 1]!.sweep!.centre).map(({ t }) => t);
+    expect(passStarts.length).toBeGreaterThanOrEqual(1);
+    const [a, b] = [loading[1]!, loading[2]!];
+    if (b.sweep!.centre > a.sweep!.centre) expect((b.sweep!.centre - a.sweep!.centre) / (b.t - a.t)).toBeCloseTo(1000 / slow.crossingMs, 6);
+    const passes = frames.map(({ t, phase }) => ({ t, sweep: sweepAt(phase) })).filter(({ sweep }) => sweep);
+    const starts = passes.filter((frame, i) => i > 0 && frame.sweep!.centre < passes[i - 1]!.sweep!.centre).map(({ t }) => t);
+    for (let i = 1; i < starts.length; i++) expect(starts[i]! - starts[i - 1]!).toBeCloseTo(slow.loopMs / 1000, 1);
+    // On ready: nothing after the settle, and no pass begins after ready.
+    expect(starts.every((t) => t < ready)).toBe(true);
+    const after = frames.filter(({ t }) => t >= ready + loadingMarkSweepSettleS + 0.02);
+    expect(after.every(({ phase }) => phase.kind !== 'assembly' || sweepAt(phase) === undefined)).toBe(true);
+    // Reduced motion keeps the Still frame: no crest.
+    expect(play(ready, { reducedMotion: true, toPlanet: true }).every(({ phase }) => phase.kind !== 'assembly' || sweepAt(phase) === undefined)).toBe(true);
   });
 });

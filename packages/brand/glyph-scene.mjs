@@ -96,11 +96,13 @@ export function loadingMarkRadiusAt(origin, since) {
  * decodes in through the shared front over `loadingMarkDecodeS`. `tone` greys it in the theme's ink while loading
  * and carries the brand's colour into it on ready; without one it is the colour mark. `pose` lets a moment that carries
  * the mark on (the first-open opening) turn it and look at it cell by cell (`PlanetGlyphOptions.turn` and `.cells`).
+ * With a `rhythm` (the small loader's pass, from its owner) a soft crest sweeps the mark from its foot to its top-right
+ * corner once per loop; `readyS` (the clock time the app became ready) lets the pass in flight settle and starts no other.
  */
-export function createLoadingMarkScene() {
+export function createLoadingMarkScene(rhythm) {
     const particles = new Float32Array(loadingGatheringDigits * 8);
     const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', planet: true, alpha: 0.9, fade: true });
-    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS, tone, pose) => {
+    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS, tone, pose, readyS) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
@@ -121,8 +123,9 @@ export function createLoadingMarkScene() {
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingMarkHalo, light: loadingMarkLight, glow: 1 + 0.25 * breath };
         const decoding = decodeFromS !== undefined && since < loadingMarkDecodeS;
         const toned = tone ? { tone } : {};
+        const sweep = rhythm && loadingMarkSweepAt(rhythm, since, readyS === undefined ? undefined : readyS - start, origin.R);
         const planet = planetGlyphLayer({ geometry, mark: 1, digits: false, retypeTimeS: since, ...toned,
-            ...pose?.turn ? { turn: pose.turn } : {}, ...pose?.cells ? { cells: pose.cells } : {},
+            ...pose?.turn ? { turn: pose.turn } : {}, ...pose?.cells ? { cells: pose.cells } : {}, ...sweep ? { sweep } : {},
             ...decoding ? { assemble: { startS: start, durationS: loadingMarkDecodeS, from: 'centre' } } : {} });
         const digits = { ...gathering, ...toned, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
         if (!decoding) return [planet, digits];
@@ -134,6 +137,78 @@ export function createLoadingMarkScene() {
             alpha: 0.5 * (1 - smooth((progress - 0.55) / 0.45)), ink: 'sunrise', mode: 'decode', ...toned });
         return [planet, front, digits];
     };
+}
+
+// The Loading mark's sweep (owner, 2026-12-08: the soft crest, soft halo, Slow rhythm, starting behind the decode):
+// one crest along the mark's diagonal, foot to top-right, that raises the body's density, retypes it and lifts the halo
+// together. Its pace is the small loader's own: the app passes that loader's pass (`rhythm`); the crest's centre
+// crosses the mark as fast as the loader's light crosses its dots, once per loader loop.
+/** The crest's half-width along the diagonal (0 the foot, 1 the top-right); its gaussian tails fade out by 1.6 ×. */
+const sweepHalf = 0.19;
+const sweepReach = sweepHalf * 1.6;
+/** How often a cell under the crest picks a new neighbouring density, in ms of the loop. */
+const sweepRetypeMs = 70;
+/** How much the crest lifts the halo's dots past the outline (soft; 1 would flash on the halo's corner). */
+const sweepHalo = 0.25;
+/** The first crest's centre reaches the foot this long into the decode, crossing the half-built mark. */
+export const loadingMarkSweepFootS = 0.35;
+/** On ready the pass in flight settles out over this, inside the colour bloom. */
+export const loadingMarkSweepSettleS = 0.35;
+
+/**
+ * The crest `since` the mark's clock started, or none: before its first pass, and after ready once the pass in flight
+ * has settled (a pass that would start after ready never does). `R` is the mark's resting radius, which sets the
+ * diagonal the crest crosses.
+ */
+function loadingMarkSweepAt(rhythm, since, readySince, R) {
+    const into = since - (loadingMarkSweepFootS - sweepReach * rhythm.crossingS);
+    if (into < 0) return undefined;
+    const inLoopMs = (into * 1000) % (rhythm.loopS * 1000);
+    let amp = 1;
+    if (readySince !== undefined) {
+        if (since - inLoopMs / 1000 > readySince) return undefined;
+        amp = 1 - smooth((since - readySince) / loadingMarkSweepSettleS);
+        if (amp <= 0.001) return undefined;
+    }
+    return { centre: -sweepReach + inLoopMs / 1000 / rhythm.crossingS, amp, step: Math.floor(inLoopMs / sweepRetypeMs), R };
+}
+/** The crest's strength `d` along the diagonal from its centre: a gaussian (σ = half / 2), eased to zero by its reach. */
+function sweepProfile(d) {
+    const x = Math.abs(d) / sweepHalf;
+    if (x >= 1.6) return 0;
+    return Math.exp(-2 * x * x) * (1 - smooth((x - 1.1) / 0.5));
+}
+const sweepHash = (a, b, c) => { const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return s - Math.floor(s); };
+/**
+ * The crest on one sprite of the mark (`at` in `out`, device px): a ramp glyph steps up to +3 denser (dithered per cell, so a
+ * partial step lands on some cells only) and retypes with the crest's own probability; a lattice dot inside the mark
+ * brightens a little, one in the halo by more the further past the outline it stands, so the crest dissolves across
+ * the edge instead of drawing a rim.
+ */
+function sweepSprite(out, at, sweep, cx, cy, toward) {
+    const ax = out.at[at * 2], ay = out.at[at * 2 + 1];
+    const x = ax / out.dpr - cx, y = ay / out.dpr - cy;
+    const u = (x - y) / (2 * 1.45 * sweep.R * Math.SQRT2) + 0.5;
+    const pr = sweepProfile(u - sweep.centre) * sweep.amp;
+    if (pr <= 0.002) return;
+    const glyph = out.glyph[at];
+    let alpha = out.rgba[at * 4 + 3], push = 0;
+    if (glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + rampLevels) {
+        let step = Math.floor(3 * pr + sweepHash(ax, ay, 0.37));
+        if (sweepHash(ax, ay, sweep.step + 11) < pr) step += Math.floor(sweepHash(ax, ay, sweep.step) * 4) - 1;
+        out.glyph[at] = glyphRampFirstTile + Math.min(rampLevels - 1, Math.max(0, glyph - glyphRampFirstTile + step));
+        push = 0.15 * pr;
+    } else if (glyph === glyphLatticeTile) {
+        const depth = outlineDepth(x / sweep.R, y / sweep.R, 1);
+        if (depth > 0) alpha *= 1 + 0.5 * pr;
+        else {
+            const past = smooth(-depth / 0.14);
+            alpha *= 1 + 2.2 * sweepHalo * pr * past;
+            push = 0.45 * sweepHalo * pr * past;
+        }
+    } else return;
+    if (push > 0) for (let c = 0; c < 3; c++) out.rgba[at * 4 + c] = Math.round(out.rgba[at * 4 + c] + (toward - out.rgba[at * 4 + c]) * Math.min(1, push));
+    out.rgba[at * 4 + 3] = Math.max(0, Math.min(255, Math.round(alpha)));
 }
 
 /** The body's retyping cycle: each retyping cell holds a neighbouring density once per cycle, up and down in turn. */
@@ -814,6 +889,8 @@ export function createGlyphFrameSampler() {
         let body;
         let field;
         let planets = 0;
+        // The Loading mark's sweep runs over everything drawn from its body on: body, decode band and gathering glyphs.
+        let swept = null, sweptFrom = 0;
         for (const layer of layers) {
             if (layer.kind === 'field') field = layer;
             if (layer.kind === 'placed') {
@@ -829,6 +906,7 @@ export function createGlyphFrameSampler() {
                     if (rampCell.length < cols * rows) rampCell = new Int32Array(cols * rows);
                     out.rampCell = rampCell.fill(-1, 0, cols * rows);
                 }
+                if (layer.sweep) { swept = layer; sweptFrom = out.count; }
                 body = previousBodies[planets] = samplePlanet(out, grid, layer, time, theme, paletteOf(layer), previousBodies[planets]);
                 planets++;
             }
@@ -836,6 +914,10 @@ export function createGlyphFrameSampler() {
             if (layer.kind === 'front') sampleFront(out, grid, layer, time, paletteOf(layer));
         }
         previousBodies.length = planets;
+        if (swept) {
+            const toward = theme === 'dark' ? 255 : 0;
+            for (let n = sweptFrom; n < out.count; n++) sweepSprite(out, n, swept.sweep, swept.geometry.cx, swept.geometry.cy, toward);
+        }
         const { count, at, rgba, glyph } = out;
         return { width, height, grid, sprites: { at: at.subarray(0, count * 2), rgba: rgba.subarray(0, count * 4), glyph: glyph.subarray(0, count) }, body: body?.body ?? null, field: sampleField(field, time, width, height, dpr, theme, palette) };
     };
