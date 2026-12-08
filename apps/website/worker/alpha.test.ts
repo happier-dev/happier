@@ -25,7 +25,12 @@ const discordEnv = {
 afterEach(() => vi.unstubAllGlobals());
 
 function mockUpstream(...responses: Response[]) {
-    const outbound = vi.fn<typeof fetch>(async () => {
+    // Mirrors the Workers runtime at our compatibility date: without the
+    // fetch_redirect_error flag, redirect: 'error' throws before any request is sent.
+    const outbound = vi.fn<typeof fetch>(async (_input, init) => {
+        if (init?.redirect === 'error') {
+            throw new TypeError('Invalid redirect value. Use "follow" or "manual". To use "error", enable the fetch_redirect_error compatibility flag.');
+        }
         const response = responses.shift();
         if (!response) throw new Error('Unexpected upstream request');
         return response;
