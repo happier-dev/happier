@@ -24,6 +24,7 @@ const {
   compileBunBinary,
   ensureFileExists,
   execOrThrow,
+  prepareUiWebDist,
   resolveYarnCommand,
 } = await loadCliCommonDistModule({
   repoRoot: fileURLToPath(new URL('../../../../', import.meta.url)),
@@ -38,6 +39,7 @@ export {
   compileBunBinary,
   ensureFileExists,
   execOrThrow,
+  prepareUiWebDist,
   resolveYarnCommand,
 };
 export { prepareMinisignSecretKeyFile } from './minisign-secret-key.mjs';
