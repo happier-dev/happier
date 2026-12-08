@@ -1093,6 +1093,7 @@ type CoverageBatchFrame<K extends ProviderAccountUsageDaySummaryBatchFrameV1['ki
     Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: K }>;
 type DaySummaryBody = Pick<Extract<CoverageBatchFrame<'summary'>['value'], { status: 'resolved' }>, 'summaries' | 'missingDays'>;
 type CoverageBatchRead = Readonly<{
+    quota?: Promise<Extract<CoverageBatchFrame<'quota'>['value'], { status: 200 }>['body'] | null | undefined>;
     resolution?: Promise<z.infer<typeof QualifiedConnectedServiceUsageSourceResolutionV4Schema> | null>;
     record(recordId: string): Promise<Readonly<{ json: unknown; etag: null }> | null> | undefined;
     summary(query: DaySummaryQuery): Promise<DaySummaryBody | null> | undefined;
@@ -1111,11 +1112,12 @@ function awaitCoverageFrame<T>() {
 
 /** A finite Usage read shares delivery. Each source admits its own coverage and projection. */
 export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
-    source: ConnectedServiceQuotaGetInputV1['source']; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
+    source: ConnectedServiceQuotaGetInputV1['source']; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string } | { quota: unknown }>;
 }>[]): (source: ConnectedServiceQuotaGetInputV1['source'], credentials: AuthCredentials, options: UsageReadTransportOptions) => CoverageBatchRead | undefined {
     const indices = new Map(inputs.map(({ source }, index) => [createCanonicalJsonSigningInput(source), index]));
     const slots = inputs.map(({ query }) => ({
         recordId: 'recordId' in query ? query.recordId : undefined,
+        quota: awaitCoverageFrame<CoverageBatchFrame<'quota'>['value'] | undefined>(),
         source: awaitCoverageFrame<CoverageBatchFrame<'source'>['value']>(),
         record: awaitCoverageFrame<CoverageBatchFrame<'record'>['value']>(),
         summary: awaitCoverageFrame<CoverageBatchFrame<'summary'>['value']>(),
@@ -1125,16 +1127,19 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
     const body = JSON.stringify({ queries: inputs.map(({ query }) => query) });
     const frameKey = (index: number, kind: ProviderAccountUsageDaySummaryBatchFrameV1['kind']) => `${index}:${kind}`;
     const requestedFrames = inputs.map(({ query }, index) => [
+        ...('quota' in query ? [frameKey(index, 'quota')] : []),
         ...('source' in query ? [frameKey(index, 'source')] : []),
         ...('includeCurrent' in query && query.includeCurrent ? [frameKey(index, 'record')] : []),
-        ...(query.includeCoverage ? [frameKey(index, 'summary')] : []),
-        ...(query.projection ? [frameKey(index, 'projection')] : []),
+        ...('includeCoverage' in query && query.includeCoverage ? [frameKey(index, 'summary')] : []),
+        ...('projection' in query && query.projection ? [frameKey(index, 'projection')] : []),
     ]);
+    const quotaOnly = inputs.every(({ query }) => 'quota' in query);
     let issued = false;
     let issuedRevision: string | undefined;
     async function acquire(credentials: AuthCredentials, options: UsageReadTransportOptions) {
         const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
-        const headers = { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json', Accept: 'application/x-ndjson' };
+        const headers = { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+            ...(quotaOnly ? { 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification' } : {}) };
         const fetchOptions = { includeAuth: false, ...(options.expectedActiveServer ? { expectedActiveServer: options.expectedActiveServer } : {}) };
         const receive = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
             const slot = slots[frame.index]!;
@@ -1142,7 +1147,7 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
                 case 'read_failed': {
                     const error = new HappyError('Provider account usage read failed', false,
                         { status: 500, kind: 'server', code: 'provider_account_usage_read_failed' });
-                    slot.source.reject(error); slot.record.reject(error); slot.summary.reject(error); slot.projection.reject(error);
+                    slot.source.reject(error); slot.record.reject(error); slot.summary.reject(error); slot.projection.reject(error); slot.quota.reject(error);
                     return;
                 }
                 case 'source':
@@ -1152,13 +1157,20 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
                 case 'record': slot.record.resolve(frame.value); return;
                 case 'summary': slot.summary.resolve(frame.value); return;
                 case 'projection': slot.projection.resolve(frame.value); return;
+                case 'quota': slot.quota.resolve(frame.value); return;
             }
         };
         const read = async (signal: AbortSignal | undefined, publish: (frames: ReadonlyMap<string, ProviderAccountUsageDaySummaryBatchFrameV1>) => void) => {
             const seen = new Set<string>();
             const consume = async (response: Response) => {
                 if (!response.ok) {
-                    admitProviderAccountUsageRead(await observeProviderUsageHttp(response));
+                    const observation = await observeProviderUsageHttp(response);
+                    if (quotaOnly && (response.status === 404 || response.status === 405 || response.status === 501
+                        || response.status === 400 && extractErrorCode(observation.json) === 'invalid-params')) {
+                        for (const slot of slots) slot.quota.resolve(undefined);
+                        return;
+                    }
+                    admitProviderAccountUsageRead(observation);
                     return;
                 }
                 await consumeProviderAccountUsageNdjson(response, { signal }, raw => {
@@ -1200,7 +1212,7 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
             throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
         } catch (error) {
             for (const slot of slots) {
-                slot.source.reject(error); slot.record.reject(error); slot.summary.reject(error); slot.projection.reject(error);
+                slot.source.reject(error); slot.record.reject(error); slot.summary.reject(error); slot.projection.reject(error); slot.quota.reject(error);
             }
         }
     }
@@ -1215,6 +1227,15 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
             void acquire(credentials, options);
         }
         return {
+            ...('quota' in query ? { quota: slot.quota.promise.then(result => {
+                if (!result) return undefined;
+                if (result.status === 404) return null;
+                if (result.status === 409) {
+                    admitProviderAccountUsageRead({ status: 409, ok: false, json: result.body, etag: null, complete: null, prefix: null });
+                    return null;
+                }
+                return result.body;
+            }) } : {}),
             ...('source' in query ? { resolution: slot.source.promise.then(value => {
                 if (value && 'error' in value) throw new ConnectedServiceApiError({ code: value.error, status: 409 });
                 return value;
@@ -1228,7 +1249,7 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
                 });
             },
             summary: requested => {
-                if (!query.includeCoverage || requested.recordId !== slot.recordId || !requested.includeCoverage
+                if (!('includeCoverage' in query) || !query.includeCoverage || requested.recordId !== slot.recordId || !requested.includeCoverage
                     || !sameStrictJsonValue(requested.range ?? null, query.range ?? null)) return undefined;
                 return slot.summary.promise.then(result => {
                     if (result.status === 'not_found') return null;

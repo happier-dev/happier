@@ -7,6 +7,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
     resolveConnectedServiceSettingsErrorMessage,
@@ -82,6 +83,38 @@ async function flushAsyncTurns(turns = 8): Promise<void> {
 }
 
 describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
+    it('opens simultaneous cold quota snapshots through one v4 batch', async () => {
+        await boundary.dispose();
+        const refs = [ref, { ...ref, accountId: 'other' }];
+        const batches: unknown[] = [];
+        const home = await createQualifiedQuotaTestHarness({ serverUrl: 'https://qualified-quota-batch-fixture.test',
+            serverIdentityId: 'srv_qualified_quota_batch_fixture', request: async (url, init) => {
+            if (new URL(String(url)).pathname !== PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) return null;
+            batches.push(JSON.parse(String(init?.body)));
+            const frames = refs.map((selected, index) => ({ index, kind: 'quota', value: { status: 200,
+                body: quotaTestResponse({ v: 1, ref: selected, activeAccountId: 'provider-work', fetchedAt: 12 + index,
+                    staleAfterMs: 60_000, planLabel: null, accountLabel: null, meters: [] }) } }));
+            return new Response(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n', {
+                headers: { 'Content-Type': 'application/x-ndjson' },
+            });
+        } });
+        try {
+            const store = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
+            const keys = refs.map(selected => {
+                const context = home.context(selected);
+                const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
+                store.loadQualifiedQuotaSnapshotOnce(key, context);
+                return key;
+            });
+            await vi.waitFor(() => expect(keys.every(key => store.getQualifiedQuotaSnapshotEntry(key).read)).toBe(true));
+            expect(batches).toEqual([{ queries: refs.map(selected => ({ quota: { ref: selected } })) }]);
+            expect(home.read).not.toHaveBeenCalled();
+            expect(keys.map(key => store.getQualifiedQuotaSnapshotEntry(key).snapshot?.fetchedAt)).toEqual([12, 13]);
+        } finally {
+            await home.dispose();
+        }
+    });
+
     it.each([
         { label: 'fresh', stale: false, producerPending: false, reads: 0 },
         { label: 'stale', stale: true, producerPending: false, reads: 1 },

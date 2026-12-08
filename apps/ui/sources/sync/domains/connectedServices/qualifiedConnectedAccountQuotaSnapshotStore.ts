@@ -301,6 +301,10 @@ async function runLoad(
             const usageIdentity = getConnectedServiceUsageIdentity(context.ref.service) ?? undefined;
             const requiresAccountAndOrganization = usageIdentity?.requiredContext === 'organization';
             const requiresOrganization = requiresAccountAndOrganization || Boolean(entry.snapshot?.providerOrganizationId);
+            const quotaRead = credentialMutation ? undefined : readQualifiedConnectedAccountQuota(context, recordId);
+            // The credential still decides whether the quota can be used. Observe the
+            // network failure even when a missing or retired credential ends this load.
+            void quotaRead?.catch(() => undefined);
             if (requiresOrganization || credentialMutation) {
                 currentIdentity = await readQualifiedConnectedAccountQuotaCredentialContext(context);
                 if (!isCurrent()) return null;
@@ -325,7 +329,7 @@ async function runLoad(
             }
             const missingRequiredIdentity = requiresOrganization && (!currentIdentity?.providerOrganizationId
                 || (requiresAccountAndOrganization && !currentIdentity.providerAccountId));
-            const read = missingRequiredIdentity ? null : await readQualifiedConnectedAccountQuota(context, recordId);
+            const read = missingRequiredIdentity ? null : await quotaRead;
             if (!isCurrent()) return null;
             let snapshot = read?.snapshot ?? null;
             if (snapshot?.providerOrganizationId && !requiresOrganization) {

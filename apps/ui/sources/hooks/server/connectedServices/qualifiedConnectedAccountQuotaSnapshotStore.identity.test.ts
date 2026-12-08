@@ -6,6 +6,7 @@ import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-de
 import { createQualifiedQuotaTestHarness, quotaTestResponse, quotaTestSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { flushHookEffects } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -23,6 +24,7 @@ const snapshot = { ...quotaTestSnapshot, ref, providerOrganizationId: 'org-a' };
 let organizationId: string | null;
 let providerAccountId: string | null;
 let credentialFailure: boolean;
+let holdCredentialRead: Promise<void> | undefined;
 let boundary: Awaited<ReturnType<typeof createQualifiedQuotaTestHarness>>;
 async function flush(key?: string) {
     await flushHookEffects();
@@ -51,8 +53,10 @@ describe('qualified quota current credential organization', () => {
     beforeEach(async () => {
         store.__resetQualifiedConnectedAccountQuotaSnapshotStore();
         organizationId = 'org-a'; providerAccountId = 'provider-work'; credentialFailure = false;
+        holdCredentialRead = undefined;
         boundary = await createQualifiedQuotaTestHarness({ request: async input => {
             if (new URL(String(input)).pathname !== '/v4/connect/qualified/credential') return null;
+            await holdCredentialRead;
             if (credentialFailure) return Response.json({ error: 'offline' }, { status: 400 });
             return Response.json(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                 ref, authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -70,6 +74,22 @@ describe('qualified quota current credential organization', () => {
         store.__resetQualifiedConnectedAccountQuotaSnapshotStore();
         installConnectedAccountDescriptorProjection({ scopeKey: '', status: 'loading', descriptors: [], conflicts: [], errorReason: null });
         await boundary.dispose(); vi.restoreAllMocks();
+    });
+
+    it('issues one allowance request while organization credential identity is held and publishes only after identity matches', async () => {
+        const held = createDeferred<void>();
+        holdCredentialRead = held.promise;
+        const context = boundary.context(ref);
+        const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
+        store.loadQualifiedQuotaSnapshotOnce(key, context);
+        try {
+            await vi.waitFor(() => expect(boundary.read).toHaveBeenCalledTimes(1));
+            expect(store.getQualifiedQuotaSnapshotEntry(key).snapshot).toBeNull();
+        } finally {
+            held.resolve();
+            await flush(key);
+        }
+        expect(store.getQualifiedQuotaSnapshotEntry(key).snapshot?.providerOrganizationId).toBe('org-a');
     });
 
     it.each(['org-b', null])('never admits cloud usage for a successful current credential context %s', async org => {

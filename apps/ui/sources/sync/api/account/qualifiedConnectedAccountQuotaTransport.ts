@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import {
     isTokenOnlyAuthCredentials,
     type AuthCredentials,
@@ -23,7 +24,7 @@ import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineA
 import { storage } from '@/sync/domains/state/storageStore';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
-import { getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord } from './apiProviderAccountUsage';
+import { createProviderAccountDaySummaryBatch, getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord } from './apiProviderAccountUsage';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveConnectedServicePlanLabel } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
@@ -34,6 +35,37 @@ export type QualifiedConnectedAccountQuotaTransportContext = Readonly<{
     /** Null explicitly disables detail refresh; omission uses the canonical Administration choice. */
     refreshMachineId?: string | null;
 }>;
+
+type QuotaResponse = QualifiedConnectedAccountQuotaResponseV4 | null | undefined;
+type QueuedQuotaRead = Readonly<{
+    ref: QualifiedConnectedAccountRef;
+    settle: (result: Promise<QuotaResponse>) => void;
+}>;
+const quotaReadWaves = new Map<string, QueuedQuotaRead[]>();
+
+function readQualifiedQuotaInWave(context: QualifiedConnectedAccountQuotaTransportContext): Promise<QuotaResponse> {
+    const { credentials, ref, serverBasis } = context;
+    const key = JSON.stringify([serverBasis.serverId, serverBasis.generation, resolveAuthCredentialsScopeKey(credentials)]);
+    let wave = quotaReadWaves.get(key);
+    if (!wave) {
+        const queued: QueuedQuotaRead[] = [];
+        wave = queued;
+        quotaReadWaves.set(key, queued);
+        queueMicrotask(() => {
+            quotaReadWaves.delete(key);
+            if (queued.length === 1) {
+                queued[0]!.settle(Promise.resolve(undefined));
+                return;
+            }
+            const requests = queued.map(({ ref }) => ({ source: { ref, bindingKind: 'account' as const }, query: { quota: { ref } } }));
+            const readBatch = createProviderAccountDaySummaryBatch(requests);
+            for (const [index, item] of queued.entries()) {
+                item.settle(readBatch(requests[index]!.source, credentials, { expectedActiveServer: serverBasis })!.quota!);
+            }
+        });
+    }
+    return new Promise(resolve => wave.push({ ref, settle: resolve }));
+}
 
 /** Public current-credential metadata is the cloud allowance's identity proof. */
 export async function readQualifiedConnectedAccountQuotaCredentialContext(
@@ -82,7 +114,8 @@ export async function readQualifiedConnectedAccountQuota(
         }
     }
     // The server serves and scopes the read; the opened response is checked against `ref`.
-    const response = await getQualifiedConnectedAccountQuotaV4(
+    const batched = await readQualifiedQuotaInWave(context);
+    const response = batched !== undefined ? batched : await getQualifiedConnectedAccountQuotaV4(
         context.credentials,
         context.ref,
         { expectedActiveServer: context.serverBasis },
