@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import axios from '@/api/client/credentialAxios';
-import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
+import { createCoalescedScheduler } from '@happier-dev/plugin-sdk/async';
+import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingRequest, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { UsageSourceDeleteResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -46,12 +47,14 @@ export async function readNativeUsageAccountingAtAdmission(input: Parameters<typ
     admittedSourceKey: string;
     cursor?: string;
     changedNativeSessionIds?: readonly string[];
+    changedNativeInferences?: AgentExternalSessionsReadAccountingRequest['changedNativeInferences'];
     changedFiles?: readonly string[];
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>> {
     const admitted = await resolveNativeUsageSourceMetadata({ ...input, includeAccountingSource: false });
     if (!admitted.ok) return admitted;
     return await input.boundary.externalSessions.readAccounting({ source: admitted.value.descriptor.source, cursor: input.cursor,
         ...(input.changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds: input.changedNativeSessionIds }),
+        ...(input.changedNativeInferences === undefined ? {} : { changedNativeInferences: input.changedNativeInferences }),
         ...(input.changedFiles === undefined ? {} : { changedFiles: input.changedFiles }), signal: input.signal });
 }
 
@@ -92,11 +95,13 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         signal: AbortSignal,
         changedNativeSessionIds?: readonly string[],
         changedFiles?: readonly string[],
+        changedNativeInferences?: AgentExternalSessionsReadAccountingRequest['changedNativeInferences'],
         subscribed?: SubscribedSource,
     ): ReturnType<NativeUsageCollectorDependencies['readAccounting']> => {
         if (signal.aborted || lifetime.signal.aborted) return { ok: false, code: 'unavailable' };
         const request = { cursor: source.cursor, signal: AbortSignal.any([signal, lifetime.signal]),
             ...(changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds }),
+            ...(changedNativeInferences === undefined ? {} : { changedNativeInferences }),
             ...(changedFiles === undefined ? {} : { changedFiles }) };
         const current = subscribed && pluginReloadController.getState();
         if (subscribed && current?.activeRegistry && current.generation === subscribed.registryGeneration
@@ -198,9 +203,9 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                         retirementSignal: AbortSignal.any([signal, lifetime.signal, resolved.boundary.retirementSignal]) },
                     source: resolved.descriptor.source, changeObservation: observation.changeObservation,
                     ...(observation.watchFileChanges ? { watchFileChanges: observation.watchFileChanges } : {}),
-                    onChange: ({ reason, changedNativeSessionIds }) => {
+                    onChange: ({ reason, changedNativeSessionIds, changedNativeInferences }) => {
                         if (disposed || signal.aborted || lifetime.signal.aborted) return;
-                        onChange(changedNativeSessionIds);
+                        onChange(changedNativeSessionIds, changedNativeInferences);
                         if (reason !== 'topology_changed') return;
                         refresh();
                     },
@@ -232,8 +237,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             const retirementSignal = await bind();
             return {
                 retirementSignal,
-                readAccounting: (source, signal, changedNativeSessionIds, changedFiles) =>
-                    readAccounting(source, signal, changedNativeSessionIds, changedFiles, subscribed),
+                readAccounting: (source, signal, changedNativeSessionIds, changedFiles, changedNativeInferences) =>
+                    readAccounting(source, signal, changedNativeSessionIds, changedFiles, changedNativeInferences, subscribed),
                 readObservation: () => demand?.readObservation() ?? {},
                 async dispose() { disposed = true; await refreshDemand?.catch(() => {}); await demand?.dispose(); },
             };
@@ -253,14 +258,19 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
     const report = (error: unknown) => logger.warn('[USAGE] Native accounting source update failed', {
         code: error instanceof Error ? error.name : 'usage_source_failed',
     });
-    const refresh = () => {
-        void initialized.then(async () => {
-            if (lifetime.signal.aborted) return;
-            const sources = await collector.get();
-            if (discovered || sources.some(source => source.consent === 'enabled')) await collector.discover();
-        }).catch(report);
-    };
-    const unsubscribeRegistry = pluginReloadController.subscribe(refresh);
+    const refresh = createCoalescedScheduler({
+        async drain() {
+            try {
+                await initialized;
+                if (lifetime.signal.aborted) return;
+                const sources = await collector.get();
+                if (discovered || sources.some(source => source.consent === 'enabled')) await collector.discover();
+            } catch (error) {
+                report(error);
+            }
+        },
+    });
+    const unsubscribeRegistry = pluginReloadController.subscribe(refresh.trigger);
     const pluginSettings = subscribeConfiguredExternalSessionSettings({
         readAgents: () => sourceAgents,
         async readSettings(signal) {
@@ -271,7 +281,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 await lease.release().catch(report);
             }
         },
-        onChange: refresh,
+        onChange: refresh.trigger,
     });
     const initialized = collector.initialize();
     void initialized.catch(report);
@@ -288,6 +298,6 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             } },
         flushPending: collector.flushPending,
         requestPendingPublication() { void collector.retryPendingPublication().catch(report); },
-        async dispose() { lifetime.abort(); unsubscribeRegistry(); pluginSettings.dispose(); await collector.dispose(); },
+        async dispose() { lifetime.abort(); refresh.dispose(); unsubscribeRegistry(); pluginSettings.dispose(); await collector.dispose(); },
     };
 }

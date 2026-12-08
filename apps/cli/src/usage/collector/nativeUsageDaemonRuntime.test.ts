@@ -535,10 +535,22 @@ describe('native usage daemon lifetime', () => {
     it('retains declared Settings wakes after restoring consent without explicit discovery', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-settings-'));
         await mkdir(join(directory, 'pi', 'sessions'), { recursive: true });
+        const pluginIds = ['happier.agent.pi', 'happier.agent.codex'];
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => credentials,
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.test',
+            http: {
+                get: vi.fn(async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
+                    ? { mode: 'plain', updatedAt: 1 } : { status: 'absent' } })),
+                post: vi.fn(),
+            },
+        });
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions({
-                agentIdentity: { pluginId: 'happier.agent.pi', localId: 'pi' },
-            })), pluginIds: ['happier.agent.pi'] } });
+            runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds })), pluginIds,
+                accountSettingsRecordAdapter } });
         const observation = createExternalSessionObservationDaemonProjection({
             publishField: async () => { throw new Error('Native accounting cannot fabricate Sessions'); },
             watchFile: () => () => {},
@@ -551,14 +563,16 @@ describe('native usage daemon lifetime', () => {
             loadedAtMs: 1, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [] };
         setActiveAccountSettingsSnapshot(base);
         // HTTP is the external boundary; discovery still reads the real Account projection.
+        const release = Promise.withResolvers<void>();
+        let holdProfile = false;
         const profileRead = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (new URL(url).pathname !== '/v1/account/profile') throw new Error('Unexpected native discovery HTTP read');
+            if (holdProfile) await release.promise;
             return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) };
         });
         try {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
-            const readCredentials = vi.fn(async () => ({ token, encryption: null }));
+            const readCredentials = vi.fn(async () => credentials);
             const create = () => createNativeUsageDaemonRuntime({
                 authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
@@ -572,20 +586,34 @@ describe('native usage daemon lifetime', () => {
             await runtime.owner.service.setConsent(selected.sourceId, true);
             await runtime.dispose();
             runtime = create();
-            await runtime.flushPending();
+            await vi.waitFor(async () => expect((await runtime!.owner.service.get(selected.sourceId))[0]).toMatchObject({
+                consent: 'enabled', status: expect.not.stringMatching(/^reading$/u),
+            }));
             await new Promise<void>(resolve => setImmediate(resolve));
             const reads = readCredentials.mock.calls.length;
             for (let index = 0; index < 25; index++) setActiveAccountSettingsSnapshot({ ...base,
                 settingsVersion: index + 2, settings: accountSettingsParse({ ...base.settings, analyticsOptOut: index % 2 === 0 }) });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(readCredentials).toHaveBeenCalledTimes(reads);
-            const replacement = { piAgentDir: join(directory, 'replacement-pi') };
-            setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 27,
-                settings: accountSettingsParse(replacement), rawSettings: replacement });
+            const readsBeforeWake = profileRead.mock.calls.length;
+            holdProfile = true;
+            for (let index = 0; index < 6; index++) {
+                const replacement = { piAgentDir: join(directory, 'replacement-pi-' + index) };
+                setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 27 + index,
+                    settings: accountSettingsParse(replacement), rawSettings: replacement });
+                if (index === 0) await vi.waitFor(() => expect(profileRead.mock.calls.length).toBeGreaterThan(readsBeforeWake));
+                await new Promise<void>(resolve => setImmediate(resolve));
+            }
+            const whileHeld = profileRead.mock.calls.length - readsBeforeWake;
+            holdProfile = false;
+            release.resolve();
             await vi.waitFor(async () => expect((await runtime!.owner.service.get()).some(source =>
-                source.externalSessionSource?.agentDir === join(directory, 'replacement-pi'))).toBe(true));
+                source.externalSessionSource?.agentDir === join(directory, 'replacement-pi-5'))).toBe(true));
+            expect(whileHeld).toBe(1);
+            expect(profileRead.mock.calls.length - readsBeforeWake).toBe(2);
             expect(readCredentials).toHaveBeenCalledTimes(reads);
         } finally {
+            release.resolve();
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
             profileRead.mockRestore();
             resetActiveAccountSettingsSnapshotForTests(); await rm(directory, { recursive: true, force: true });

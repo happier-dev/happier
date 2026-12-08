@@ -18,6 +18,7 @@ import { createUsageObservationPublisher } from '../createUsageObservationPublis
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { createNativeUsageCaptureStore, type NativeUsageCaptureSource } from './nativeUsageCaptureState';
 import { createNativeUsageCollector } from './nativeUsageCollector';
+import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
 import { createExternalSessionObservationReconciler } from '@/api/session/external/leases/createExternalSessionObservationReconciler';
 
@@ -193,6 +194,7 @@ describe('consented native accounting collector', () => {
         const published: number[] = [];
         let lookups = 0;
         let settledSources = 0;
+        let custodyWrites = 0;
         let refuseCleanup = sibling === 'replay';
         const collector = createNativeUsageCollector({ authority, storage, store: {
             load: store.load,
@@ -204,6 +206,7 @@ describe('consented native accounting collector', () => {
                     throw new Error('Failed cleanup-only write');
                 }
                 await store.save(next);
+                custodyWrites++;
             },
         }, budgetRegistry: new ExecutionBudgetRegistry(),
             discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
@@ -265,6 +268,9 @@ describe('consented native accounting collector', () => {
             }
             expect((await collector.get('codex'))[0]).toMatchObject({ errorCode: 'native_ingest_unavailable', pendingCount: 1 });
             expect(lookups).toBe(0);
+            const writesBeforeRetry = custodyWrites;
+            await collector.retryPendingPublication();
+            expect.soft(custodyWrites - writesBeforeRetry).toBe(0);
             readiness = Promise.resolve(true);
             await collector.flushPending();
             expect(published).toHaveLength(4);
@@ -377,7 +383,7 @@ describe('consented native accounting collector', () => {
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
         const codex = scenario === 'Codex recovery';
-        const descriptor = { agent: codex ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+        const descriptor: NativeUsageSourceDescriptor = { agent: codex ? { pluginId: 'happier.agent.codex', localId: 'codex' }
             : { pluginId: 'qa.usage-inventory-proof', localId: 'fixture' },
             source: codex ? { kind: 'codexHome', home: 'user', homePath: directory }
                 : { kind: 'usage-author-fixture' }, sourceKey: directory, root: directory, supported: true };
@@ -402,7 +408,8 @@ describe('consented native accounting collector', () => {
         let wake!: () => void;
         let observations: NativeUsageCaptureSource['pending'] = [];
         const settle = async () => {
-            await Promise.all(work.read().items.map(item => item.ownerRef));
+            const inventory = await work.read();
+            await Promise.all(inventory.items.map(item => item.ownerRef));
         };
         let refusing = true;
         const requests: number[][] = [];
@@ -654,6 +661,7 @@ describe('consented native accounting collector', () => {
             const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
             let output = 5;
             let historicalOutput = 5;
+            let appendedOutput: number | undefined;
             let failMessageRead = false;
             const messageReads: string[] = [];
             let messageBytes = 0;
@@ -674,16 +682,22 @@ describe('consented native accounting collector', () => {
                     readEntered(); await released;
                 }
                 const sessionId = path.match(/^\/session\/([^/]+)\/message$/)?.[1];
+                const exact = path.match(/^\/session\/([^/]+)\/message\/([^/]+)$/);
+                const paid = (session: string, id: string, tokens: number) => ({ info: { id, sessionID: session,
+                    role: 'assistant', modelID: 'model', cost: 0.25, time: { created: 1767225600000, completed: 1767225600200 },
+                    tokens: { input: 10, output: tokens, reasoning: 2, cache: { read: 3, write: 4 } } }, parts: [] });
                 const response = path === '/api/info' ? new Response('Not Found', { status: 404 })
                     : new Response(JSON.stringify(path === '/global/health' ? { healthy: true, version: '1.2.20' }
                         : path === '/experimental/session' || path === '/session' ? sessions
                         : path.match(/^\/session\/([^/]+)$/) ? sessions.find(session => path === `/session/${session.id}`)
-                        : sessionId && mode !== 'invalidate_empty' ? [{ info: { id: 'paid', sessionID: sessionId,
-                            role: 'assistant', modelID: 'model', cost: 0.25, time: { created: 1767225600000, completed: 1767225600200 },
-                            tokens: { input: 10, output: sessionId === 'native-session' ? output : sessionId === 'history-1' ? historicalOutput : 5,
-                                reasoning: 2, cache: { read: 3, write: 4 } } }, parts: [] }] : []),
+                        : exact ? paid(exact[1], exact[2], exact[2] === 'appended' ? appendedOutput! : output)
+                        : sessionId && mode !== 'invalidate_empty' ? [
+                            paid(sessionId, 'paid', sessionId === 'native-session' ? output : sessionId === 'history-1' ? historicalOutput : 5),
+                            ...(sessionId === 'native-session' && appendedOutput !== undefined ? [paid(sessionId, 'appended', appendedOutput)] : []),
+                        ] : []),
                     { headers: { 'content-type': 'application/json' } });
                 if (sessionId) { messageReads.push(sessionId); messageBytes += Buffer.byteLength(await response.clone().text()); }
+                if (exact) messageReads.push(`${exact[1]}/${exact[2]}`);
                 return { ok: response.ok, status: response.status, statusText: response.statusText,
                     headers: Object.fromEntries(response.headers.entries()), body: response.body };
             };
@@ -710,14 +724,15 @@ describe('consented native accounting collector', () => {
                 discoverSources: async () => [{ agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
                     source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, sourceKey: 'endpoint', root: null, supported: true }],
                 resolveRoot: async () => { throw new Error('Not used'); },
-                readAccounting: async (source, signal, changedNativeSessionIds) => {
+                readAccounting: async (source, signal, changedNativeSessionIds, _changedFiles, changedNativeInferences) => {
                     if (!contribution.readAccounting) throw new Error('Accounting facet absent');
-                    return contribution.readAccounting({ source: source.source, cursor: source.cursor, signal, changedNativeSessionIds });
+                    const request = { source: source.source, cursor: source.cursor, signal, changedNativeSessionIds, changedNativeInferences };
+                    return contribution.readAccounting(request);
                 },
                 subscribeSource: async (_source, callback) => {
                     return reconciler.registerAccountingSource({ resource: { pluginId: 'happier.agent.opencode', agentLocalId: 'opencode',
                         occurrenceId: 'test-occurrence', resourceKey: 'test-resource' }, source: _source.source, changeObservation: 'observe_resource',
-                        onChange: change => callback(change.changedNativeSessionIds),
+                        onChange: change => callback(change.changedNativeSessionIds, change.changedNativeInferences),
                     });
                 },
                 publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
@@ -812,6 +827,25 @@ describe('consented native accounting collector', () => {
             await collector.flushPending();
             expect(messageReads).toHaveLength(20);
             expect((await store.load()).sources[0].pending[0]).toMatchObject({ nativeSessionId: 'native-session', observation: { tokens: { output: 8 } } });
+            messageReads.length = 0;
+            output = 9; appendedOutput = 10;
+            const paidCorrection = { accountingInferenceId: 'paid' };
+            const paidAppend = { accountingInferenceId: 'appended' };
+            observerInput!.requestTranscriptRefresh('unlinked-native-key', 'native-session', paidCorrection);
+            observerInput!.requestTranscriptRefresh('unlinked-native-key', 'native-session', paidAppend);
+            await collector.flushPending();
+            expect(messageReads.sort()).toEqual(['native-session/appended', 'native-session/paid']);
+            expect((await store.load()).sources[0].pending).toEqual(expect.arrayContaining([
+                expect.objectContaining({ nativeSessionId: 'native-session', inferenceId: 'paid', observation: expect.objectContaining({ tokens: expect.objectContaining({ output: 9 }) }) }),
+                expect.objectContaining({ nativeSessionId: 'native-session', inferenceId: 'appended', observation: expect.objectContaining({ tokens: expect.objectContaining({ output: 10 }) }) }),
+            ]));
+            messageReads.length = 0;
+            historicalOutput = 11;
+            observerInput!.requestReconcile();
+            observerInput!.requestTranscriptRefresh('unlinked-native-key', 'native-session', paidAppend);
+            await collector.flushPending();
+            expect(messageReads).toHaveLength(20);
+            expect((await store.load()).sources[0].pending[1]).toMatchObject({ nativeSessionId: 'history-1', observation: { tokens: { output: 11 } } });
             await collector.dispose();
             await reconciler.dispose();
         } finally { await rm(directory, { recursive: true, force: true }); }
@@ -1064,7 +1098,7 @@ describe('consented native accounting collector', () => {
         let firstPublishAtPage = -1;
         const notices: Promise<UsageSourceV1['latestImport']>[] = [];
         const seenChangedFiles: Array<readonly string[] | undefined> = [];
-        const publishedKeys: string[] = [];
+        let publishedCount = 0;
         let pageRead = 0;
         let unreadFiles: readonly string[] | undefined = [join(directory, 'initial.jsonl')];
         const collector = createNativeUsageCollector({
@@ -1122,7 +1156,7 @@ describe('consented native accounting collector', () => {
             }),
             publishNativeBatch: async (batch) => {
                 if (firstPublishAtPage < 0) firstPublishAtPage = pageRead;
-                for (const row of batch) publishedKeys.push(row.externalKey);
+                publishedCount += batch.length;
                 return { acknowledgedCount: batch.length };
             },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
@@ -1133,7 +1167,7 @@ describe('consented native accounting collector', () => {
             peakPending = 0;
             await collector.setConsent(source.sourceId, true);
             await collector.flushPending();
-            expect(publishedKeys).toHaveLength((pages - 1) * perPage);
+            expect(publishedCount).toBe((pages - 1) * perPage);
             expect(firstPublishAtPage).toBe(1);
             expect(peakPending).toBeLessThanOrEqual(perPage);
             expect(totalPendingSaved).toBeLessThanOrEqual(pages * perPage);

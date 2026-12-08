@@ -77,6 +77,7 @@ export type OpenCodeGlobalEventDelivery = Readonly<{
    */
   provenance: 'connection-boundary' | 'untrusted-observation' | 'accepted-live';
   connectionGeneration: number;
+  durableEventId?: string;
 }>;
 
 export type OpenCodeServerPromptModel = Readonly<{
@@ -642,9 +643,12 @@ async function subscribeOpenCodeEvents(params: Readonly<{
           const isBoundary = eventType === 'server.connected';
           if (isBoundary) connectionBoundarySeen = true;
           else if (!connectionBoundarySeen) return;
+          const record = asRecord(rawEvent);
+          const durableEventId = record?.durable ? readNonBlankOpaqueIdentifier(record.id) : null;
           const delivery: OpenCodeGlobalEventDelivery = {
             provenance: isBoundary ? 'connection-boundary' : params.liveProvenance,
             connectionGeneration: currentConnectionGeneration,
+            ...(durableEventId ? { durableEventId } : {}),
           };
           // Intake owns receipt; one connection-owned tail preserves semantic order
           // while catalog HTTP work awaits. A stopped connection cannot deliver its tail.

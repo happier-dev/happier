@@ -255,21 +255,45 @@ function readEventTranscriptChange(event: OpenCodeGlobalEvent, payload: ReturnTy
 
 const TRANSCRIPT_ONLY = { accounting: false } as const;
 
-function readPaidMessageFact(payload: ReturnType<typeof readEventPayload>): string | null | undefined {
-  if (payload.type !== 'message.updated') return undefined;
-  const info = asRecord(payload.properties?.info);
-  if (info?.role === 'user') return null;
-  if (info?.role !== 'assistant') return undefined;
-  const usage = normalizeOpenCodePaidUsage(info, 'v1');
+type PaidMessageFact = Readonly<{ nativeSessionId: string; inferenceId: string; fingerprint: string }>;
+
+function readPaidMessageFact(
+  payload: ReturnType<typeof readEventPayload>,
+  dialect: OpenCodeServerDialect,
+  eventId?: string,
+): PaidMessageFact | null | undefined {
+  const { type, properties } = payload;
+  let info: Record<string, unknown>;
+  let inferenceId: string | null;
+  if (dialect === 'v2') {
+    if (type !== 'session.next.step.ended' && type !== 'session.next.step.failed') return undefined;
+    // The projected assistant receives paid facts from failed steps only when
+    // both fields were recorded. Execution and retry signals have neither.
+    if (!properties?.tokens || properties.cost === undefined) return null;
+    info = properties;
+    inferenceId = readNonBlankOpaqueIdentifier(info.assistantMessageID);
+  } else {
+    if (type !== 'message.updated') return undefined;
+    const message = asRecord(properties?.info);
+    if (message?.role === 'user') return null;
+    if (message?.role !== 'assistant') return undefined;
+    info = message;
+    inferenceId = readNonBlankOpaqueIdentifier(info.id);
+  }
+  const usage = normalizeOpenCodePaidUsage(info, dialect);
   if (!usage) return null;
-  const sessionId = readNonBlankOpaqueIdentifier(info.sessionID) ?? readNonBlankOpaqueIdentifier(payload.properties?.sessionID);
-  const messageId = readNonBlankOpaqueIdentifier(info.id);
-  if (!sessionId || !messageId) return undefined;
+  const nativeSessionId = readNonBlankOpaqueIdentifier(info.sessionID) ?? readNonBlankOpaqueIdentifier(properties?.sessionID);
+  if (!nativeSessionId || !inferenceId) return undefined;
   const time = asRecord(info.time);
-  return JSON.stringify([sessionId, messageId, time?.completed ?? time?.created, info.modelID, usage]);
+  return { nativeSessionId, inferenceId, fingerprint: JSON.stringify([
+    nativeSessionId, inferenceId, eventId, time?.completed ?? time?.created, info.modelID, usage,
+  ]) };
 }
 
-function isTranscriptOnlyEvent(type: string): boolean {
+function isTranscriptOnlyEvent(type: string, dialect: OpenCodeServerDialect): boolean {
+  if (dialect === 'v2' && (type === 'session.next.step.started' || type === 'session.next.step.streamed'
+    || type === 'session.next.compaction.started' || type === 'session.next.compaction.delta'
+    || type === 'session.next.retried' || type === 'session.idle' || type === 'session.error')) return true;
   return type === 'message.part.delta' || type === 'message.part.updated' || type === 'message.part.created'
     || type === 'session.updated' || type === 'session.status'
     || type.startsWith('session.next.text.') || type.startsWith('session.next.reasoning.')
@@ -351,21 +375,22 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
           // The native V1 keepalive is an event frame, not a source change.
           const payload = readEventPayload(event);
           if (payload.type === 'server.heartbeat') return;
-          const paidMessageFact = dialect === 'v1' ? readPaidMessageFact(payload) : undefined;
-          const accountingUnchanged = isTranscriptOnlyEvent(payload.type) || paidMessageFact === null
-            || (paidMessageFact !== undefined && paidMessageFact === lastPaidMessageFact);
-          if (typeof paidMessageFact === 'string') lastPaidMessageFact = paidMessageFact;
-          const options = accountingUnchanged ? TRANSCRIPT_ONLY : undefined;
+          const paidMessageFact = readPaidMessageFact(payload, dialect, delivery.durableEventId);
+          const accountingUnchanged = isTranscriptOnlyEvent(payload.type, dialect) || paidMessageFact === null
+            || (paidMessageFact !== undefined && paidMessageFact.fingerprint === lastPaidMessageFact);
+          if (paidMessageFact) lastPaidMessageFact = paidMessageFact.fingerprint;
+          const options = accountingUnchanged ? TRANSCRIPT_ONLY
+            : paidMessageFact ? { accountingInferenceId: paidMessageFact.inferenceId } : undefined;
           const transcriptChange = readEventTranscriptChange(event, payload);
           if (transcriptChange?.kind === 'correlated') {
             request.requestTranscriptRefresh(buildLinkKey(
               transcriptChange.directory,
               transcriptChange.remoteSessionId,
-            ), transcriptChange.remoteSessionId, options);
+            ), paidMessageFact?.nativeSessionId ?? transcriptChange.remoteSessionId, options);
             return;
           }
           if (transcriptChange?.kind === 'reconcile') {
-            request.requestReconcile(transcriptChange.nativeSessionId, options);
+            request.requestReconcile(paidMessageFact?.nativeSessionId ?? transcriptChange.nativeSessionId, options);
             return;
           }
           if (accountingUnchanged) request.requestReconcile(undefined, TRANSCRIPT_ONLY);

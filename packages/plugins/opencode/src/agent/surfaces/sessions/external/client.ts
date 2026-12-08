@@ -9,6 +9,7 @@ import type {
 import type { OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
+  normalizeOpenCodeV2Message,
   normalizeOpenCodeV2Messages,
   normalizeOpenCodeV2SessionInfo,
   readOpenCodeV2ActiveSessionStatusMap,
@@ -65,6 +66,7 @@ export type OpenCodeExternalSessionClient = Readonly<{
     nextCursor: string | null;
   }>>;
   sessionGet: (opts: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionMessageGet: (opts: Readonly<{ sessionId: string; messageId: string; signal?: AbortSignal }>) => Promise<unknown>;
   sessionStatusList: (opts?: Readonly<{ signal?: AbortSignal }>) => Promise<Record<string, { type?: string }>>;
   sessionMessagesList: (opts: Readonly<{
     sessionId: string;
@@ -395,15 +397,22 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   const directoryQuery = directory ? { directory } : {};
   const maxResponseBytes = readPositiveResponseByteBudget(params.maxResponseBytes);
   const v2 = params.dialect === 'v2';
-  const sessionTarget = (sessionId: string) => {
-    const id = readNonBlankOpaqueIdentifier(sessionId);
-    if (!id || id === '.' || id === '..') throw new Error('Invalid OpenCode session identity');
-    // V2 resolves location from the stored session row; V1 uses the admitted directory.
-    return buildRequestTarget(`${v2 ? '/api/session' : '/session'}/${encodeURIComponent(id)}`, v2 ? undefined : directoryQuery);
+  const identitySegment = (raw: string) => {
+    const id = readNonBlankOpaqueIdentifier(raw);
+    if (!id || id === '.' || id === '..') throw new Error('Invalid OpenCode identity');
+    return encodeURIComponent(id);
   };
+  const sessionPath = (sessionId: string) => `${v2 ? '/api/session' : '/session'}/${identitySegment(sessionId)}`;
+  // V2 resolves location from the stored session row; V1 uses the admitted directory.
+  const sessionQuery = v2 ? undefined : directoryQuery;
   const sessionGet: OpenCodeExternalSessionClient['sessionGet'] = async ({ sessionId, signal }) => {
-    const value = await fetchJson<unknown>(sessionTarget(sessionId), fetchFn, maxResponseBytes, signal);
+    const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, maxResponseBytes, signal);
     return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
+  };
+  const sessionMessageGet: OpenCodeExternalSessionClient['sessionMessageGet'] = async ({ sessionId, messageId, signal }) => {
+    const target = buildRequestTarget(`${sessionPath(sessionId)}/message/${identitySegment(messageId)}`, sessionQuery);
+    const value = await fetchJson<unknown>(target, fetchFn, maxResponseBytes, signal);
+    return v2 ? normalizeOpenCodeV2Message({ raw: readOpenCodeV2Data(value), sessionId, precedingUserMessageId: null }) : value;
   };
   const sessionStatusList: OpenCodeExternalSessionClient['sessionStatusList'] = async (opts) => {
     const raw = await fetchJson<unknown>(
@@ -417,6 +426,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   if (v2) {
     return {
       sessionGet,
+      sessionMessageGet,
       sessionList: async ({ limit, search, cursor, signal }) => {
         const sourceToken = readSourceTokenSessionListCursor(cursor, params.dialect);
         // A continuation sends the token alone: it already carries the search,
@@ -445,7 +455,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
       sessionStatusList,
       sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
         const page = readOpenCodeV2MessagePage(await fetchJson<unknown>(
-          buildRequestTarget(`/api/session/${encodeURIComponent(sessionId)}/message`, {
+          buildRequestTarget(`${sessionPath(sessionId)}/message`, {
             ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
             // The opaque cursor carries its own order and the schema refuses to
             // combine the two, so a continuation sends no `order`.
@@ -471,6 +481,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
 
   return {
     sessionGet,
+    sessionMessageGet,
     sessionList: async ({ limit, search, cursor, signal }) => {
       const sessionCursor = readUpdatedAtMsSessionListCursor(cursor, params.dialect);
       const result = await fetchJsonResponse<unknown>(buildRequestTarget('/experimental/session', {
@@ -487,7 +498,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
     sessionStatusList,
     sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
       const result = await fetchJsonResponse<unknown>(
-        buildRequestTarget(`/session/${encodeURIComponent(sessionId)}/message`, {
+        buildRequestTarget(`${sessionPath(sessionId)}/message`, {
           ...directoryQuery,
           ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
           ...(before ? { before } : {}),

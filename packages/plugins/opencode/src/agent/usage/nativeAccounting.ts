@@ -41,6 +41,12 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
   const changedSessionIds = previous && request.changedNativeSessionIds !== undefined
     ? [...new Set(request.changedNativeSessionIds)] : undefined;
   if (changedSessionIds?.length === 0) return getAgentExternalSessionsInvocationFailure(request) ?? ok({ outcome: 'unchanged' });
+  const changedInferences = new Map<string, Set<string>>();
+  for (const { nativeSessionId, inferenceId } of request.changedNativeInferences ?? []) {
+    const ids = changedInferences.get(nativeSessionId) ?? new Set<string>();
+    ids.add(inferenceId);
+    changedInferences.set(nativeSessionId, ids);
+  }
   const cursor: Cursor = { v: 1, source: identity, sessions: { ...previous?.sessions }, incomplete: previous?.incomplete ?? false };
   const observations: AgentExternalSessionAccountingObservation[] = [];
   const client = await createOpenCodeExternalSessionClient({ source, dialect, managedEndpointRead: request.managedEndpointRead });
@@ -50,20 +56,17 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
     const seen = new Set<string>(); const pageCursors = new Set<string>();
     do {
       const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
-      // Event evidence survives all the way from the shared observer. A late
-      // message settlement rereads its Session even if time.updated is equal.
-      // Directory-scoped listings are the native authority for membership
-      // (the stored directory may differ from a configured path alias).
-      const listSessions = changedSessionIds === undefined || Boolean(source.directory);
-      const page = listSessions
-        ? await client.sessionList({ signal: request.signal, ...(listCursor ? { cursor: listCursor } : {}) })
-        : { items: await Promise.all(changedSessionIds.map(sessionId => client.sessionGet({ sessionId, signal: request.signal }))), nextCursor: null };
-      for (const raw of page.items) {
+      const page = changedSessionIds
+        ? { items: await Promise.all(changedSessionIds.map(sessionId => client.sessionGet({ sessionId, signal: request.signal }))), nextCursor: null }
+        : await client.sessionList({ signal: request.signal, ...(listCursor ? { cursor: listCursor } : {}) });
+      for (const [index, raw] of page.items.entries()) {
         if (!isRecord(raw)) { if (changedSessionIds) return ok({ outcome: 'read_failed' }); cursor.incomplete = true; continue; }
         const id = readNonBlankOpaqueIdentifier(raw.id); if (!id) { if (changedSessionIds) return ok({ outcome: 'read_failed' }); cursor.incomplete = true; continue; }
-        if (changedSessionIds && !changedSessionIds.includes(id)) {
-          if (!listSessions) return ok({ outcome: 'read_failed' });
-          continue;
+        if (changedSessionIds) {
+          if (id !== changedSessionIds[index]) return ok({ outcome: 'read_failed' });
+          // Both native list routes filter on the stored directory by equality.
+          // Use the exact Session's same field before opening any message bodies.
+          if (source.directory && raw.directory !== source.directory) continue;
         }
         seen.add(id);
         const updated = isRecord(raw.time) ? number(raw.time.updated) : null;
@@ -71,34 +74,48 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
         // Native message accounting can settle without changing Session.time.updated.
         // Message IDs, not the Session timestamp, own the accounting frontier.
         if (!old || old.updated !== updated) changed = true;
-        const facts = { ...old?.facts }; let before: string | undefined; const messageCursors = new Set<string>();
-        do {
-          const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
-          const messages = await client.sessionMessagesList({ sessionId: id, signal: request.signal, ...(before ? { before } : {}) });
-          for (const message of messages.items) {
+        const facts = old?.facts ?? {};
+        const recordMessage = (info: Record<string, unknown>) => {
+          const inferenceId = readNonBlankOpaqueIdentifier(info.id);
+          const usage = normalizeOpenCodePaidUsage(info, dialect);
+          const time = isRecord(info.time) ? info.time : {};
+          const observedAt = parseTimestampMs(time.completed ?? time.created);
+          if (!usage || !inferenceId || observedAt === null) { cursor.incomplete = true; return; }
+          const observation: AgentExternalSessionAccountingObservation = { nativeSessionId: id, inferenceId, observedAt,
+            ...(typeof raw.directory === 'string' && raw.directory.length > 0 ? { project: { rootPath: raw.directory } } : {}),
+            accounting: { inputIncludesCache: usage.inputIncludesCache, outputIncludesReasoning: usage.outputIncludesReasoning },
+            ...(typeof raw.parentID === 'string' ? { parentNativeSessionId: raw.parentID } : {}),
+            observation: { provider: 'opencode', source: OPENCODE_NATIVE_ACCOUNTING_SOURCE, scope: 'turn_delta', key: inferenceId,
+              modelId: typeof info.modelID === 'string' ? info.modelID : null,
+              tokens: usage.tokens, cost: usage.cost, contextUsedTokens: null, contextWindowTokens: null } };
+          const fingerprint = hash(JSON.stringify(observation));
+          if (facts[inferenceId] !== fingerprint) { observations.push(observation); changed = true; }
+          facts[inferenceId] = fingerprint;
+        };
+        const exact = changedSessionIds ? changedInferences.get(id) : undefined;
+        if (exact) {
+          for (const inferenceId of exact) {
+            const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
+            const message = await client.sessionMessageGet({ sessionId: id, messageId: inferenceId, signal: request.signal });
             const info = isRecord(message) && isRecord(message.info) ? message.info : null;
-            if (!info || info.role !== 'assistant') continue;
-            const inferenceId = readNonBlankOpaqueIdentifier(info.id);
-            const usage = normalizeOpenCodePaidUsage(info, dialect);
-            if (!usage) { cursor.incomplete = true; continue; }
-            const time = isRecord(info.time) ? info.time : {};
-            const observedAt = parseTimestampMs(time.completed ?? time.created);
-            if (!inferenceId || observedAt === null) { cursor.incomplete = true; continue; }
-            const observation: AgentExternalSessionAccountingObservation = { nativeSessionId: id, inferenceId, observedAt,
-              ...(typeof raw.directory === 'string' && raw.directory.length > 0 ? { project: { rootPath: raw.directory } } : {}),
-              accounting: { inputIncludesCache: usage.inputIncludesCache, outputIncludesReasoning: usage.outputIncludesReasoning },
-              ...(typeof raw.parentID === 'string' ? { parentNativeSessionId: raw.parentID } : {}),
-              observation: { provider: 'opencode', source: OPENCODE_NATIVE_ACCOUNTING_SOURCE, scope: 'turn_delta', key: inferenceId,
-                modelId: typeof info.modelID === 'string' ? info.modelID : null,
-                tokens: usage.tokens, cost: usage.cost, contextUsedTokens: null, contextWindowTokens: null } };
-            const fingerprint = hash(JSON.stringify(observation));
-            if (facts[inferenceId] !== fingerprint) { observations.push(observation); changed = true; }
-            facts[inferenceId] = fingerprint;
+            if (!info || info.id !== inferenceId || info.sessionID !== id || info.role !== 'assistant') return ok({ outcome: 'read_failed' });
+            recordMessage(info);
           }
-          if (!messages.nextCursor) break;
-          if (messageCursors.has(messages.nextCursor)) return ok({ outcome: 'read_failed' });
-          messageCursors.add(messages.nextCursor); before = messages.nextCursor;
-        } while (true);
+        } else {
+          let before: string | undefined;
+          const messageCursors = new Set<string>();
+          do {
+            const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
+            const messages = await client.sessionMessagesList({ sessionId: id, signal: request.signal, ...(before ? { before } : {}) });
+            for (const message of messages.items) {
+              const info = isRecord(message) && isRecord(message.info) ? message.info : null;
+              if (info?.role === 'assistant') recordMessage(info);
+            }
+            if (!messages.nextCursor) break;
+            if (messageCursors.has(messages.nextCursor)) return ok({ outcome: 'read_failed' });
+            messageCursors.add(messages.nextCursor); before = messages.nextCursor;
+          } while (true);
+        }
         cursor.sessions[id] = { updated, facts };
       }
       if (!page.nextCursor) break;

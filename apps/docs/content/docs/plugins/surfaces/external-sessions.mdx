@@ -290,6 +290,15 @@ a new cursor and observations when there are new records. Return `unchanged`
 when there is nothing new, `gap_or_cursor_expired` when you cannot resume
 from that cursor, or `source_replaced` when the source itself has changed.
 
+A source observer can supply a native Session ID and the optional
+`accountingInferenceId` when its event names a changed paid record. The
+collector batches those hints into `changedNativeSessionIds` and
+`changedNativeInferences` on `readAccounting`. Each Session with inference
+entries has the complete set of inference IDs that changed since the cursor.
+A listed Session without those entries needs a Session-wide read. If both
+hints are omitted, reconcile the source from the cursor. Your reader can
+always ignore the hints and reconcile the source.
+
 ## Callback invocation services
 
 Each of the six required callbacks receives caller-owned invocation controls: required

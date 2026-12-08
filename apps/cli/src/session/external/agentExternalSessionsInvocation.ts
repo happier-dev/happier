@@ -1452,6 +1452,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         source: parsedSource,
                         ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
                         ...(changes?.success ? { changedNativeSessionIds: changes.data } : {}),
+                        ...(changes?.success && request.changedNativeInferences ? { changedNativeInferences: request.changedNativeInferences } : {}),
                         ...(changedFiles ? { changedFiles } : {}),
                         signal, deadlineAtMs, maxSerializedBytes, ...invocation,
                     });

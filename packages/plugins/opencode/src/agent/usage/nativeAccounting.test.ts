@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createOpenCodeExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
-import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionsManagedEndpointRead, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 
 it('uses retained assistant API accounting once, including paid compaction, without part-summary duplication', async () => {
   let completed = 200;
@@ -128,4 +128,75 @@ it('does not read messages outside a consented directory on a shared endpoint in
   expect(await contribution.readAccounting!({ ...request, cursor: first.value.nextCursor, changedNativeSessionIds: ['foreign'] }))
     .toEqual({ ok: true, value: { outcome: 'unchanged' } });
   expect(messageReads).toEqual([]);
+});
+
+it('reads exact paid messages in a consented directory and walks all pages after a stream gap', async () => {
+  const reads: string[] = [];
+  const sessionId = 'ses-paid';
+  const directory = '/consented';
+  const session = { id: sessionId, location: { directory }, time: { updated: 100 } };
+  const paid = (id: string, output: number) => ({ id, type: 'assistant', model: { id: 'm', providerID: 'p' },
+    time: { created: 100, completed: 200 }, cost: 0.1, tokens: { input: 10, output } });
+  let latest = [paid('msg-head', 3)];
+  let older = paid('msg-old', 2);
+  const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+    const url = new URL(pathAndQuery, 'http://fixture');
+    reads.push(`${url.pathname}${url.search}`);
+    const cursor = url.searchParams.get('cursor');
+    const value = url.pathname === '/api/info' ? { version: '2.0.15', pid: 1, urls: [], paths: {} }
+      : url.pathname === '/api/session' ? cursor ? { data: [session] } : {
+        data: [{ id: 'ses-unrelated', location: { directory }, time: { updated: 100 } }], cursor: { next: 'directory-page-2' } }
+      : url.pathname === `/api/session/${sessionId}` ? { data: session }
+      : url.pathname === '/api/session/ses-foreign' ? { data: { id: 'ses-foreign', location: { directory: '/other' } } }
+      : url.pathname === `/api/session/${sessionId}/message` ? cursor ? { data: [older] } : {
+        data: latest, cursor: { next: 'message-page-2' } }
+      : url.pathname === `/api/session/${sessionId}/message/msg-old` ? { data: older }
+      : url.pathname === `/api/session/${sessionId}/message/msg-new` ? { data: latest[0] }
+      : url.pathname === '/api/session/ses-unrelated/message' ? { data: [] } : undefined;
+    const response = value ? Response.json(value) : new Response('Not Found', { status: 404 });
+    return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
+  };
+  const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+  const unavailable = () => { throw new Error('Accounting fixture only admits managed endpoint reads'); };
+  const request: AgentExternalSessionsReadAccountingRequest = { source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory },
+    signal: new AbortController().signal, managedEndpointRead, ripgrep: { run: unavailable }, exec: {
+      agentCli: { checkReadiness: unavailable }, systemTools: { resolve: unavailable },
+      prepareNativeSocketDirectory: unavailable, withSpawnAdmission: unavailable, run: unavailable, spawn: unavailable,
+      clients: { spawn: unavailable, connectJsonRpc: unavailable },
+    } };
+  const initial = await contribution.readAccounting!(request);
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Initial capture failed');
+  expect(initial.value.observations.map(row => row.inferenceId)).toEqual(['msg-head', 'msg-old']);
+
+  latest = [paid('msg-new', 5), ...latest];
+  older = paid('msg-old', 4);
+  reads.length = 0;
+  const addressedRequest = { ...request, cursor: initial.value.nextCursor, changedNativeSessionIds: [sessionId],
+    changedNativeInferences: [
+      { nativeSessionId: sessionId, inferenceId: 'msg-new' },
+      { nativeSessionId: sessionId, inferenceId: 'msg-old' },
+    ] };
+  const addressed = await contribution.readAccounting!(addressedRequest);
+  if (!addressed.ok || addressed.value.outcome !== 'advanced') throw new Error('Addressed capture failed');
+  expect(addressed.value.observations.map(row => [row.inferenceId, row.observation.tokens?.output]).sort()).toEqual([
+    ['msg-new', 5], ['msg-old', 4],
+  ]);
+  expect(reads.filter(read => read !== '/api/info').sort()).toEqual([
+    `/api/session/${sessionId}`, `/api/session/${sessionId}/message/msg-new`, `/api/session/${sessionId}/message/msg-old`,
+  ]);
+
+  reads.length = 0;
+  const foreignRequest = { ...request, cursor: addressed.value.nextCursor, changedNativeSessionIds: ['ses-foreign'],
+    changedNativeInferences: [{ nativeSessionId: 'ses-foreign', inferenceId: 'msg-foreign' }] };
+  await expect(contribution.readAccounting!(foreignRequest)).resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  expect(reads.filter(read => read !== '/api/info')).toEqual(['/api/session/ses-foreign']);
+
+  reads.length = 0;
+  older = paid('msg-old', 7);
+  const recovered = await contribution.readAccounting!({ ...request, cursor: addressed.value.nextCursor });
+  expect(recovered).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [
+    { inferenceId: 'msg-old', observation: { tokens: { output: 7 } } },
+  ] } });
+  expect(reads).toContain('/api/session?cursor=directory-page-2');
+  expect(reads).toContain(`/api/session/${sessionId}/message?cursor=message-page-2`);
 });

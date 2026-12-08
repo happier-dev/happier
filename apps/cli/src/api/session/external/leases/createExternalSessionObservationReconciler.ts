@@ -12,6 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
     AgentExternalSessionSource,
+    AgentExternalSessionsReadAccountingRequest,
     AgentExternalSessionsResolvedIdentity,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type { Disposable } from '@happier-dev/plugin-sdk';
@@ -63,6 +64,7 @@ export type ExternalSessionAccountingSourceDemand = Readonly<{
         reason: 'file_changed' | 'topology_changed' | 'source_changed';
         changedFile?: string;
         changedNativeSessionIds?: readonly string[];
+        changedNativeInferences?: AgentExternalSessionsReadAccountingRequest['changedNativeInferences'];
     }>): void;
 }>;
 
@@ -391,6 +393,21 @@ export function createExternalSessionObservationReconciler(
                 // A consumer cannot prevent the shared source invalidation.
             }
         }
+    };
+
+    const notifyAccountingForObservation = (
+        resource: ResourceRecord,
+        nativeSessionId: string | undefined,
+        options: Parameters<AgentExternalSessionObservationObserveResourceRequest['requestReconcile']>[1],
+    ): void => {
+        if (options?.accounting === false) return;
+        notifyAccounting(resource, {
+            reason: 'source_changed',
+            ...(nativeSessionId ? { changedNativeSessionIds: [nativeSessionId] } : {}),
+            ...(nativeSessionId && options?.accountingInferenceId
+                ? { changedNativeInferences: [{ nativeSessionId, inferenceId: options.accountingInferenceId }] }
+                : {}),
+        });
     };
 
     const routeBatch = (
@@ -872,10 +889,7 @@ export function createExternalSessionObservationReconciler(
                     }
                     requestObservedResourceReconciliation(resource);
                     requestObservedResourceTranscriptRefresh(resource);
-                    if (options?.accounting === false) return;
-                    notifyAccounting(resource, { reason: 'source_changed',
-                        ...(nativeSessionId ? { changedNativeSessionIds: [nativeSessionId] } : {}),
-                    });
+                    notifyAccountingForObservation(resource, nativeSessionId, options);
                 },
                 requestTranscriptRefresh: (linkKey, nativeSessionId, options) => {
                     if (
@@ -886,10 +900,7 @@ export function createExternalSessionObservationReconciler(
                         return;
                     }
                     requestTranscriptRefreshForLinkKey(resource, linkKey);
-                    if (options?.accounting === false) return;
-                    notifyAccounting(resource, { reason: 'source_changed',
-                        ...(nativeSessionId ? { changedNativeSessionIds: [nativeSessionId] } : {}),
-                    });
+                    notifyAccountingForObservation(resource, nativeSessionId, options);
                 },
             }))
             .then(async (acquiredObserver) => {

@@ -43,7 +43,11 @@ export type AgentExternalSessionObservationDescribeResourceRequest =
     AgentExternalSessionsResolvedIdentity;
 
 /** A native event can change transcript or lifecycle facts without changing accounting. */
-type ObservationRefreshOptions = Readonly<{ accounting?: boolean }>;
+type ObservationRefreshOptions = Readonly<{
+    accounting?: boolean;
+    /** Inference changed within the supplied native Session. Omit for a Session-wide change. */
+    accountingInferenceId?: string;
+}>;
 
 export type AgentExternalSessionObservationObserveResourceRequest = Readonly<{
     resourceKey: AgentExternalSessionObservationResourceKeyV1;

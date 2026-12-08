@@ -956,6 +956,59 @@ describe('OpenCode External Session observation', () => {
     }
   });
 
+  it('uses V2 paid settlement identities and keeps stream gaps and compaction recoverable', async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async () => ({
+      ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+      body: new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+      } })).body,
+    });
+    const contribution = createOpenCodeExternalSessionObservationContribution({ resolveDialect: async () => 'v2' });
+    const sessionId = 'ses-paid';
+    const descriptor = contribution.describeResource(linkedManagedSource(sessionId));
+    const accountingWakes: unknown[] = [];
+    const observer = await contribution.observeResource({
+      resourceKey: descriptor.resourceKey, signal: new AbortController().signal, managedEndpointRead,
+      emit() {},
+      requestReconcile(nativeSessionId, options) {
+        if (options?.accounting !== false) accountingWakes.push({ nativeSessionId, ...options });
+      },
+      requestTranscriptRefresh(_linkKey, nativeSessionId, options) {
+        if (options?.accounting !== false) accountingWakes.push({ nativeSessionId, ...options });
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(stream).toBeDefined());
+      const event = (type: string, data: Readonly<Record<string, unknown>> = {}, seq?: number) => {
+        const durable = seq === undefined ? {} : { id: `evt_${seq}`, durable: { aggregateID: sessionId, seq, version: 1 } };
+        stream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, ...durable, data: { sessionID: sessionId, ...data } })}\n\n`));
+      };
+      const paid = { assistantMessageID: 'msg-paid', tokens: { input: 2, output: 3 }, cost: 0.1 };
+      event('server.connected');
+      event('session.step.started', { assistantMessageID: 'msg-paid' });
+      event('session.compaction.delta', { text: 'summary text' });
+      event('session.retry.scheduled', { assistantMessageID: 'msg-paid', attempt: 2, at: 100 });
+      event('session.step.failed', { assistantMessageID: 'msg-unpaid' });
+      event('session.step.ended', paid, 10);
+      event('session.step.ended', paid, 10);
+      event('session.step.ended', paid, 11);
+      event('session.step.failed', { ...paid, assistantMessageID: 'msg-paid-failure' }, 12);
+      event('session.compaction.ended', { tokens: { input: 4, output: 2 }, cost: 0.2 });
+      event('server.connected');
+      await vi.waitFor(() => expect(accountingWakes).toEqual([
+        { nativeSessionId: undefined },
+        { nativeSessionId: sessionId, accountingInferenceId: 'msg-paid' },
+        { nativeSessionId: sessionId, accountingInferenceId: 'msg-paid' },
+        { nativeSessionId: sessionId, accountingInferenceId: 'msg-paid-failure' },
+        { nativeSessionId: sessionId },
+        { nativeSessionId: undefined },
+      ]));
+    } finally {
+      await observer.dispose();
+    }
+  });
+
   it('reconciles each unique directory once with exact ordered outcomes and isolated failures', async () => {
     const fetchFn = vi.fn(async (input: string | URL) => {
       const directory = new URL(input).searchParams.get('directory');

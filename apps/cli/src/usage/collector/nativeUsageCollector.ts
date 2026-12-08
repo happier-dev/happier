@@ -1,4 +1,4 @@
-import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingRequest, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -33,6 +33,8 @@ function isNativeIngestError(errorCode: string | undefined): boolean {
     return isNativeUsageIngestRefusalCode(errorCode) || errorCode?.startsWith('native_ingest_') === true;
 }
 
+type ChangedNativeInferences = AgentExternalSessionsReadAccountingRequest['changedNativeInferences'];
+
 export type NativeUsageCollectorDependencies = Readonly<{
     store: NativeUsageCaptureStore;
     authority: NativeUsageCaptureAuthority;
@@ -43,8 +45,9 @@ export type NativeUsageCollectorDependencies = Readonly<{
         projectKey: string; workspaceId?: string;
     }>;
     readAccounting(source: NativeUsageCaptureSource, signal: AbortSignal, changedNativeSessionIds?: readonly string[],
-        changedFiles?: readonly string[]): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
-    subscribeSource(source: NativeUsageCaptureSource, onChange: (changedNativeSessionIds?: readonly string[]) => void, signal: AbortSignal): Promise<{
+        changedFiles?: readonly string[], changedNativeInferences?: ChangedNativeInferences): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
+    subscribeSource(source: NativeUsageCaptureSource, onChange: (changedNativeSessionIds?: readonly string[],
+        changedNativeInferences?: ChangedNativeInferences) => void, signal: AbortSignal): Promise<{
         readonly retirementSignal?: AbortSignal;
         readonly readAccounting?: NativeUsageCollectorDependencies['readAccounting'];
         readObservation?(): Readonly<{ changedFiles?: readonly string[] }>;
@@ -73,7 +76,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     };
     type Lifetime = {
         sourceId: string; controller: AbortController; dirty: boolean; publish: boolean;
-        changedNativeSessionIds?: Set<string>;
+        changedNativeSessions?: Map<string, Set<string> | null>;
         readingViewObserved?: true;
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
@@ -110,8 +113,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             if (!keys.has(key)) delete source.threadLinks[key];
         }
     }
-    async function commit(mutate: (next: NativeUsageCaptureSource[]) => void, retireAfterSave?: readonly string[]) {
+    async function commit(mutate: (next: NativeUsageCaptureSource[]) => void, retireAfterSave?: readonly string[], shouldWrite?: () => boolean) {
         const retirements = await stateLock.inLock(async () => {
+            if (shouldWrite && !shouldWrite()) return;
             const next = structuredClone(sources);
             mutate(next);
             // Never move the in-memory frontier ahead of durable pending custody.
@@ -160,23 +164,27 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         backfillUnavailable = false,
     ) {
         if (!isActive(life) || (!last && !ready && !backfillUnavailable)) return;
+        // The passes admit disjoint rows. Preserve a typed refusal from
+        // either pass ahead of generic failures while the refused row is pending.
+        const readyFailure = ready?.failure;
+        const linkedFailure = last?.failure;
+        const pendingFailure = linkedFailure === 'invalid-params'
+            || (isNativeUsageIngestRefusalCode(linkedFailure) && !isNativeUsageIngestRefusalCode(readyFailure))
+            ? linkedFailure : readyFailure ?? linkedFailure;
+        let nextError: string | undefined;
         await commit(next => {
-            if (!isActive(life)) return;
             const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
             if (last) discardAcknowledged(current, last.acknowledged);
+            if (nextError === undefined) delete current.error;
+            else current.error = nextError;
+        }, undefined, () => {
+            if (!isActive(life)) return false;
+            const current = requireSource(life.sourceId);
             // Publication cannot hide a failed source read.
-            if (current.error && !isNativeIngestError(current.error) && current.error !== 'native_project_identity_unavailable') return;
-            // The passes admit disjoint rows. Preserve a typed refusal from
-            // either pass ahead of generic failures while the refused row is pending.
-            const readyFailure = ready?.failure;
-            const linkedFailure = last?.failure;
-            const pendingFailure = linkedFailure === 'invalid-params'
-                || (isNativeUsageIngestRefusalCode(linkedFailure) && !isNativeUsageIngestRefusalCode(readyFailure))
-                ? linkedFailure : readyFailure ?? linkedFailure;
-            const failure = ready || last ? pendingFailure : current.error;
-            if (failure) current.error = failure;
-            else if (backfillUnavailable) current.error = 'native_ingest_unavailable';
-            else delete current.error;
+            nextError = current.error && !isNativeIngestError(current.error) && current.error !== 'native_project_identity_unavailable'
+                ? current.error : (ready || last ? pendingFailure : current.error)
+                    ?? (backfillUnavailable ? 'native_ingest_unavailable' : undefined);
+            return Boolean(last?.acknowledged.size) || nextError !== current.error;
         });
     }
     async function publish(life: Lifetime) {
@@ -328,7 +336,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (!isActive(life) || (!acknowledged.size && !failure)) return undefined;
         return { acknowledged, failure };
     }
-    async function capture(life: Lifetime, changedNativeSessionIds?: readonly string[], continuation = false): Promise<'reading' | 'done'> {
+    async function capture(life: Lifetime, changes: Lifetime['changedNativeSessions'], continuation: boolean): Promise<'reading' | 'done'> {
         let replayReplacement = true;
         let observedFiles = continuation ? undefined : life.subscription?.readObservation?.().changedFiles;
         while (isActive(life)) {
@@ -337,8 +345,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             // admitted invalidation reconciles it rather than skipping evidence.
             const uncertain = source.error && !isNativeIngestError(source.error) && source.error !== 'native_project_identity_unavailable';
             const readAccounting = life.subscription?.readAccounting ?? input.readAccounting;
+            const addressed = uncertain ? undefined : changes;
+            const inferences = addressed ? [...addressed].flatMap(([nativeSessionId, ids]) =>
+                ids ? [...ids].map(inferenceId => ({ nativeSessionId, inferenceId })) : []) : undefined;
             const result = await readAccounting(source, life.controller.signal,
-                uncertain ? undefined : changedNativeSessionIds, uncertain ? undefined : observedFiles);
+                addressed ? [...addressed.keys()] : undefined, uncertain ? undefined : observedFiles,
+                inferences?.length ? inferences : undefined);
             // A continuation or replacement replay resumes the whole frontier.
             observedFiles = undefined;
             if (!isActive(life)) return 'done';
@@ -381,14 +393,34 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         return 'done';
     }
-    function queue(life: Lifetime, read: boolean, changedNativeSessionIds?: readonly string[], beforeActivation?: UsageSourceV1) {
+    function queue(life: Lifetime, read: boolean,
+        changes?: Pick<AgentExternalSessionsReadAccountingRequest, 'changedNativeSessionIds' | 'changedNativeInferences'>,
+        beforeActivation?: UsageSourceV1) {
         if (!isActive(life)) return Promise.resolve();
         if (read) {
             // Coalesce invalidations in the existing finite job. Any uncertain
             // change dominates correlated evidence and requests a coarse read.
-            if (!life.dirty) life.changedNativeSessionIds = changedNativeSessionIds === undefined ? undefined : new Set(changedNativeSessionIds);
-            else if (changedNativeSessionIds === undefined) life.changedNativeSessionIds = undefined;
-            else if (life.changedNativeSessionIds) for (const id of changedNativeSessionIds) life.changedNativeSessionIds.add(id);
+            const { changedNativeSessionIds, changedNativeInferences } = changes ?? {};
+            if (changedNativeSessionIds === undefined) life.changedNativeSessions = undefined;
+            else {
+                if (!life.dirty) life.changedNativeSessions = new Map();
+                const pending = life.changedNativeSessions;
+                if (pending) {
+                    const bySession = new Map<string, Set<string>>();
+                    for (const { nativeSessionId, inferenceId } of changedNativeInferences ?? []) {
+                        const ids = bySession.get(nativeSessionId) ?? new Set<string>();
+                        ids.add(inferenceId);
+                        bySession.set(nativeSessionId, ids);
+                    }
+                    for (const id of changedNativeSessionIds) {
+                        const exact = bySession.get(id);
+                        const current = pending.get(id);
+                        if (!exact) pending.set(id, null);
+                        else if (current === undefined) pending.set(id, exact);
+                        else if (current) for (const inferenceId of exact) current.add(inferenceId);
+                    }
+                }
+            }
         }
         life.dirty ||= read;
         life.publish = true;
@@ -398,14 +430,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             let continuation = false;
             while (isActive(life) && (life.dirty || life.publish)) {
                 const readNow = life.dirty;
-                const changes: string[] | undefined = continuation ? undefined : life.changedNativeSessionIds ? [...life.changedNativeSessionIds] : undefined;
+                const changes: Lifetime['changedNativeSessions'] = continuation ? undefined : life.changedNativeSessions;
                 life.dirty = false; life.publish = false;
-                life.changedNativeSessionIds = undefined;
+                life.changedNativeSessions = undefined;
                 if (readNow) {
                     continuation = (await capture(life, changes, continuation)) === 'reading';
                     if (continuation) {
                         life.dirty = true;
-                        life.changedNativeSessionIds = undefined;
+                        life.changedNativeSessions = undefined;
                     }
                 } else {
                     continuation = false;
@@ -456,7 +488,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const beforeActivation = input.onSourceChanged ? projectSource(source, false) : undefined;
         life.setup = (async () => {
             try {
-                const subscription = await input.subscribeSource(source, changes => { void queue(life, true, changes).catch(() => {}); }, life.controller.signal);
+                const subscription = await input.subscribeSource(source, (changedNativeSessionIds, changedNativeInferences) => {
+                    void queue(life, true, { changedNativeSessionIds, changedNativeInferences }).catch(() => {});
+                }, life.controller.signal);
                 if (!isActive(life)) await subscription.dispose();
                 else life.subscription = subscription;
             } catch {

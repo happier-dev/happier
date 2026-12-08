@@ -11296,11 +11296,14 @@ plugin DTO, Session metadata or public filesystem grant.
 The optional `changedNativeSessionIds` read input carries complete correlated
 invalidations from that shared observer through the collector. Absent evidence
 requests coarse reconciliation; an empty list with a retained cursor has no new
-message work. Readers may ignore this optimization safely. OpenCode rereads only
-the named Sessions after initial capture, including late message settlement with
-an unchanged Session timestamp. Connection boundaries and uncertain reads still
-reconcile the source. Observation refresh callbacks can carry native Session
-evidence without making a linked Happier Session a prerequisite for capture.
+message work. Its optional `changedNativeInferences` refinement supplies the
+complete changed inference IDs for each Session it names. A Session listed
+without an inference refinement needs Session-wide reconciliation. Readers may
+ignore these options and reconcile the source. OpenCode reads the addressed
+paid messages after initial capture, including late settlements with unchanged
+Session timestamps. Connection boundaries and uncertain reads still reconcile
+the source. Observation refresh callbacks can carry native Session and
+inference IDs without requiring a linked Happier Session.
 
 SDK inventory paging retains one snapshot per live query demand. `list` returns
 an opaque, serializable, single-use `nextCursor`; every successor belongs to
