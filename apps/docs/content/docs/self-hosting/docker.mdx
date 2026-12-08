@@ -54,7 +54,7 @@ docker compose up -d --force-recreate
   If your Home runs more than one Redis-backed API replica, do not roll the
   replicas one at a time across the Socket.IO Redis adapter `0.2` → `0.3`
   boundary. Drain and stop the complete old API pool, then start the new pool as
-  one generation; roll back the same way. See [Upgrading API replicas](/self-hosting#upgrading-api-replicas)
+  one generation; roll back the same way. See [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas)
   for the reason, ACL preflight, and validation steps.
 </Callout>
 
@@ -661,7 +661,7 @@ With more than one API replica, enable Redis fanout (`REDIS_URL` + `HAPPIER_SOCK
 For adapter `0.2` → `0.3` upgrades, stop every old API replica before starting
 the new API pool. A normal rolling update creates an unsupported mixed discovery
 backplane even though ordinary room broadcasts may appear healthy. Follow
-[Upgrading API replicas](/self-hosting#upgrading-api-replicas).
+[Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas).
 
 Minimal example (add this on top of the full-flavor compose above):
 
@@ -950,7 +950,7 @@ Split the Deployment into API replicas with `SERVER_ROLE=api` and one worker wit
 
 `happy-redis.yaml` is an optional Redis StatefulSet example, not a prerequisite for this recipe. It assumes a default StorageClass and a private network; it provides no authentication, TLS, or NetworkPolicy. Use your secured Redis service or add those controls before exposing it to other workloads. The examples supply no ingress-specific affinity configuration: configure and verify it for your own controller.
 
-When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation, including during rollback. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting#upgrading-api-replicas). The worker is not an API discovery peer.
+When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation, including during rollback. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas). The worker is not an API discovery peer.
 
 Validate your edited manifests against your cluster's API schema before rollout. A schema check cannot prove image pullability, credentials, DNS, storage permissions, migrations, or realtime fanout. After deployment, sign in from the web app, connect a daemon, start a session, and verify live updates and reconnection through your actual ingress. With multiple replicas, verify updates across different API pods and polling affinity too.
 

@@ -6028,6 +6028,35 @@ console plan §3.5):
    - Used for avatars and other uploaded assets.
    - Configure via `S3_HOST`, `S3_PORT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_PUBLIC_URL`, `S3_USE_SSL`.
 
+## Self-host scaling and PostgreSQL poolers (0.3 development)
+
+The [operator scaling guide](../apps/docs/content/docs/self-hosting/scaling.mdx)
+owns the deployment settings. The default `all` role uses the in-memory
+socket adapter unless explicitly configured for Redis Streams. SQLite or
+PGlite and local files keep the single process self-contained. For a split
+topology, Redis carries room fanout and cross-node discovery. API processes
+commit current presence updates synchronously. A worker with the
+`connection` role consumes released observations and deadline wakes.
+
+Happier's PostgreSQL runtime uses Prisma 7 with `@prisma/adapter-pg` and
+`pg`. `prismaDriverAdapters.ts` owns the pool and strips the Rust-engine
+`pgbouncer` and statement-cache URL options. Its queries use unnamed driver
+statements. The runtime advisory locks in repeat scheduling, automation
+admission and voice minting are transaction scoped. PostgreSQL transaction
+framing, timeouts, tagging and query tuning use `BEGIN`, `SET TRANSACTION`,
+`SET LOCAL` or `set_config(..., true)`. The primary application database
+has no PostgreSQL notification listener. Interactive transactions retain a
+backend until they end, so transaction pooling reduces idle connections but
+cannot release a backend held by a long transaction.
+
+The standard transaction-pooling recipe uses the `public` schema with no
+`schema` URL parameter. The adapter sends an explicit `schema` parameter as
+a startup `search_path` option, which ordinary PgBouncer configurations
+reject. PostgreSQL migration runners choose `DIRECT_URL` when supplied and
+use a direct connection for migration SQL, including session-level settings.
+The hosted data-view connector's session guard runs against its separately
+configured source database and does not inherit the server's `DATABASE_URL`.
+
 ## Shared-database QA servers (0.3 development)
 
 Stack's shared-database preset points consumer servers at a privately provisioned
