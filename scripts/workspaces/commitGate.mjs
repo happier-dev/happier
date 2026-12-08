@@ -17,7 +17,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLoc
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
-import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, readBundledManifestDrift, regenerateCommitOutputs, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -119,12 +119,16 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
+    let reportFreshnessInputs;
     if (reportDisjointInputs && !paths.some(({ path }) => DEPENDENCY_INPUT.test(path) || RESOLUTION_INPUT.test(path))) {
       // Capture the import proof before the potentially long generated-output checks.
       if (paths.some(({ path, status }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path))) {
         await judge('publication overlap inputs', () => observeCommitImportClosure({ paths, view: readView(tree) }));
       }
-      if (!importReads.unstable) reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads) });
+      if (!importReads.unstable) {
+        reportFreshnessInputs = generatedInputs =>
+          reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads), generatedInputs });
+      }
     }
     if (touchesBundledPluginCompilerInputs(paths)) {
       const check = BUNDLED_PLUGIN_COMPILE;
@@ -135,8 +139,10 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
       if (findings.length) return refused(check, findings);
     }
     if (freshness === undefined) {
-      checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes });
+      checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs });
       if (checkedFreshness.gate) return checkedFreshness.gate;
+    } else {
+      reportFreshnessInputs?.(checkedFreshness.inputs);
     }
     if (observe) {
       // The former disjoint-publication path also checked this broader closure.
@@ -150,15 +156,17 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
   return { verdict: 'pass', check: null, findings: [], notes, ...checkedFreshness, publicationGate };
 }
 
-async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) {
+async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs }) {
   const inputs = new Set();
   const freshness = { repo, tree, paths: paths.map(({ path }) => path), env,
     recordInputs: captured => captured.forEach(path => inputs.add(path)) };
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ gate: { verdict: 'refused', check, findings, notes } });
   const inheritedManifestDrift = [];
+  const generatedCheck = reportFreshnessInputs && await prepareCommitGeneratedOutputFreshness(freshness);
   const manifests = await judge('bundled plugin manifest freshness',
     () => checkCommitBundledPluginManifestFreshness({ ...freshness, base, measure: judge,
+      reportCandidateInputs: reportFreshnessInputs && (() => reportFreshnessInputs([...inputs])),
       reportParentCacheHit: () => notes.push('bundled manifest exact-parent verdict: cache hit'),
       reportPreexisting: drift => {
         inheritedManifestDrift.push(drift);
@@ -166,7 +174,7 @@ async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) 
       },
     }));
   if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
-  const generated = await judge('generated output freshness', () => checkCommitGeneratedOutputFreshness(freshness));
+  const generated = await judge('generated output freshness', generatedCheck ?? (() => checkCommitGeneratedOutputFreshness(freshness)));
   if (generated.length) return refused('generated output freshness', [
     ...generated, 'Run the owning generator and include the updated files in the candidate.',
   ]);
@@ -494,7 +502,9 @@ const serializeImportObservation = observe => Object.fromEntries(Object.entries(
   [name, typeof value === 'boolean' ? value : [...value]]));
 
 function preparationsAreDisjoint(repo, left, right) {
-  if (left.head !== right.head) return false;
+  if (left.head !== right.head || !Array.isArray(left.generatedInputs) || !Array.isArray(right.generatedInputs)) return false;
+  if (left.paths.some(({ path }) => touchesGeneratedInputs(path, right.generatedInputs))
+    || right.paths.some(({ path }) => touchesGeneratedInputs(path, left.generatedInputs))) return false;
   if (left.paths.some(({ path }) => right.paths.some(({ path: other }) =>
     path === other || path.startsWith(other + '/') || other.startsWith(path + '/')))) return false;
   return reuseCommitImportClosure({ repo, head: right.tree, intervening: right.paths, previous: left.imports })
@@ -605,7 +615,11 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     try {
       const observe = offQueue ? importObservation() : undefined;
       const freshness = offQueue && !exact.generated ? reusableFreshness({ repo, head, tree: exact.tree, previous }) : undefined;
-      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness, reportDisjointInputs });
+      const reportInputs = reportDisjointInputs && (inputs => reportDisjointInputs({
+        ...inputs, generatedInputs: [...new Set([...generationInputs, ...inputs.generatedInputs])],
+      }));
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness,
+        reportDisjointInputs: reportInputs });
       const importClosure = observe && serializeImportObservation(observe);
       const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
       if (result.inputs && exact.generated) result.inputs = [...new Set([...generationInputs, ...result.inputs])];
@@ -758,12 +772,21 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   const preparationKiB = Math.ceil(gateMemory.maxKiB / gateMemory.roundingKiB) * gateMemory.roundingKiB;
   // Keep one preparation's measured capacity available for a promoted repair,
   // while the oldest ordinary writer can still reach the broker under pressure.
-  const maxSpeculativePreparations = process.platform === 'linux' && process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
-    && existsSync(join(repo, 'apps/stack/bin/hstack-exec'))
-    ? Math.max(1, Math.min(Math.floor(availableParallelism() / HEAVYWEIGHT_COMMAND_RESOURCES[gateClass].cpuCores),
-      Math.floor(readLinuxAdmissionMemory().availableMemoryKiB / preparationKiB) - 1))
+  const hasPreparationWindow = process.platform === 'linux' && process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
+    && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
+  const packetPaths = commitChangedPaths({ repo, ...packet });
+  const generatedOutputs = packetPaths.map(({ path }) => path).filter(isCommitRegenerableOutput);
+  const maxSpeculativePreparations = hasPreparationWindow
+    ? Math.max(1, Math.floor(availableParallelism() / HEAVYWEIGHT_COMMAND_RESOURCES[gateClass].cpuCores))
     : undefined;
-  const generatedOutputs = commitChangedPaths({ repo, ...packet }).map(({ path }) => path).filter(isCommitRegenerableOutput);
+  const preparationMemory = hasPreparationWindow ? {
+    capacity: readLinuxAdmissionMemory().availableMemoryKiB - preparationKiB,
+    // W28-A measured ordinary packets below 0.5 GiB. Keep compound
+    // dependency/configuration packets in the full entry-load envelope.
+    weight: !packetPaths.some(({ path }) => DEPENDENCY_INPUT.test(path) || RESOLUTION_INPUT.test(path))
+      && isLightCommitPreparation(packetPaths) ? 1024 * 1024 : preparationKiB,
+    legacyWeight: preparationKiB,
+  } : undefined;
   const proveRestoration = async (breaking, { head, tree }, { locked = false, writerPriority = false } = {}) => {
     const started = performance.now();
     try {
@@ -873,7 +896,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         { inheritedManifestDrift: prepared.inheritedManifestDrift } : {}) };
     };
     return await withCommitLock({ repo, ref, label, arrival, plan, refresh, checkDisjoint, maxSpeculativePreparations,
-      prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
+      preparationMemory, prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
       waitForCompiler: !dry && (async reason => {

@@ -126,7 +126,7 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
-  prepareOffQueue, waitForDisk, waitForCompiler, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
+  prepareOffQueue, waitForDisk, waitForCompiler, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, preparationMemory,
   stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
   headAlertMs = 5 * 60_000, heartbeat, beforePublish }, run) {
   const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [],
@@ -182,8 +182,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   // Tickets are already scoped to the Git common directory. Keep the primary
   // checkout in the record so older controller writers can read linked tickets.
   const primaryWorktree = git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
-  const writerRecord = priority => JSON.stringify({ repo: primaryWorktree, ref: scopeRef, restoresHead: priority,
-    preparationWindow: Boolean(usesPreparationWindow) });
+  const writerRecord = (priority, ordinaryRecheck = false) => JSON.stringify({
+    repo: primaryWorktree, ref: scopeRef, restoresHead: priority, ordinaryRecheck,
+    preparationWindow: Boolean(usesPreparationWindow), preparationWeight: preparationMemory?.weight,
+  });
   const releasePreparationSlot = () => {
     if (!ticket?.preparationSlot) return;
     rmSync(ticket.preparationSlot, { force: true });
@@ -213,7 +215,8 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     if (ticket.name === ticket.priorityName) return;
     releasePreparationSlot();
     clearPreparationEvidence(ticket.name);
-    writeFileSync(join(ticket.dir, 'writer'), writerRecord(true));
+    ticket.ordinaryRecheck = !restoresHead;
+    writeFileSync(join(ticket.dir, 'writer'), writerRecord(true, ticket.ordinaryRecheck));
     renameSync(ticket.dir, join(queue, ticket.priorityName));
     ticket.name = ticket.priorityName;
     ticket.dir = join(queue, ticket.name);
@@ -252,17 +255,18 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       for (const entry of tickets().sort()) {
         if (entry >= ticket.name) break;
         const priority = entry.startsWith(`${priorityPrefix}-`);
-        if (ordinaryOnly && priority) continue;
+        if (ordinaryOnly && priority || preparingOnly && !existsSync(preparationMarker(entry))) continue;
         let record;
         // A live writer can be rewriting its ticket. Wait on a torn record too.
         try { record = readRecord(join(queue, entry, 'writer')); }
         catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
-          yield entry;
+          yield preparingOnly ? { entry } : entry;
           continue;
         }
-        if (record?.ref === scopeRef && (!priority || record.restoresHead)
-          && (!preparingOnly || !record.preparationWindow || existsSync(preparationMarker(entry)))) yield entry;
+        if (record?.ref === scopeRef && (!priority || record.restoresHead)) {
+          yield preparingOnly ? { entry, weight: record.preparationWeight } : entry;
+        }
       }
     }
     const pendingPredecessor = () => predecessors().next().value;
@@ -278,7 +282,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
     };
     const planOnQueue = async options => {
-      if (!checkDisjoint || ticket.name === ticket.priorityName) return await plan(options);
+      if (!checkDisjoint || ticket.name === ticket.priorityName && !ticket.ordinaryRecheck) return await plan(options);
       const file = preparationEvidence(ticket.name);
       const draft = file + '.tmp';
       clearPreparationEvidence(ticket.name);
@@ -297,7 +301,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       try {
         if (prepared.head !== currentHead()) return;
         for (const entry of predecessors()) {
-          if (entry.startsWith(priorityPrefix + '-')) return;
+          if (entry.startsWith(priorityPrefix + '-') && !readRecord(join(queue, entry, 'writer'))?.ordinaryRecheck) return;
           const file = preparingFile(entry);
           const identity = preparingIdentity(file);
           const inputs = identity && readRecord(file);
@@ -446,19 +450,28 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
     if (capacityOnly) return await waitOnCapacity(capacityOnly);
     if (usesPreparationWindow) {
+      const window = () => {
+        const ahead = [...predecessors({ ordinaryOnly: true, preparingOnly: true })];
+        const memoryFull = preparationMemory && ahead.reduce((needed, { weight }) =>
+          needed + (weight ?? preparationMemory.legacyWeight), preparationMemory.weight) > preparationMemory.capacity;
+        return { entries: ahead.map(({ entry }) => entry), blocked: ahead.length > 0
+          && (ahead.length >= maxSpeculativePreparations || memoryFull) };
+      };
       let started;
       for (;;) {
-        const ahead = [...predecessors({ ordinaryOnly: true, preparingOnly: true })];
-        const boundary = ahead.at(-maxSpeculativePreparations);
-        if (!boundary) break;
+        const { entries: ahead, blocked } = window();
+        if (!blocked) break;
+        const boundary = ahead[0];
         if (started === undefined) {
           console.error(`commit gate: waiting for preparation window (${maxSpeculativePreparations} slots, ${ahead.length} older writers)`);
           started = performance.now();
           queueTiming.preparationWindowStartedAt = new Date().toISOString();
         }
         const relevant = new Set(ahead.flatMap(entry => [entry, basename(preparationMarker(entry))]));
-        await waitForQueueProgress(boundary, relevant, () =>
-          [...predecessors({ ordinaryOnly: true, preparingOnly: true })].at(-maxSpeculativePreparations) !== boundary);
+        await waitForQueueProgress(boundary, relevant, () => {
+          const next = window();
+          return !next.blocked || next.entries[0] !== boundary;
+        });
       }
       if (started !== undefined) {
         queueTiming.preparationWindowWaitMs = performance.now() - started;
@@ -524,10 +537,15 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
               await waitForPredecessors();
               console.error('commit gate: prepared ref moved; keeping the priority turn during recheck');
               // Keep collecting reuse inputs during the priority preparation.
-              prepared = await prepare(() => plan({ writerPriority: true, previous: prepared, offQueue: true }));
+              prepared = await prepare(() => planOnQueue({ writerPriority: true, previous: prepared, offQueue: true }));
               continue;
             }
             yielded = true;
+            if (stopAfterOffQueueRetry) {
+              console.error('commit gate: prepared ref moved; keeping the ordinary turn during generated-output recheck');
+              prepared = await prepare(() => planOnQueue({ writerPriority: true, previous: prepared, offQueue: true }));
+              continue;
+            }
             leaveQueue();
             console.error('commit gate: prepared ref moved; checking the new basis off queue');
             const recheck = () => withOffQueuePreparationSlot(repo, async () =>

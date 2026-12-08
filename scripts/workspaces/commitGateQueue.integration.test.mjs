@@ -110,6 +110,71 @@ test('a linked checkout priority ticket orders writers on the shared ref',
     assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'linked priority\nwriter 1');
   });
 
+test('legacy FIFO tickets do not consume the preparation window',
+  { skip: !hasFlock, timeout: 15_000 }, async t => {
+    const { git, start } = await writerFixture(t, 6);
+    const release = Promise.withResolvers();
+    const writers = [];
+    let started = 0;
+    try {
+      for (let arrival = 1; arrival <= 20; arrival++) {
+        const ready = Promise.withResolvers();
+        writers.push(start(arrival, () => {
+          ready.resolve();
+          return release.promise;
+        }, { maxSpeculativePreparations: undefined }));
+        await ready.promise;
+      }
+      const entered = Array.from({ length: 6 }, () => Promise.withResolvers());
+      for (const [index, ready] of entered.entries()) {
+        writers.push(start(21 + index, () => {
+          started++;
+          ready.resolve();
+          return release.promise;
+        }));
+      }
+      await Promise.race([Promise.all(entered.map(ready => ready.promise)), delay(2000)]);
+      assert.equal(started, 6, 'modern preparations started behind 20 legacy tickets');
+      assert.equal(git('log', '-1', '--format=%s'), 'base');
+    } finally {
+      release.resolve();
+      await Promise.all(writers);
+    }
+    assert.equal(git('rev-list', '--count', 'HEAD'), '27');
+  });
+
+test('seven light preparations fit in one heavy preparation window',
+  { skip: !hasFlock, timeout: 15_000 }, async t => {
+    const { git, start } = await writerFixture(t, 1);
+    const entered = Array.from({ length: 8 }, () => Promise.withResolvers());
+    const release = Promise.withResolvers();
+    const writers = [];
+    let started = 0;
+    try {
+      for (const [index, ready] of entered.entries()) {
+        const attached = Promise.withResolvers();
+        writers.push(start(index + 1, () => {
+          started++;
+          ready.resolve();
+          return release.promise;
+        }, {
+          onAttached: attached.resolve,
+          maxSpeculativePreparations: 8,
+          preparationMemory: { capacity: 7, weight: index < 7 ? 1 : 7, legacyWeight: 7 },
+        }));
+        await attached.promise;
+      }
+      await Promise.race([Promise.all(entered.slice(0, 7).map(ready => ready.promise)), delay(2000)]);
+      const heavyStarted = await Promise.race([entered[7].promise.then(() => true), delay(200, false)]);
+      assert.deepEqual({ started, heavyStarted }, { started: 7, heavyStarted: false });
+      assert.equal(git('log', '-1', '--format=%s'), 'base');
+    } finally {
+      release.resolve();
+      await Promise.all(writers);
+    }
+    assert.equal(git('rev-list', '--count', 'HEAD'), '9');
+  });
+
 test('only the next K preparations run and release their slots before FIFO publication',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t, 2);
@@ -281,6 +346,69 @@ test('an affected off-queue writer reserves publication after one stale retry',
     }
     assert.equal(retries, 1);
     assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
+  });
+
+test('a generated packet at the head rechecks while only disjoint successors publish',
+  { skip: !hasFlock, timeout: 12_000 }, async t => {
+    const { git, start } = await writerFixture(t);
+    const preparedInitial = Promise.withResolvers();
+    const releaseInitial = Promise.withResolvers();
+    const rechecking = Promise.withResolvers();
+    const releaseRecheck = Promise.withResolvers();
+    const checkDisjoint = (left, right) => left.path !== right.path;
+    let attempts = 0;
+    let recheckHead;
+    const slow = start(2, undefined, {
+      prepareBeforeQueue: true,
+      stopAfterOffQueueRetry: true,
+      checkDisjoint,
+      async plan({ reportDisjointInputs }) {
+        const head = git('rev-parse', 'HEAD');
+        const disjointInputs = { path: 'generator-input.ts' };
+        if (++attempts === 1) {
+          preparedInitial.resolve();
+          await releaseInitial.promise;
+        } else {
+          recheckHead = head;
+          reportDisjointInputs?.(disjointInputs);
+          rechecking.resolve();
+          await releaseRecheck.promise;
+        }
+        return { head, commit: true, disjointInputs };
+      },
+      refresh(prepared, head, { lockHeld = true } = {}) {
+        if (!lockHeld) rechecking.resolve();
+        if (prepared.head === recheckHead) return { ...prepared, head };
+      },
+    });
+    let matching;
+    let disjoint;
+    const launch = (arrival, path) => start(arrival, undefined, {
+      checkDisjoint,
+      async plan({ reportDisjointInputs }) {
+        const head = git('rev-parse', 'HEAD');
+        const disjointInputs = { path };
+        reportDisjointInputs(disjointInputs);
+        return { head, commit: true, disjointInputs };
+      },
+    });
+    try {
+      await preparedInitial.promise;
+      assert.equal(await start(1), 1);
+      releaseInitial.resolve();
+      await rechecking.promise;
+      matching = launch(3, 'generator-input.ts');
+      disjoint = launch(4, 'notes.txt');
+      assert.equal(await Promise.race([disjoint, delay(2500, 'waiting')]), 4);
+      assert.equal(await Promise.race([matching, delay(200, 'waiting')]), 'waiting');
+      assert.equal(git('log', '-2', '--format=%s'), 'writer 4\nwriter 1');
+    } finally {
+      releaseInitial.resolve();
+      releaseRecheck.resolve();
+      await Promise.all([slow, matching, disjoint]);
+    }
+    assert.equal(attempts, 2);
+    assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 4\nwriter 2\nwriter 3');
   });
 
 test('an ordinary head writer keeps its publication turn during one stale recheck',
@@ -756,8 +884,9 @@ for (const dependencySucceeds of [false, true]) {
 }
 
 
-for (const overlap of [false, true]) {
-  test(`a prepared packet ${overlap ? 'waits for an older transitive importer' : 'publishes while an older disjoint packet prepares'}`,
+for (const overlap of [false, 'import', 'generator']) {
+  test(`a prepared packet ${overlap === 'generator' ? 'waits for an older generator reader'
+    : overlap ? 'waits for an older transitive importer' : 'publishes while an older disjoint packet prepares'}`,
     { skip: !hasFlock, timeout: 30_000 }, async t => {
       const { repo, git } = await writerFixture(t);
       const write = async (path, content, options) => {
@@ -775,7 +904,8 @@ for (const overlap of [false, true]) {
       await write('packages/plugins/design/src/middle.mjs', "export { leaf } from './leaf.mjs';\n");
       await write(leaf, 'export const leaf = 0;\n');
       await write('notes.txt', 'base\n');
-      await write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', `
+      const generator = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
+      const generatorSource = `
         import { access, writeFile } from 'node:fs/promises';
         import { join } from 'node:path';
         import { setTimeout as delay } from 'node:timers/promises';
@@ -784,7 +914,8 @@ for (const overlap of [false, true]) {
           await writeFile(join(fixture, 'oldest-check-started'), '');
           while (!await access(join(fixture, 'release')).then(() => true, () => false)) await delay(20);
         }
-      `);
+      `;
+      await write(generator, generatorSource.trimEnd() + '\n');
       git('add', '.');
       git('commit', '-qm', 'manifest fixture');
       const base = git('rev-parse', 'HEAD');
@@ -801,7 +932,8 @@ for (const overlap of [false, true]) {
       };
       const oldest = await packet('oldest', input,
         "export const original = 0;\nexport { leaf as design } from './middle.mjs';\n");
-      const later = overlap ? await packet('later', leaf, 'export const leaf = 1;\n')
+      const later = overlap === 'generator' ? await packet('later', generator, generatorSource.trimEnd() + '\nexport {};\n')
+        : overlap ? await packet('later', leaf, 'export const leaf = 1;\n')
         : await packet('later', 'notes.txt', 'published independently\n');
       await write('apps/stack/bin/hstack-exec', `#!/bin/sh
 set -eu

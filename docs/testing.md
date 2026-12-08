@@ -877,10 +877,12 @@ reports use it to address failures attributed to that commit.
 
 On the controller, worktrees of the same Git repository share one writer
 queue per target ref. Ordinary writers start preparation inside an
-arrival-ordered window. Its size uses available cores
-and memory, budgets 7 GiB per preparation from 568 controller samples, and
-leaves one preparation's memory for a promoted writer when possible. The
-oldest ordinary writer can reach admission even with a full memory budget.
+arrival-ordered window based on available cores and memory. Only tickets with
+a preparation-slot marker count toward the window. It charges 7 GiB for packets
+with generator or bundled plugin compiler work and for dependency or resolution
+changes. Other packets use a 1 GiB slot. The window leaves 7 GiB for a promoted
+writer when possible. The oldest ordinary writer can reach admission even with
+a full memory budget.
 Writers retrying an invalidated preparation after yielding their ticket retain
 that retry path. A writer encountering the controller disk floor keeps its
 earned arrival and waits for disk capacity outside the publication lock.
@@ -892,10 +894,11 @@ unexpectedly, the gate can recover immediately. Either case preserves the frozen
 packet and original arrival.
 
 A prepared ordinary writer may publish ahead of still-preparing writers when
-all of their preparation inputs are tied to the current parent and their
-changed paths and import closures are disjoint. The gate checks overlap before
-taking the publication lock and confirms the same parent and preparation
-records under it. Older writers keep their arrivals and recheck a moved parent.
+all preparation records name the current parent and their changed paths,
+import closures, and recorded generator inputs are disjoint. The gate checks
+overlap before taking the publication lock and confirms the same parent and
+preparation records under it. A FIFO head rechecking regenerated outputs keeps
+its turn while it prepares against the new parent.
 
 For a packet with a measured slow preparation, run `commit-partial.sh` with
 `P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
