@@ -1,5 +1,5 @@
 [workspace]
-members = ["happier-iroh-core", "happier-iroh-native", "happier-iroh-node", "happier-iroh-wasm", "happier-session-holder"]
+members = ["happier-crypto-core", "happier-iroh-core", "happier-iroh-native", "happier-iroh-node", "happier-iroh-wasm", "happier-session-holder"]
 resolver = "2"
 
 [profile.release]

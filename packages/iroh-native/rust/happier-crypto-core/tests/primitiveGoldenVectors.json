@@ -1,0 +1,25 @@
+{
+  "sha256": {
+    "chunks": ["a", "bc"],
+    "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  },
+  "hkdfSha512": {
+    "ikm": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "salt": "000102030405060708090a0b0c",
+    "info": "f0f1f2f3f4f5f6f7f8f9",
+    "output": "832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cb"
+  },
+  "aes256Gcm": {
+    "source": "NIST GCMVS AES-256, 96-bit IV, empty plaintext and additional data",
+    "key": "0000000000000000000000000000000000000000000000000000000000000000",
+    "nonce": "000000000000000000000000",
+    "aad": "",
+    "plaintext": "",
+    "ciphertextAndTag": "530f8afbc74536b9a963b4f1c4cb738b"
+  },
+  "base64": [
+    { "input": " A A E \n", "bytes": "0001", "encoded": "AAE=" },
+    { "input": "A", "bytes": "", "encoded": "" },
+    { "input": " A Q I D ! ", "bytes": "010203", "encoded": "AQID" }
+  ]
+}

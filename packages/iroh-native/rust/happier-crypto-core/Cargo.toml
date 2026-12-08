@@ -1,0 +1,23 @@
+[package]
+name = "happier-crypto-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+argon2 = { version = "=0.5.3", features = ["zeroize"] }
+aws-lc-rs = "1.18"
+base64 = "0.22"
+crypto_secretbox = { version = "=0.1.1", default-features = false, features = ["alloc", "salsa20"] }
+curve25519-dalek = { version = "5", features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+flate2 = "1.1"
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["rand_core", "zeroize"] }
+ml-kem = { version = "=0.3.4", features = ["hazmat", "zeroize"] }
+salsa20 = { version = "=0.10.2", features = ["zeroize"] }
+sha3 = { version = "0.11", features = ["zeroize"] }
+subtle = "2"
+zeroize = "1"
+
+[dev-dependencies]
+serde_json = "1"
