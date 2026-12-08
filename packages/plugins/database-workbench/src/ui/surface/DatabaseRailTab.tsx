@@ -213,7 +213,11 @@ function RailTab(
   if (picker.status === 'loading' && picker.targets.length === 0)
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (picker.status === 'unavailable') return <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />;
+  const refreshFailure = picker.status === 'stale'
+    ? <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />
+    : null;
   if (!current) {
+    if (refreshFailure) return refreshFailure;
     const telemetrySetup = identity?.tab === 'insights' && scope.kind === 'worktree'
       ? <AddTelemetrySetup scope={scope} />
       : null;
@@ -235,12 +239,15 @@ function RailTab(
   }
   const selected = picker.opened ? decodeWorkbenchSubPath(picker.opened).place : null;
   const pickerHeader = (
-    <DatabasePicker
-      current={current}
-      targets={picker.targets}
-      onConnect={connectHere ? () => setConnecting(true) : undefined}
-      onSelect={picker.select}
-    />
+    <>
+      <DatabasePicker
+        current={current}
+        targets={picker.targets}
+        onConnect={connectHere ? () => setConnecting(true) : undefined}
+        onSelect={picker.select}
+      />
+      {refreshFailure}
+    </>
   );
   return railTabOf(props.context) === 'insights' ? (
     <ScrollArea>

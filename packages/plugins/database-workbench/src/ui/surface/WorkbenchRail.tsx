@@ -264,6 +264,7 @@ function renderRelationCatalogue(
   }
   return (
     <>
+      {status === 'stale' ? <CatalogueReadFailure error={error} refresh={refresh} /> : null}
       {content()}
       <CataloguePagination kind="tables" nextPage={nextPage} previousPage={previousPage} />
     </>
@@ -459,7 +460,7 @@ export function WorkbenchRailList(
         {status === 'loading' && schemas.length === 0 ? (
           <LoadingState layout="line" rows={6} rowShape="compact" />
         ) : null}
-        {status === 'unavailable' ? (
+        {status === 'unavailable' || status === 'stale' ? (
           <CatalogueReadFailure error={error} refresh={refresh} />
         ) : null}
         {status === 'empty' ? (

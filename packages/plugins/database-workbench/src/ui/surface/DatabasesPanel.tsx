@@ -111,6 +111,7 @@ function DatabaseRows(
   }
   return (
     <>
+      {status === 'stale' ? <CatalogueReadFailure error={error} refresh={refresh} /> : null}
       {targets.map((target, index) => (
         <Item
           key={target.targetKey}

@@ -45,20 +45,25 @@ export function TableDirectory(props: Readonly<{ targetKey: string }>) {
   const { navigate } = useWorkbenchInstance();
   const schemas = useDatabaseRelations(props.targetKey);
   const schema = schemas.schemas[0]?.name;
-  return schema ? (
-    <SchemaDirectory
-      targetKey={props.targetKey}
-      schema={schema}
-      onOpen={(name) =>
-        void navigate({
-          relation: { schema, name },
-          mode: 'data',
-        })
-      }
-    />
-  ) : schemas.status === 'unavailable' ? (
-    <CatalogueReadFailure error={schemas.error} refresh={schemas.refresh} />
-  ) : null;
+  return (
+    <>
+      {schemas.status === 'unavailable' || schemas.status === 'stale' ? (
+        <CatalogueReadFailure error={schemas.error} refresh={schemas.refresh} />
+      ) : null}
+      {schema ? (
+        <SchemaDirectory
+          targetKey={props.targetKey}
+          schema={schema}
+          onOpen={(name) =>
+            void navigate({
+              relation: { schema, name },
+              mode: 'data',
+            })
+          }
+        />
+      ) : null}
+    </>
+  );
 }
 
 function SchemaDirectory(
@@ -180,6 +185,7 @@ function SchemaDirectory(
               {slots.title}
               {rows.length > 0 ? <Text tone="secondary" variant="heading" value={String(rows.length)} /> : null}
             </Row>
+            {page.status === 'stale' ? <CatalogueReadFailure error={page.error} refresh={page.refresh} /> : null}
             <Text
               tone="secondary"
               value={measured || rows.length === 0

@@ -1160,6 +1160,58 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([
+    ['rail', DATABASE_SCHEMAS_LIST_ACTION_ID_V1],
+    ['rail', DATABASE_RELATIONS_LIST_ACTION_ID_V1],
+    ['directory', DATABASE_SCHEMAS_LIST_ACTION_ID_V1],
+    ['directory', DATABASE_RELATIONS_LIST_ACTION_ID_V1],
+  ] as const)('keeps tables on %s and retries only the failed %s catalogue', async (surface, actionId) => {
+    const targetKey = databaseTargetKey(descriptor);
+    const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The database catalogue could not be refreshed.' });
+    const base = daemonAnswers([descriptor]);
+    const failedAction = databaseActionLocalIdV1(actionId);
+    let catalogueError: PluginError | undefined;
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action === failedAction && catalogueError) throw catalogueError;
+      return base(request);
+    });
+    function MountedCatalogue(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      return <WorkbenchProvider instance={instance}>
+        <Button title="Refresh database" onPress={() => instance.refresh(targetKey)} />
+        {surface === 'rail' ? (
+          <WorkbenchRailList targetKey={targetKey} header={null} selected={null} onOpen={() => {}} showOverview />
+        ) : <TableDirectory targetKey={targetKey} />}
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `${surface}-${failedAction}`, mountNonce: 'metadata-refresh-refusal' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedCatalogue),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      catalogueError = refusal;
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh database' }));
+      await settle();
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
+      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      executeAction.mockClear();
+      catalogueError = undefined;
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
+      expect(executeAction.mock.calls.map(([request]) => request.action)).toEqual([failedAction]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('searches all schemas in one paged catalog request on the first keystroke', async () => {
     const base = daemonAnswers([descriptor]);
     const reads: (JsonValue | undefined)[] = [];
@@ -3608,6 +3660,69 @@ describe('Database workbench surfaces', () => {
       expect(afterStart).toHaveBeenCalledTimes(1);
     } finally { await fixture.dispose(); }
     expect(serviceChanged).toBeUndefined();
+  });
+
+  it.each(['servicesPanel', 'rightSidebarTab'] as const)('keeps discovered databases and exposes Retry when refresh fails on %s', async container => {
+    const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The selected machine could not list databases.' });
+    const initial = daemonAnswers([descriptor]);
+    const refreshed = daemonAnswers([{ ...descriptor, label: 'Refreshed billing database' }]);
+    let catalogue = initial;
+    let catalogueError: PluginError | undefined;
+    let onBindingsChange: (() => void) | undefined;
+    const databaseWorkbench = {
+      useActivityRefreshIntervalMs: () => 0,
+      useActivityMachineOffline: () => false,
+      activityResource: () => { throw new Error('No database activity is open'); },
+      lastLook: () => { throw new Error('No database activity is open'); },
+      useWorktreeTargetChanges(worktree: typeof scope | null, changed: () => void) {
+        useEffect(() => {
+          if (!worktree) return;
+          onBindingsChange = changed;
+          return () => { onBindingsChange = undefined; };
+        }, [worktree, changed]);
+      },
+    };
+    const render = container === 'servicesPanel' ? renderPanel : renderRail;
+    const targetList = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action === targetList && catalogueError) throw catalogueError;
+      return catalogue(request);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: container, mountNonce: 'target-refresh-refusal' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => input.open ? phoneSheet(input, 240) : null, databaseWorkbench,
+        }}>
+        {render(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
+      }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('billing_dev')).toBeTruthy();
+      expect(onBindingsChange).toBeDefined();
+      catalogueError = refusal;
+      await act(async () => onBindingsChange?.());
+      expect(await fixture.getByText('billing_dev')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
+      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      catalogueError = undefined;
+      catalogue = refreshed;
+      await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await fixture.getByText('Refreshed billing database')).toBeTruthy();
+      expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
+      expect(executeAction.mock.calls.filter(([request]) => request.action === targetList)).toHaveLength(3);
+    } finally { await fixture.dispose(); }
   });
 
   it('lists the checkout’s databases on Dev servers and opens the chosen one in the workbench', async () => {
