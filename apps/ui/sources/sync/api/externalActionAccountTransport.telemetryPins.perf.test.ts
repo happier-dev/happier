@@ -168,4 +168,182 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         }
         expect(environmentListRequests()).toHaveLength(1);
     });
+
+    it('coalesces 4 concurrent pin reads across separate captureLazyActionAccountContext instances for the same Account into 1 Environment GET and 1 Artifact read', async () => {
+        const current = await seedEnvironmentFixture('env-prod', 17);
+        let releaseGate: (() => void) | null = null;
+        const gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+
+        homes.answer(serverId, '/v1/deployments/environments', {
+            select: async () => {
+                await gate;
+                return {
+                    body: { ok: true, items: [current.header], nextCursor: null, coverage: 'complete' },
+                };
+            },
+        });
+
+        const controllers = [new AbortController(), new AbortController(), new AbortController(), new AbortController()];
+        const accounts = await Promise.all(controllers.map((controller) => captureLazyActionAccountContext(serverId, controller.signal)));
+
+        try {
+            // Mirrors Environment Telemetry tab open: 4 independent Action contexts
+            // (2 finite reads + 2 live watches) concurrently reading collector key pins.
+            const pending = accounts.map((ctx, index) =>
+                readAccountTelemetryCollectorKeyPins(ctx, ['env-prod'], controllers[index]!.signal),
+            );
+
+            try {
+                await vi.waitFor(() => {
+                    expect(environmentListRequests().length).toBeGreaterThanOrEqual(1);
+                });
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            } finally {
+                releaseGate?.();
+            }
+
+            const results = await Promise.all(pending);
+            for (const pins of results) {
+                expect(pins).toEqual([{ environmentId: 'env-prod', collector: current.collector }]);
+            }
+
+            // Cost contract: 4 concurrent Action contexts for the same Account share 1 Environment GET and 1 Artifact read.
+            expect(environmentListRequests()).toHaveLength(1);
+            expect(artifactReadRequests()).toHaveLength(1);
+        } finally {
+            for (const ctx of accounts) ctx.dispose();
+        }
+    });
+
+    it('keeps a shared pin read alive across separate Action contexts when the initiating caller aborts and disposes its context', async () => {
+        const current = await seedEnvironmentFixture('env-prod', 19);
+        let releaseGate: (() => void) | null = null;
+        const gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+
+        homes.answer(serverId, '/v1/deployments/environments', {
+            select: async () => {
+                await gate;
+                return {
+                    body: { ok: true, items: [current.header], nextCursor: null, coverage: 'complete' },
+                };
+            },
+        });
+
+        const firstController = new AbortController();
+        const secondController = new AbortController();
+        const firstAccount = await captureLazyActionAccountContext(serverId, firstController.signal);
+        const secondAccount = await captureLazyActionAccountContext(serverId, secondController.signal);
+
+        try {
+            const first = readAccountTelemetryCollectorKeyPins(firstAccount, ['env-prod'], firstController.signal)
+                .finally(() => { firstAccount.dispose(); });
+            const second = readAccountTelemetryCollectorKeyPins(secondAccount, ['env-prod'], secondController.signal);
+
+            try {
+                await vi.waitFor(() => {
+                    expect(environmentListRequests()).toHaveLength(1);
+                });
+                firstController.abort();
+                await expect(first).rejects.toThrow();
+            } finally {
+                releaseGate?.();
+            }
+
+            const pins = await second;
+            expect(pins).toEqual([{ environmentId: 'env-prod', collector: current.collector }]);
+            expect(environmentListRequests()).toHaveLength(1);
+            expect(artifactReadRequests()).toHaveLength(1);
+        } finally {
+            firstAccount.dispose();
+            secondAccount.dispose();
+        }
+    });
+
+    it('keeps distinct Homes/Accounts and restricted requestAuthorization contexts strictly isolated', async () => {
+        const primary = await seedEnvironmentFixture('env-shared-id', 23);
+        const secondServerIdentityId = 'srv_telemetry_pin_coalesce_other';
+        const secondServerId = await homes.addHome({
+            name: 'Telemetry Pin Other Home',
+            serverUrl: 'https://telemetry-pin-other.test',
+            serverIdentityId: secondServerIdentityId,
+            accountId: 'other-account',
+            accountEncryptionMode: 'plain',
+            currentAccount: false,
+            active: false,
+        });
+        const otherAccount = await captureLazyActionAccountContext(secondServerId);
+        const restrictedAccount = await captureLazyActionAccountContext(serverId, undefined, async () => ({
+            'x-custom-proof': '1',
+        }));
+
+        try {
+            const otherInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+            const otherCollector = {
+                machineId: 'collector-other',
+                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(otherInstallation.publicKey),
+            };
+            const otherDetail = createDeploymentEnvironmentDetailV1();
+            const otherArtifactId = 'artifact-other-29';
+            const otherHeader = createDeploymentEnvironmentHeaderV1({
+                id: 'env-shared-id',
+                serverId: secondServerIdentityId,
+                projectSourceId: otherDetail.environment.projectSourceId,
+                contentArtifactId: otherArtifactId,
+                telemetryMachineId: otherCollector.machineId,
+            });
+            await otherAccount.createArtifactDocument({
+                artifactId: otherArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'env-shared-id' },
+                body: JSON.stringify({ ...otherDetail.content, telemetryCollector: otherCollector }),
+            });
+
+            let releaseGate: (() => void) | null = null;
+            const gate = new Promise<void>((resolve) => {
+                releaseGate = resolve;
+            });
+            homes.answer(serverId, '/v1/deployments/environments', {
+                select: async () => {
+                    await gate;
+                    return {
+                        body: { ok: true, items: [primary.header], nextCursor: null, coverage: 'complete' },
+                    };
+                },
+            });
+            homes.answer(secondServerId, '/v1/deployments/environments', {
+                select: async () => {
+                    await gate;
+                    return {
+                        body: { ok: true, items: [otherHeader], nextCursor: null, coverage: 'complete' },
+                    };
+                },
+            });
+
+            const pending = [
+                readAccountTelemetryCollectorKeyPins(account!, ['env-shared-id']),
+                readAccountTelemetryCollectorKeyPins(otherAccount, ['env-shared-id']),
+                readAccountTelemetryCollectorKeyPins(restrictedAccount, ['env-shared-id']),
+            ];
+
+            try {
+                await vi.waitFor(() => {
+                    expect(environmentListRequests()).toHaveLength(3);
+                });
+            } finally {
+                releaseGate?.();
+            }
+
+            const [primaryPins, otherPins, restrictedPins] = await Promise.all(pending);
+            expect(primaryPins).toEqual([{ environmentId: 'env-shared-id', collector: primary.collector }]);
+            expect(otherPins).toEqual([{ environmentId: 'env-shared-id', collector: otherCollector }]);
+            expect(restrictedPins).toEqual([{ environmentId: 'env-shared-id', collector: primary.collector }]);
+            expect(environmentListRequests()).toHaveLength(3);
+        } finally {
+            otherAccount.dispose();
+            restrictedAccount.dispose();
+        }
+    });
 });
