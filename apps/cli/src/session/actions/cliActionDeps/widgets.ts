@@ -36,6 +36,7 @@ import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission, CliAdmittedProjectRowsReader } from './projectAdmission';
 import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
 import type { ArtifactWorkspaceCaller } from '../publishArtifactFromWorkspaceFile';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
 export type CliWidgetActionDeps = Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetCatalog' | 'sessionBoardAction' | 'sessionBoardPrepareItem'> & Readonly<{
@@ -312,9 +313,13 @@ widgetCatalog: { describeSurface: async (surface, _context, signal) => {
       const projection = await readWidgetProjection(signal, undefined, surface.owner.kind === 'pluginArea' ? surface.owner.pluginId : undefined);
       return describeWidgetAreaApprovalSurfaceV1(surface, Object.values(projection?.familiesById.pluginUi?.entriesById ?? {}));
     }, readInstalledDescriptor: async ({ surface, definition, context, signal, boundSession }) => {
-      const admission = readWidgetActionAccountScopeAdmissionV1(readEffectiveActionDeps(), surface, context);
+      const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+      const requesterBinding = requester ? context.externalActionExecutionAuthorization!.binding : null;
+      const admission = readWidgetActionAccountScopeAdmissionV1(requesterBinding
+        ? { widgetAccountScope: () => ({ serverId: requesterBinding.serverIdentityId, accountId: requesterBinding.accountId }) }
+        : readEffectiveActionDeps(), surface, context);
       if (!admission.ok) return admission;
-      const isCurrent = async () => isWidgetScopeCurrent()
+      const isCurrent = requester ? requester.isCurrent : async () => isWidgetScopeCurrent()
         && (!params.isCredentialCurrent || await params.isCredentialCurrent())
         && (!params.savedSecretOperationContext || await params.savedSecretOperationContext.isCurrent());
       if (!await isCurrent()) return { ok: false, errorCode: 'widget_scope_unavailable', error: 'widget_scope_unavailable' };

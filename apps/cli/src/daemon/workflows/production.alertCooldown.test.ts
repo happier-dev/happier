@@ -24,7 +24,11 @@ function productionExecution(): WorkflowProductionExecutionDeps {
   };
 }
 
-it.each(['failed', 'cancelled'] as const)('inherits a delivered anomaly cooldown from a Run that later %s', async terminalState => {
+it.each([
+  { terminalState: 'failed' as const, shadowed: false },
+  { terminalState: 'cancelled' as const, shadowed: false },
+  { terminalState: 'cancelled' as const, shadowed: true },
+])('inherits a delivered anomaly cooldown from a $terminalState Run (newer uninitialized cancellation: $shadowed)', async ({ terminalState, shadowed }) => {
     const priorRunId = 'c91d7426-6b17-4bce-bc05-4164d326e716';
     const priorRootId = 'prior-alert-root';
     const priorState = { notice: { conditionFingerprint: 'metric-condition', signal: 'active' as const,
@@ -73,13 +77,18 @@ it.each(['failed', 'cancelled'] as const)('inherits a delivered anomaly cooldown
       origin: { kind: 'automation', automationId: 'automation-1' }, acceptedEnvelope });
     let initializedRoot: { id: string; contentEnvelope: string } | undefined;
     const stopAfterInitialize = new Error('root_initialized');
-    const executeAction = vi.fn(async (actionId: string, input: { states?: string[] }) => {
+    const executeAction = vi.fn(async (actionId: string, input: { states?: string[]; cursor?: string; runId?: string }) => {
       if (actionId === 'workflow.run.list') return { ok: true as const, result: {
-        runs: input.states?.includes(terminalState) ? [prior.run()] : [], projection: 'membership', metadataByRunId: {},
+        runs: input.states?.includes(terminalState)
+          ? shadowed && !input.cursor ? [{ ...prior.run(), id: '36a5a588-df75-4358-9364-aceb5f958ac8', state: 'cancelled' as const }]
+            : [prior.run()] : [],
+        ...(shadowed && !input.cursor ? { nextCursor: 'older-run' } : {}),
+        projection: 'membership', metadataByRunId: {},
       } };
       if (actionId === 'workflow.run.invocations.list') return { ok: true as const, result: {
-        invocations: [prior.rows()[0]!.index], parentRevision: prior.run().revision,
-        invocationDetails: [{ index: prior.rows()[0]!.index, progress: priorProgress, parentRevision: prior.run().revision }],
+        invocations: input.runId === priorRunId ? [prior.rows()[0]!.index] : [], parentRevision: prior.run().revision,
+        invocationDetails: input.runId === priorRunId
+          ? [{ index: prior.rows()[0]!.index, progress: priorProgress, parentRevision: prior.run().revision }] : [],
       } };
       throw new Error(`unexpected_action:${actionId}`);
     });
@@ -103,6 +112,7 @@ it.each(['failed', 'cancelled'] as const)('inherits a delivered anomaly cooldown
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope,
     })).rejects.toBe(stopAfterInitialize);
     expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed', 'cancelled'] }), expect.anything());
+    if (shadowed) expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ cursor: 'older-run' }), expect.anything());
     const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
       envelope: parseWorkflowStoredContentEnvelopeV1(initializedRoot?.contentEnvelope),
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: initializedRoot!.id,

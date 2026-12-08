@@ -2663,20 +2663,29 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
           && block.onlyWhen?.kind === 'anomaly')) {
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
-        const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
-          origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-          states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: 1,
-        }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
-        if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
-        const priorRun = WorkflowRunListResultV1Schema.parse(listed.result).runs[0];
-        if (priorRun) {
+        let cursor: string | undefined;
+        while (true) {
+          const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
+            origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
+            states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: 1,
+            ...(cursor ? { cursor } : {}),
+          }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+          if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
+          const page = WorkflowRunListResultV1Schema.parse(listed.result);
+          const priorRun = page.runs[0];
+          if (!priorRun) break;
           const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
             runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
           }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
           if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
           const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
             detail.progress.blockKind === 'root');
-          priorAlertConditionStates = priorRoot?.progress.alertConditionStates;
+          if (priorRoot) {
+            priorAlertConditionStates = priorRoot.progress.alertConditionStates;
+            break;
+          }
+          if (!page.nextCursor) break;
+          cursor = page.nextCursor;
         }
       }
       rootRecordId = randomUUID();

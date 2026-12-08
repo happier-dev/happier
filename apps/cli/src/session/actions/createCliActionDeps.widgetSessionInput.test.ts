@@ -11,12 +11,37 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from './createCliActionDeps';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCounterWidgetFixture } from './widgetApproval.testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 beforeEach(() => { installAxiosRequestMethodAdapter(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('reads an installed Widget descriptor for the admitted requester Home', async () => {
+  const fixture = createCounterWidgetFixture();
+  const installedToken = `header.${Buffer.from(JSON.stringify({ sub: 'installed-owner' })).toString('base64url')}.signature`;
+  const deps = createCliActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: null },
+    sessionId: '', mode: 'plain', ctx: null, serverId: 'installed-home', serverIdentityId: 'srv_installed',
+    serverHttpBaseUrl: 'https://installed-home.test',
+    machineActionDirectTargetTransport: { machineId: 'widget-machine', invoke: async () => ({ protocolVersion: 1, projection: fixture.projection }) } });
+  const requester = { savedSecretOperationContext: {}, isCurrent: async () => true };
+  const authorization = { token: 'signed-requester', binding: { serverIdentityId: 'srv_requester', accountId: 'requester' },
+    requesterAccountProjection: { [requesterActionContext]: requester } };
+  const read = await deps.widgetCatalog!.readInstalledDescriptor!({
+    surface: { serverId: 'srv_requester', accountId: 'requester', owner: { kind: 'workBoard', boardId: 'revenue' } },
+    definition: fixture.definition,
+    context: { surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization: authorization } as never,
+  });
+  expect(read).toMatchObject({ title: 'Directory count', availability: 'available' });
+  const foreign = await deps.widgetCatalog!.readInstalledDescriptor!({
+    surface: { serverId: 'srv_foreign', accountId: 'requester', owner: { kind: 'workBoard', boardId: 'revenue' } },
+    definition: fixture.definition,
+    context: { surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization: authorization } as never,
+  });
+  expect(foreign).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+});
 
 it('reads the exact public declaration without saved layout or Artifact inventory reads and rejects a retired capture', async () => {
   const fixture = createCounterWidgetFixture();
