@@ -14258,6 +14258,7 @@ const it: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `Filtra ${count} modelli`,
         connectionTitle: 'Connessione',
         nameDescription: 'Mostrato nell’elenco dei provider e nei selettori di modelli.',
+        useAutomaticName: 'Usa automaticamente il nome del provider',
         nameRequired: 'Aggiungi un nome.',
         nameTooLong: ({ max }: { max: number }) => `Usa al massimo ${max} caratteri.`,
         managedTitle: 'Servizio locale gestito',

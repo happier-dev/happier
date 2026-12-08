@@ -55,6 +55,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
     presentProviderConnectionDetail,
+    presentProviderConnectionIdentity,
     PROVIDER_CONNECTION_STATUS_KEY,
 } from '@/providers/connection/presentation';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
@@ -741,10 +742,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         props.connectionId,
     ]);
 
-    const commitName = React.useCallback(async () => {
-        if (nameDraft === null || !connection) return;
-        const displayName = nameDraft.trim();
-        if (displayName === connection.displayName) {
+    const commitName = React.useCallback(async (mode: 'custom' | 'automatic' = 'custom') => {
+        if (!connection || (mode === 'custom' && nameDraft === null)) return;
+        const displayName = nameDraft?.trim();
+        if (mode === 'custom' && displayName === presentProviderConnectionIdentity(connection).title) {
             setNameDraft(null);
             setNameError(null);
             return;
@@ -754,8 +755,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             ...(machineId ? { machineId } : {}),
             connectionId: props.connectionId,
             expectedRevision: connection.revision,
-            displayName,
-            displayNameMode: 'custom' as const,
+            ...(mode === 'custom' ? { displayName } : {}),
+            displayNameMode: mode,
         };
         // The connection's own schema decides what a name may be; its refusal is shown under the
         // field instead of being sent to the daemon.
@@ -1093,6 +1094,13 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 machine: providerTarget.selection.selectedTarget ?? undefined,
             }) as never)); },
         }] : []),
+        ...(connection.role === 'default' && connection.contributionKey !== null && connection.displayNameMode === 'custom' ? [{
+            id: 'useAutomaticName',
+            testID: 'provider-connection-use-automatic-name',
+            title: t('settingsProvidersCollection.useAutomaticName'),
+            disabled: mutation.isPending('rename'),
+            onSelect: () => commitName('automatic'),
+        }] : []),
         ...(providerMenu ? [{
             id: 'duplicate',
             testID: 'provider-connection-menu-duplicate',
@@ -1245,7 +1253,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         <SettingAnchor setting={PROVIDER_DETAIL_SETTINGS.settings.name}><ProviderFieldRow
             testID="provider-connection-name"
             title={t('settingsProviders.authoring.name')}
-            value={nameDraft ?? connection.displayName}
+            value={nameDraft ?? presentation.title}
             placeholder={t('settingsProviders.authoring.namePlaceholder')}
             error={nameError}
             editable={!mutation.isPending('rename')}

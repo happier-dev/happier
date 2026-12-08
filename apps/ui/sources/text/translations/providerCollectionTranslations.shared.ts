@@ -213,6 +213,7 @@ export const en = {
         modelsFilter: ({ count }: { count: number }) => `Filter ${count} models`,
         connectionTitle: 'Connection',
         nameDescription: 'Shown in the provider list and in model pickers.',
+        useAutomaticName: 'Use Provider name automatically',
         nameRequired: 'Add a name.',
         nameTooLong: ({ max }: { max: number }) => `Use ${max} characters or fewer.`,
         managedTitle: 'Managed local service',

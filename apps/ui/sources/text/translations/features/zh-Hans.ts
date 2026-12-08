@@ -14143,6 +14143,7 @@ const zhHans: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `筛选 ${count} 个模型`,
         connectionTitle: '连接',
         nameDescription: '显示在提供方列表和模型选择器中。',
+        useAutomaticName: '自动使用提供商名称',
         nameRequired: '请添加名称。',
         nameTooLong: ({ max }: { max: number }) => `请使用不超过 ${max} 个字符。`,
         managedTitle: '托管的本地服务',

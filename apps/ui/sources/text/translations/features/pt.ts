@@ -14245,6 +14245,7 @@ const pt: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `Filtrar ${count} modelos`,
         connectionTitle: 'Conexão',
         nameDescription: 'Aparece na lista de provedores e nos seletores de modelos.',
+        useAutomaticName: 'Usar o nome do provedor automaticamente',
         nameRequired: 'Adicione um nome.',
         nameTooLong: ({ max }: { max: number }) => `Use no máximo ${max} caracteres.`,
         managedTitle: 'Serviço local gerido',

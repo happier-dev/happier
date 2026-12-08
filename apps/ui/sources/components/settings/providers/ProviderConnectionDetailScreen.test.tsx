@@ -3757,6 +3757,74 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('restores a default connection to the automatic Provider name without changing its catalog state', async () => {
+        const contributionKey = 'happier.provider.openrouter/openrouter';
+        const apiKey = 'happier:shared-secret:v1:openrouter-key';
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'contribution', contributionKey }, role: 'default',
+            displayName: 'OpenRouter for work', displayNameMode: 'custom', revision: 3, createdAt: 1, updatedAt: 1 });
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        state.connection = connection({ contributionKey, providerName: 'OpenRouter',
+            displayName: saved.displayName, displayNameMode: 'custom', revision: saved.revision });
+        const original = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [saved],
+            accountGrants: [{ v: 1, connectionId: saved.id, connectionSecurityFingerprint: 'retained-grant', confirmedAt: 1 }],
+            secretBindingsByConnectionId: { [saved.id]: { account: { apiKey } } },
+            manualModelsByConnectionId: { [saved.id]: [{ id: 'retained-model', addedAt: 1 }] },
+        });
+        const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId, catalog: original });
+        installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [{
+            resourceId: 'openrouter-key', encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter key', kind: 'apiKey', value: 'synthetic-key' } },
+            entry: SavedSecretCatalogEntryV1Schema.parse({ ref: apiKey, source: 'shared_resource', relationship: 'owner',
+                name: 'OpenRouter key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
+        }] });
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const displayedName = () => findComposite(screen, 'provider-connection-name', 'value')?.props.value;
+        expect(displayedName()).toBe(saved.displayName);
+        const automaticName = () => findMenuAction(screen, 'useAutomaticName');
+
+        expect(automaticName()).toBeDefined();
+        expect(stored.writes).toBe(0);
+        await pressAndFlush(automaticName());
+
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        expect(stored.writes).toBe(1);
+        expect(stored.catalog).toEqual({ ...original, connections: [{ ...saved,
+            displayNameMode: 'automatic', displayName: 'OpenRouter', revision: 4, updatedAt: expect.any(Number),
+        }] });
+        await waitForHomeGovernance(() => expect(displayedName()).toBe('OpenRouter'));
+        expect(automaticName()).toBeUndefined();
+        expect(run).not.toHaveBeenCalled();
+    });
+
+    it('shows the live automatic Provider name and offers no automatic name reset for a named connection', async () => {
+        const contributionKey = 'happier.provider.openrouter/openrouter';
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const automatic = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey },
+            role: 'default', displayName: 'Old Provider name', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1 });
+        state.connection = connection({ contributionKey, providerName: 'OpenRouter',
+            displayName: automatic.displayName, revision: automatic.revision });
+        const stored = installDetailCatalog({ saved: automatic });
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={automatic.id} />);
+        expect(findComposite(screen, 'provider-connection-header', 'title')?.props.title).toBe('OpenRouter');
+        expect(findComposite(screen, 'provider-connection-name', 'value')?.props.value).toBe('OpenRouter');
+        expect(findMenuAction(screen, 'useAutomaticName')).toBeUndefined();
+        expect(stored.writes).toBe(0);
+        await screen.unmount();
+
+        const named = ProviderConnectionV1Schema.parse({ ...automatic, id: 'pc_named',
+            role: 'named', displayName: 'OpenRouter for work', displayNameMode: 'custom' });
+        state.connection = connection({ connectionId: named.id, contributionKey, providerName: 'OpenRouter',
+            displayName: named.displayName, displayNameMode: 'custom', role: 'named', revision: named.revision });
+        const namedCatalog = installDetailCatalog({ saved: named });
+        const namedScreen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={named.id} />);
+        expect(findComposite(namedScreen, 'provider-connection-name', 'value')?.props.value).toBe(named.displayName);
+        expect(findMenuAction(namedScreen, 'useAutomaticName')).toBeUndefined();
+        expect(namedCatalog.writes).toBe(0);
+    });
+
     it('lists the connection models on its Models page, with no second scroll owner', async () => {
         state.connection = connection({ manualModelPolicy: 'allowed', probeCapability: 'catalog' });
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => createProviderModelsFixture({

@@ -14286,6 +14286,7 @@ const ru: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `Фильтр по ${count} моделям`,
         connectionTitle: 'Подключение',
         nameDescription: 'Показывается в списке провайдеров и в выборе моделей.',
+        useAutomaticName: 'Использовать имя поставщика автоматически',
         nameRequired: 'Добавьте название.',
         nameTooLong: ({ max }: { max: number }) => `Используйте не более ${max} символов.`,
         managedTitle: 'Управляемый локальный сервис',

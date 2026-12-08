@@ -14251,6 +14251,7 @@ const ca: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `Filtra ${count} models`,
         connectionTitle: 'Connexió',
         nameDescription: 'Es mostra a la llista de proveïdors i als selectors de models.',
+        useAutomaticName: 'Utilitza automàticament el nom del proveïdor',
         nameRequired: 'Afegeix un nom.',
         nameTooLong: ({ max }: { max: number }) => `Fes servir ${max} caràcters o menys.`,
         managedTitle: 'Servei local gestionat',

@@ -14283,6 +14283,7 @@ const pl: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `Filtruj ${count} modeli`,
         connectionTitle: 'Połączenie',
         nameDescription: 'Widoczna na liście dostawców i w wyborze modeli.',
+        useAutomaticName: 'Automatycznie używaj nazwy dostawcy',
         nameRequired: 'Dodaj nazwę.',
         nameTooLong: ({ max }: { max: number }) => `Użyj najwyżej ${max} znaków.`,
         managedTitle: 'Zarządzana usługa lokalna',

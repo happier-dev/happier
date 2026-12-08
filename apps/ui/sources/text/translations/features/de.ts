@@ -14271,6 +14271,7 @@ const de: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `${count} Modelle filtern`,
         connectionTitle: 'Verbindung',
         nameDescription: 'Erscheint in der Anbieterliste und in der Modellauswahl.',
+        useAutomaticName: 'Anbieternamen automatisch verwenden',
         nameRequired: 'Gib einen Namen ein.',
         nameTooLong: ({ max }: { max: number }) => `Verwende höchstens ${max} Zeichen.`,
         managedTitle: 'Verwalteter lokaler Dienst',

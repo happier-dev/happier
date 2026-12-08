@@ -14203,6 +14203,7 @@ const ja: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `${count} 件のモデルを絞り込む`,
         connectionTitle: '接続',
         nameDescription: 'プロバイダー一覧とモデル選択に表示されます。',
+        useAutomaticName: 'プロバイダー名を自動で使用',
         nameRequired: '名前を入力してください。',
         nameTooLong: ({ max }: { max: number }) => `${max} 文字以内で入力してください。`,
         managedTitle: '管理対象のローカルサービス',

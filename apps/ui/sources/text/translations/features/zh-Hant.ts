@@ -14143,6 +14143,7 @@ const zhHant: ProviderCollectionCopy = {
         modelsFilter: ({ count }: { count: number }) => `篩選 ${count} 個模型`,
         connectionTitle: '連線',
         nameDescription: '顯示在提供者清單與模型選擇器中。',
+        useAutomaticName: '自動使用供應商名稱',
         nameRequired: '請新增名稱。',
         nameTooLong: ({ max }: { max: number }) => `請使用不超過 ${max} 個字元。`,
         managedTitle: '託管的本機服務',
