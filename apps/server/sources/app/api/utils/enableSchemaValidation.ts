@@ -245,35 +245,38 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
     const proto = Object.getPrototypeOf(source);
     const isPlain = proto === Object.prototype || proto === null;
     const nested = order.nested;
-    for (let index = 0; index < nested.length; index++) {
-        const entry = nested[index]!;
-        const key = entry.key;
-        const current = source[key];
-        if (current === null || typeof current !== 'object') continue;
-        if (!isPlain && !Object.hasOwn(source, key)) continue;
-        let value: unknown;
-        if (entry.kind === 'array') {
-            if (Array.isArray(current)) {
-                let elementInner = entry.cachedArrayInner;
-                if (elementInner === undefined) {
-                    elementInner = innerObjectOrArraySchema(entry.schema);
-                    entry.cachedArrayInner = elementInner;
+    const nestedLength = nested.length;
+    if (nestedLength > 0) {
+        for (let index = 0; index < nestedLength; index++) {
+            const entry = nested[index]!;
+            const key = entry.key;
+            const current = source[key];
+            if (current === null || typeof current !== 'object') continue;
+            if (!isPlain && !Object.hasOwn(source, key)) continue;
+            let value: unknown;
+            if (entry.kind === 'array') {
+                if (Array.isArray(current)) {
+                    let elementInner = entry.cachedArrayInner;
+                    if (elementInner === undefined) {
+                        elementInner = innerObjectOrArraySchema(entry.schema);
+                        entry.cachedArrayInner = elementInner;
+                    }
+                    value = elementInner === null ? current : orderArrayWithInner(elementInner, current);
+                } else {
+                    value = current;
                 }
-                value = elementInner === null ? current : orderArrayWithInner(elementInner, current);
-            } else {
+            } else if (Array.isArray(current)) {
                 value = current;
+            } else {
+                let childOrder = entry.cachedObjectOrder;
+                if (childOrder === undefined) {
+                    childOrder = declaredOrder(entry.schema);
+                    entry.cachedObjectOrder = childOrder;
+                }
+                value = childOrder === null ? current : orderObjectWithOrder(childOrder, current as Record<string, unknown>);
             }
-        } else if (Array.isArray(current)) {
-            value = current;
-        } else {
-            let childOrder = entry.cachedObjectOrder;
-            if (childOrder === undefined) {
-                childOrder = declaredOrder(entry.schema);
-                entry.cachedObjectOrder = childOrder;
-            }
-            value = childOrder === null ? current : orderObjectWithOrder(childOrder, current as Record<string, unknown>);
+            if (value !== current) { (values ??= new Map()).set(key, value); changed = true; }
         }
-        if (value !== current) { (values ??= new Map()).set(key, value); changed = true; }
     }
     const keys = order.keys;
     const keyCount = keys.length;
@@ -375,12 +378,11 @@ export function orderAsDeclared<T extends object>(schema: object, value: T): T {
     return orderValue(schema, value) as T;
 }
 
-type ResponseParser = (data: unknown) => ReturnType<typeof core.safeParse>;
-const responseParsers = new WeakMap<object, ResponseParser | null>();
+const responseSchemas = new WeakMap<object, core.$ZodType | null>();
 
-function compileResponseParser(schema: unknown, declared?: unknown): ResponseParser | null {
+function resolveResponseZodSchema(schema: unknown, declared?: unknown): core.$ZodType | null {
     if (schema === null || typeof schema !== 'object') return null;
-    const existing = responseParsers.get(schema);
+    const existing = responseSchemas.get(schema);
     if (existing !== undefined) return existing;
     let candidate: unknown;
     if (declared !== undefined && declared !== schema && declared !== null && typeof declared === 'object') {
@@ -388,45 +390,42 @@ function compileResponseParser(schema: unknown, declared?: unknown): ResponsePar
     } else {
         candidate = schema instanceof core.$ZodType ? schema : Reflect.get(schema, 'properties');
     }
-    const parser: ResponseParser | null = candidate instanceof core.$ZodType
-        ? data => core.safeParse(candidate, data)
-        : null;
-    responseParsers.set(schema, parser);
-    return parser;
+    const resolved: core.$ZodType | null = candidate instanceof core.$ZodType ? candidate : null;
+    responseSchemas.set(schema, resolved);
+    return resolved;
 }
 
 const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredSchemas.get(route.schema) ?? route.schema : route.schema;
-    let compiledParser: ResponseParser | null | undefined;
+    let compiledSchema: core.$ZodType | null | undefined;
     let fallbackSerializer: ReturnType<typeof serializerCompiler> | undefined;
     return data => {
         if (data !== null && typeof data === 'object') {
             const admitted = admittedResponses.get(data);
-            if (admitted !== undefined) {
-                if (admitted === declared) {
-                    return JSON.stringify(data);
-                }
-                if (
-                    typeof admitted === 'object'
-                    && admitted !== null
-                    && preSerializedResponseSymbol in admitted
-                    && (admitted as PreSerializedResponse).schema === declared
-                ) {
-                    return (admitted as PreSerializedResponse).json;
-                }
+            if (admitted === declared) {
+                return JSON.stringify(data);
+            }
+            if (
+                admitted !== undefined
+                && typeof admitted === 'object'
+                && admitted !== null
+                && preSerializedResponseSymbol in admitted
+                && (admitted as PreSerializedResponse).schema === declared
+            ) {
+                return (admitted as PreSerializedResponse).json;
             }
         }
-        if (compiledParser === undefined) {
-            compiledParser = compileResponseParser(route.schema, declared);
-            if (compiledParser === null) {
+        if (compiledSchema === undefined) {
+            compiledSchema = resolveResponseZodSchema(route.schema, declared);
+            if (compiledSchema === null) {
                 fallbackSerializer = serializerCompiler(route);
             }
         }
-        if (compiledParser === null) {
+        if (compiledSchema === null) {
             return fallbackSerializer!(data);
         }
-        const result = compiledParser(data);
+        const result = core.safeParse(compiledSchema, data);
         if (result.error) {
             throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
         }

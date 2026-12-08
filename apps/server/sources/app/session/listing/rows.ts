@@ -1,7 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
-import { PrimaryTurnStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { projectLegacyViewerLastViewedSessionSeqV1, projectLegacyViewerUnreadSinceV1 } from '@happier-dev/protocol/sessions';
@@ -50,7 +49,6 @@ import {
 import { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 export { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 
-let resolvedPrimaryTurnStatusSchema: typeof PrimaryTurnStatusV1Schema | undefined;
 let resolvedSessionAwarenessOriginSchema: typeof SessionAwarenessOriginV1Schema | undefined;
 
 function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
@@ -59,10 +57,16 @@ function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
 }
 
 export function parseStoredSessionLatestTurnStatus(value: string | null | undefined): V2SessionRecord["latestTurnStatus"] {
-    if (typeof value !== "string" || value.length === 0) return null;
-    const schema = resolvedPrimaryTurnStatusSchema ??= unwrapLazyZodSchema(PrimaryTurnStatusV1Schema);
-    const parsed = schema.safeParse(value);
-    return parsed.success ? parsed.data : null;
+    switch (value) {
+        case "in_progress":
+        case "waiting":
+        case "completed":
+        case "cancelled":
+        case "failed":
+            return value;
+        default:
+            return null;
+    }
 }
 
 /** Stored creation origin is shared by initial creation and current row projections. */
@@ -274,6 +278,10 @@ function readNullableTimestampField(row: V2SessionRowCompat, field: keyof V2Sess
     return typeof value === "number" ? value : null;
 }
 
+function readNullableSequence(value: unknown): number | null {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export function readSessionTranscriptAuthorityFields(row: Readonly<Partial<Pick<
     V2SessionListRow,
     "currentStorageState" | "acceptedThroughServerSeq" | "materializedThroughSourceAt"
@@ -296,8 +304,6 @@ export function readSessionTranscriptAuthorityFields(row: Readonly<Partial<Pick<
     ) {
         return {};
     }
-    const readNullableSequence = (value: unknown): number | null =>
-        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
     const materializedThroughSourceAt = readLatestTurnStatusObservedAt(row.materializedThroughSourceAt);
     return {
         currentStorageState,

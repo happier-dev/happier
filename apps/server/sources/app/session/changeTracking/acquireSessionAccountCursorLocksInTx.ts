@@ -43,6 +43,11 @@ interface HeldSessionAudience {
   readAdditionalAccountIdsInTx: SessionAccountCursorLockOptions['readAdditionalAccountIdsInTx'];
   projectionSessionIds: ReadonlySet<string>;
   accountIds: ReadonlySet<string>;
+  /**
+   * Present when this admission censused outgoing `SessionFollowEdge` rows for
+   * `sessionIds`; tracks which requested sessions had >= 1 outgoing edge.
+   */
+  outgoingSourceFollowSessionIds?: ReadonlySet<string>;
 }
 
 const heldSessionAudiences = Symbol('held-session-audiences');
@@ -354,26 +359,118 @@ export function sessionAccountCursorLocksHoldSessionRows(): boolean {
  */
 type PostgresCombinedCursorAudienceAndFenceRow = Readonly<{
   hasCollective: boolean;
+  hasOutgoingSourceFollowEdges: boolean;
+  outgoingSourceFollowSessionIds: readonly string[];
   projectionSessionIds: readonly string[];
   accountIds: readonly string[];
   presentAccountIds: readonly string[];
   lockedSessionCount: number;
+  directGrantCount?: number;
+  targetSessionExists?: boolean;
+  foldedMutationContext?: PostgresFoldedSessionMutationContextRow | string | null;
+}>;
+
+/**
+ * Post-lock EPQ-refreshed Session + owner Account + optional Follow candidates
+ * returned directly by the entry admission CTE when no collective or direct
+ * grants exist and the actor owns the Session.
+ */
+export type PostgresFoldedSessionMutationContextRow = Readonly<{
+  id: string;
+  primaryTeamId: string | null;
+  metadataLayoutVersion: number | string;
+  accountId: string;
+  seq: number | string;
+  currentStorageState: string;
+  acceptedThroughServerSeq: number | string | null;
+  materializationPublicationId: string | null;
+  materializedThroughSourceAt: bigint | number | string | null;
+  publishedThroughServerSeq: number | string | null;
+  tag: string;
+  encryptionMode: string;
+  agentStateVersion: number | string;
+  latestTurnStatusObservedAt: bigint | number | string | null;
+  projectKey: string | null;
+  runtimeMachineTarget: unknown;
+  launchProfileDigest: string | null;
+  runtimeActivityScheduledWake: unknown;
+  latestReadyEventSeq: number | string | null;
+  latestTurnId: string | null;
+  pendingCount: number | string;
+  pendingBlockedCount: number | string;
+  pendingPermissionRequestCount: number | string;
+  pendingUserActionRequestCount: number | string;
+  latestTurnStatus: string | null;
+  lastRuntimeIssue: string | null;
+  active: boolean;
+  archivedAt: Date | string | null;
+  accountStatus: string;
+  ownerAccountId: string;
+  ownerAccountName: string | null;
+  ownerAccountFirstName: string | null;
+  ownerAccountLastName: string | null;
+  ownerAccountUsername: string | null;
+  ownerAccountAvatar: unknown;
+  followCandidates: readonly Readonly<{
+    accountId: string;
+    following: boolean;
+    followPolicy: string | null;
+    notifyOnce: string | null;
+    hasPersistentFollow: boolean;
+  }>[] | string | null;
+}>;
+
+/**
+ * Reports whether this transaction already censused `sessionId` via
+ * `acquireSessionAccountCursorLocksInTx` and observed any outgoing
+ * `SessionFollowEdge` where `sourceSessionId = sessionId`.
+ * Returns `undefined` when this transaction has not censused `sessionId`
+ * (for example on SQLite or before entry admission).
+ */
+export function hasHeldSessionFollowSourceDestinationsInTx(
+  tx: Tx,
+  sessionId: string,
+): boolean | undefined {
+  const context = getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined;
+  const scopes = context?.[heldSessionAudiences];
+  if (!scopes || scopes.length === 0) return undefined;
+  for (let i = scopes.length - 1; i >= 0; i -= 1) {
+    const scope = scopes[i]!;
+    if (scope.outgoingSourceFollowSessionIds !== undefined && scope.sessionIds.includes(sessionId)) {
+      return scope.outgoingSourceFollowSessionIds.has(sessionId);
+    }
+  }
+  return undefined;
+}
+
+type PostgresFoldedMutationContextOptions = Readonly<{
+  actorUserId: string;
+  includeFollowCandidates: boolean;
+}>;
+
+type PostgresCombinedFenceExecutionResult = Readonly<{
+  accountIds: readonly string[];
+  targetSessionExists?: boolean;
+  foldedMutationContext?: PostgresFoldedSessionMutationContextRow | null;
 }>;
 
 /**
  * Single-statement PostgreSQL entry admission CTE: collapses
  * SessionFollowEdge + Session + SessionShare audience discovery,
  * local `application_name` attribution, and ordered Account + Session row locks
- * into one wire round-trip. Acquires 0 locks and returns `null` when any
- * collective (team/group) grant is present so the caller falls back to the full
- * membership horizon census.
+ * into one wire round-trip. When `mutationContext` is requested for a single
+ * Session with 0 grants owned by `actorUserId`, also returns the post-lock
+ * EPQ-refreshed Session/Account/Follow context in the same round-trip.
+ * Acquires 0 locks and returns `null` when any collective (team/group) grant
+ * is present so the caller falls back to the full membership horizon census.
  */
 async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
   tx: Tx,
   requestedSessionIds: readonly string[],
   requestedAccountIds: readonly string[],
   options?: SessionAccountCursorLockOptions,
-): Promise<readonly string[] | null> {
+  mutationContext?: PostgresFoldedMutationContextOptions,
+): Promise<PostgresCombinedFenceExecutionResult | null> {
   if (
     resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres' ||
     options?.includeLifecyclePublications === true ||
@@ -398,88 +495,278 @@ async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
   const mode = postgresAccountLockMode(intent);
   const collaborationEnabled = isSessionCollaborationEnabled();
   const applicationName = readPendingPostgresTransactionAttributionNameInTx(tx);
-  const rows = await tx.$queryRawUnsafe<PostgresCombinedCursorAudienceAndFenceRow[]>(
-    `WITH tx_attr AS MATERIALIZED (
-       SELECT CASE WHEN $4::text IS NULL THEN ''::text ELSE set_config('application_name', $4::text, true) END AS app_name
-     ),
-     seed_ids AS (
-       SELECT unnest($1::text[]) AS id
-     ),
-     edges AS (
-       SELECT "sourceSessionId", "destinationSessionId"
-       FROM "SessionFollowEdge"
-       WHERE "sourceSessionId" = ANY($1::text[])
-          OR "sourceExecutionRunSessionId" = ANY($1::text[])
-          OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
-     ),
-     proj_ids AS MATERIALIZED (
-       SELECT id FROM seed_ids
-       UNION
-       SELECT "destinationSessionId" AS id FROM edges
-       UNION
-       SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
-     ),
-     session_owners AS MATERIALIZED (
-       SELECT p.id AS session_id, s."accountId" AS owner_account_id
-       FROM proj_ids p
-       INNER JOIN "Session" s ON s."id" = p.id
-     ),
-     active_grants AS MATERIALIZED (
-       SELECT g."principalKind" AS principal_kind, g."sharedWithUserId" AS grant_account_id
-       FROM session_owners so
-       INNER JOIN "SessionShare" g ON g."sessionId" = so.session_id
-       LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
-       LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
-       LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
-       WHERE g."principalKind" = 'account'
-          OR ($3::boolean AND g."principalKind" = 'team' AND t."id" IS NOT NULL AND t."archivedAt" IS NULL)
-          OR ($3::boolean AND g."principalKind" = 'group' AND tg."id" IS NOT NULL AND tg."archivedAt" IS NULL AND tgt."id" IS NOT NULL AND tgt."archivedAt" IS NULL)
-     ),
-     has_collective AS MATERIALIZED (
-       SELECT EXISTS (
-         SELECT 1 FROM active_grants WHERE principal_kind IN ('team', 'group')
-       ) AS flag
-     ),
-     target_accounts AS MATERIALIZED (
-       SELECT DISTINCT id
-       FROM (
-         SELECT unnest($2::text[]) AS id
-         UNION ALL
-         SELECT owner_account_id AS id FROM session_owners WHERE owner_account_id IS NOT NULL AND owner_account_id <> ''
-         UNION ALL
-         SELECT grant_account_id AS id FROM active_grants WHERE principal_kind = 'account' AND grant_account_id IS NOT NULL AND grant_account_id <> ''
-       ) raw_accounts
-       WHERE NOT (SELECT flag FROM has_collective)
-     ),
-     locked_accounts AS MATERIALIZED (
-       SELECT "id"
-       FROM "Account"
-       WHERE "id" = ANY(ARRAY(SELECT id FROM target_accounts))
-         AND (SELECT app_name FROM tx_attr) IS NOT NULL
-       ORDER BY "id"
-       FOR ${mode}
-     ),
-     locked_sessions AS MATERIALIZED (
-       SELECT "id"
-       FROM "Session"
-       WHERE "id" = ANY(ARRAY(SELECT id FROM proj_ids))
-         AND NOT (SELECT flag FROM has_collective)
-         AND (SELECT COUNT(*) FROM locked_accounts) >= 0
-         AND (SELECT app_name FROM tx_attr) IS NOT NULL
-       ORDER BY "id"
-       FOR NO KEY UPDATE
-     )
-     SELECT
-       (SELECT flag FROM has_collective) AS "hasCollective",
-       COALESCE((SELECT array_agg(id ORDER BY id) FROM proj_ids), ARRAY[]::text[]) AS "projectionSessionIds",
-       COALESCE((SELECT array_agg(id ORDER BY id) FROM target_accounts), ARRAY[]::text[]) AS "accountIds",
-       COALESCE((SELECT array_agg("id" ORDER BY "id") FROM locked_accounts), ARRAY[]::text[]) AS "presentAccountIds",
-       (SELECT COUNT(*)::int FROM locked_sessions) AS "lockedSessionCount"`,
-    requestedSessionIds,
-    requestedAccountIds,
-    collaborationEnabled,
-    applicationName,
-  );
+  const foldSingleSessionContext = mutationContext !== undefined && requestedSessionIds.length === 1;
+  const rows = foldSingleSessionContext
+    ? await tx.$queryRawUnsafe<PostgresCombinedCursorAudienceAndFenceRow[]>(
+      `WITH tx_attr AS MATERIALIZED (
+         SELECT CASE WHEN $4::text IS NULL THEN ''::text ELSE set_config('application_name', $4::text, true) END AS app_name
+       ),
+       seed_ids AS (
+         SELECT unnest($1::text[]) AS id
+       ),
+       edges AS MATERIALIZED (
+         SELECT "sourceSessionId", "destinationSessionId"
+         FROM "SessionFollowEdge"
+         WHERE "sourceSessionId" = ANY($1::text[])
+            OR "sourceExecutionRunSessionId" = ANY($1::text[])
+            OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+       ),
+       proj_ids AS MATERIALIZED (
+         SELECT id FROM seed_ids
+         UNION
+         SELECT "destinationSessionId" AS id FROM edges
+         UNION
+         SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+       ),
+       session_owners AS MATERIALIZED (
+         SELECT p.id AS session_id, s."accountId" AS owner_account_id
+         FROM proj_ids p
+         INNER JOIN "Session" s ON s."id" = p.id
+       ),
+       active_grants AS MATERIALIZED (
+         SELECT g."principalKind" AS principal_kind, g."sharedWithUserId" AS grant_account_id
+         FROM session_owners so
+         INNER JOIN "SessionShare" g ON g."sessionId" = so.session_id
+         LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+         LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+         LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+         WHERE g."principalKind" = 'account'
+            OR ($3::boolean AND g."principalKind" = 'team' AND t."id" IS NOT NULL AND t."archivedAt" IS NULL)
+            OR ($3::boolean AND g."principalKind" = 'group' AND tg."id" IS NOT NULL AND tg."archivedAt" IS NULL AND tgt."id" IS NOT NULL AND tgt."archivedAt" IS NULL)
+       ),
+       has_collective AS MATERIALIZED (
+         SELECT EXISTS (
+           SELECT 1 FROM active_grants WHERE principal_kind IN ('team', 'group')
+         ) AS flag
+       ),
+       direct_grant_count AS MATERIALIZED (
+         SELECT COUNT(*)::int AS cnt FROM active_grants WHERE principal_kind = 'account'
+       ),
+       target_accounts AS MATERIALIZED (
+         SELECT DISTINCT id
+         FROM (
+           SELECT unnest($2::text[]) AS id
+           UNION ALL
+           SELECT owner_account_id AS id FROM session_owners WHERE owner_account_id IS NOT NULL AND owner_account_id <> ''
+           UNION ALL
+           SELECT grant_account_id AS id FROM active_grants WHERE principal_kind = 'account' AND grant_account_id IS NOT NULL AND grant_account_id <> ''
+         ) raw_accounts
+         WHERE NOT (SELECT flag FROM has_collective)
+       ),
+       locked_accounts AS MATERIALIZED (
+         SELECT
+           "id",
+           CAST("status" AS TEXT) AS "status",
+           "name",
+           "firstName",
+           "lastName",
+           "username",
+           "avatar"
+         FROM "Account"
+         WHERE "id" = ANY(ARRAY(SELECT id FROM target_accounts))
+           AND (SELECT app_name FROM tx_attr) IS NOT NULL
+         ORDER BY "id"
+         FOR ${mode}
+       ),
+       locked_sessions AS MATERIALIZED (
+         SELECT
+           "id",
+           "primaryTeamId",
+           "metadataLayoutVersion",
+           "accountId",
+           "seq",
+           "currentStorageState",
+           "acceptedThroughServerSeq",
+           "materializationPublicationId",
+           "materializedThroughSourceAt",
+           "publishedThroughServerSeq",
+           "tag",
+           "encryptionMode",
+           "agentStateVersion",
+           "latestTurnStatusObservedAt",
+           "projectKey",
+           "runtimeMachineTarget",
+           "launchProfileDigest",
+           "runtimeActivityScheduledWake",
+           "latestReadyEventSeq",
+           "latestTurnId",
+           "pendingCount",
+           "pendingBlockedCount",
+           "pendingPermissionRequestCount",
+           "pendingUserActionRequestCount",
+           "latestTurnStatus",
+           "lastRuntimeIssue",
+           "active",
+           "archivedAt"
+         FROM "Session"
+         WHERE "id" = ANY(ARRAY(SELECT id FROM proj_ids))
+           AND NOT (SELECT flag FROM has_collective)
+           AND (SELECT COUNT(*) FROM locked_accounts) >= 0
+           AND (SELECT app_name FROM tx_attr) IS NOT NULL
+         ORDER BY "id"
+         FOR NO KEY UPDATE
+       ),
+       target_ctx AS (
+         SELECT
+           jsonb_build_object(
+             'id', ls."id",
+             'primaryTeamId', ls."primaryTeamId",
+             'metadataLayoutVersion', ls."metadataLayoutVersion",
+             'accountId', ls."accountId",
+             'seq', ls."seq",
+             'currentStorageState', ls."currentStorageState",
+             'acceptedThroughServerSeq', ls."acceptedThroughServerSeq",
+             'materializationPublicationId', ls."materializationPublicationId",
+             'materializedThroughSourceAt', ls."materializedThroughSourceAt"::text,
+             'publishedThroughServerSeq', ls."publishedThroughServerSeq",
+             'tag', ls."tag",
+             'encryptionMode', ls."encryptionMode",
+             'agentStateVersion', ls."agentStateVersion",
+             'latestTurnStatusObservedAt', ls."latestTurnStatusObservedAt"::text,
+             'projectKey', ls."projectKey",
+             'runtimeMachineTarget', ls."runtimeMachineTarget",
+             'launchProfileDigest', ls."launchProfileDigest",
+             'runtimeActivityScheduledWake', ls."runtimeActivityScheduledWake",
+             'latestReadyEventSeq', ls."latestReadyEventSeq",
+             'latestTurnId', ls."latestTurnId",
+             'pendingCount', ls."pendingCount",
+             'pendingBlockedCount', ls."pendingBlockedCount",
+             'pendingPermissionRequestCount', ls."pendingPermissionRequestCount",
+             'pendingUserActionRequestCount', ls."pendingUserActionRequestCount",
+             'latestTurnStatus', ls."latestTurnStatus",
+             'lastRuntimeIssue', ls."lastRuntimeIssue",
+             'active', ls."active",
+             'archivedAt', to_char(ls."archivedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'accountStatus', la."status",
+             'ownerAccountId', la."id",
+             'ownerAccountName', la."name",
+             'ownerAccountFirstName', la."firstName",
+             'ownerAccountLastName', la."lastName",
+             'ownerAccountUsername', la."username",
+             'ownerAccountAvatar', la."avatar",
+             'followCandidates', CASE WHEN $6::boolean THEN COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'accountId', f."accountId",
+                 'following', f."following",
+                 'followPolicy', f."followPolicy",
+                 'notifyOnce', f."notifyOnce",
+                 'hasPersistentFollow', f."hasPersistentFollow"
+               ))
+               FROM "public"."AccountSessionFollow" f
+               WHERE f."sessionId" = ls."id"
+                 AND ((f."following" = true AND f."hasPersistentFollow" = true)
+                   OR f."notifyOnce" IS NOT NULL
+                   OR f."accountId" = ls."accountId")
+             ), '[]'::jsonb) ELSE NULL END
+           ) AS ctx
+         FROM locked_sessions ls
+         INNER JOIN locked_accounts la ON la."id" = ls."accountId"
+         WHERE ls."id" = ($1::text[])[1]
+           AND ls."accountId" = $5::text
+           AND (SELECT cnt FROM direct_grant_count) = 0
+       )
+       SELECT
+         (SELECT flag FROM has_collective) AS "hasCollective",
+         EXISTS (SELECT 1 FROM edges WHERE "sourceSessionId" = ANY($1::text[])) AS "hasOutgoingSourceFollowEdges",
+         COALESCE((SELECT array_agg(DISTINCT "sourceSessionId" ORDER BY "sourceSessionId") FROM edges WHERE "sourceSessionId" = ANY($1::text[])), ARRAY[]::text[]) AS "outgoingSourceFollowSessionIds",
+         COALESCE((SELECT array_agg(id ORDER BY id) FROM proj_ids), ARRAY[]::text[]) AS "projectionSessionIds",
+         COALESCE((SELECT array_agg(id ORDER BY id) FROM target_accounts), ARRAY[]::text[]) AS "accountIds",
+         COALESCE((SELECT array_agg("id" ORDER BY "id") FROM locked_accounts), ARRAY[]::text[]) AS "presentAccountIds",
+         (SELECT COUNT(*)::int FROM locked_sessions) AS "lockedSessionCount",
+         (SELECT cnt FROM direct_grant_count) AS "directGrantCount",
+         EXISTS (SELECT 1 FROM locked_sessions WHERE "id" = ($1::text[])[1]) AS "targetSessionExists",
+         (SELECT ctx FROM target_ctx LIMIT 1) AS "foldedMutationContext"`,
+      requestedSessionIds,
+      requestedAccountIds,
+      collaborationEnabled,
+      applicationName,
+      mutationContext.actorUserId,
+      mutationContext.includeFollowCandidates,
+    )
+    : await tx.$queryRawUnsafe<PostgresCombinedCursorAudienceAndFenceRow[]>(
+      `WITH tx_attr AS MATERIALIZED (
+         SELECT CASE WHEN $4::text IS NULL THEN ''::text ELSE set_config('application_name', $4::text, true) END AS app_name
+       ),
+       seed_ids AS (
+         SELECT unnest($1::text[]) AS id
+       ),
+       edges AS MATERIALIZED (
+         SELECT "sourceSessionId", "destinationSessionId"
+         FROM "SessionFollowEdge"
+         WHERE "sourceSessionId" = ANY($1::text[])
+            OR "sourceExecutionRunSessionId" = ANY($1::text[])
+            OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+       ),
+       proj_ids AS MATERIALIZED (
+         SELECT id FROM seed_ids
+         UNION
+         SELECT "destinationSessionId" AS id FROM edges
+         UNION
+         SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+       ),
+       session_owners AS MATERIALIZED (
+         SELECT p.id AS session_id, s."accountId" AS owner_account_id
+         FROM proj_ids p
+         INNER JOIN "Session" s ON s."id" = p.id
+       ),
+       active_grants AS MATERIALIZED (
+         SELECT g."principalKind" AS principal_kind, g."sharedWithUserId" AS grant_account_id
+         FROM session_owners so
+         INNER JOIN "SessionShare" g ON g."sessionId" = so.session_id
+         LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+         LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+         LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+         WHERE g."principalKind" = 'account'
+            OR ($3::boolean AND g."principalKind" = 'team' AND t."id" IS NOT NULL AND t."archivedAt" IS NULL)
+            OR ($3::boolean AND g."principalKind" = 'group' AND tg."id" IS NOT NULL AND tg."archivedAt" IS NULL AND tgt."id" IS NOT NULL AND tgt."archivedAt" IS NULL)
+       ),
+       has_collective AS MATERIALIZED (
+         SELECT EXISTS (
+           SELECT 1 FROM active_grants WHERE principal_kind IN ('team', 'group')
+         ) AS flag
+       ),
+       target_accounts AS MATERIALIZED (
+         SELECT DISTINCT id
+         FROM (
+           SELECT unnest($2::text[]) AS id
+           UNION ALL
+           SELECT owner_account_id AS id FROM session_owners WHERE owner_account_id IS NOT NULL AND owner_account_id <> ''
+           UNION ALL
+           SELECT grant_account_id AS id FROM active_grants WHERE principal_kind = 'account' AND grant_account_id IS NOT NULL AND grant_account_id <> ''
+         ) raw_accounts
+         WHERE NOT (SELECT flag FROM has_collective)
+       ),
+       locked_accounts AS MATERIALIZED (
+         SELECT "id"
+         FROM "Account"
+         WHERE "id" = ANY(ARRAY(SELECT id FROM target_accounts))
+           AND (SELECT app_name FROM tx_attr) IS NOT NULL
+         ORDER BY "id"
+         FOR ${mode}
+       ),
+       locked_sessions AS MATERIALIZED (
+         SELECT "id"
+         FROM "Session"
+         WHERE "id" = ANY(ARRAY(SELECT id FROM proj_ids))
+           AND NOT (SELECT flag FROM has_collective)
+           AND (SELECT COUNT(*) FROM locked_accounts) >= 0
+           AND (SELECT app_name FROM tx_attr) IS NOT NULL
+         ORDER BY "id"
+         FOR NO KEY UPDATE
+       )
+       SELECT
+         (SELECT flag FROM has_collective) AS "hasCollective",
+         EXISTS (SELECT 1 FROM edges WHERE "sourceSessionId" = ANY($1::text[])) AS "hasOutgoingSourceFollowEdges",
+         COALESCE((SELECT array_agg(DISTINCT "sourceSessionId" ORDER BY "sourceSessionId") FROM edges WHERE "sourceSessionId" = ANY($1::text[])), ARRAY[]::text[]) AS "outgoingSourceFollowSessionIds",
+         COALESCE((SELECT array_agg(id ORDER BY id) FROM proj_ids), ARRAY[]::text[]) AS "projectionSessionIds",
+         COALESCE((SELECT array_agg(id ORDER BY id) FROM target_accounts), ARRAY[]::text[]) AS "accountIds",
+         COALESCE((SELECT array_agg("id" ORDER BY "id") FROM locked_accounts), ARRAY[]::text[]) AS "presentAccountIds",
+         (SELECT COUNT(*)::int FROM locked_sessions) AS "lockedSessionCount"`,
+      requestedSessionIds,
+      requestedAccountIds,
+      collaborationEnabled,
+      applicationName,
+    );
   const row = Array.isArray(rows) ? rows[0] : undefined;
   if (
     !row ||
@@ -512,6 +799,9 @@ async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
       intent,
     });
   }
+  const outgoingSourceFollowSessionIds = Array.isArray(row.outgoingSourceFollowSessionIds)
+    ? new Set(row.outgoingSourceFollowSessionIds)
+    : undefined;
   (context[heldSessionAudiences] ??= []).push({
     sessionIds: requestedSessionIds,
     additionalAccountIds: requestedAccountIds,
@@ -520,8 +810,79 @@ async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
     readAdditionalAccountIdsInTx: undefined,
     projectionSessionIds: new Set(projectionSessionIds),
     accountIds: new Set(accountIds),
+    ...(outgoingSourceFollowSessionIds !== undefined ? { outgoingSourceFollowSessionIds } : {}),
   });
-  return accountIds;
+  let foldedMutationContext: PostgresFoldedSessionMutationContextRow | null = null;
+  if (foldSingleSessionContext && row.foldedMutationContext != null) {
+    const parsed = typeof row.foldedMutationContext === 'string'
+      ? (JSON.parse(row.foldedMutationContext) as PostgresFoldedSessionMutationContextRow)
+      : row.foldedMutationContext;
+    if (parsed && typeof parsed.accountStatus === 'string') {
+      foldedMutationContext = parsed;
+    }
+  }
+  return {
+    accountIds,
+    ...(foldSingleSessionContext && typeof row.targetSessionExists === 'boolean'
+      ? { targetSessionExists: row.targetSessionExists }
+      : {}),
+    ...(foldSingleSessionContext ? { foldedMutationContext } : {}),
+  };
+}
+
+/**
+ * Acquires the Session cursor locks and, on PostgreSQL when no prior audience
+ * is held and no grants exist on the Session owned by `actorUserId`, returns
+ * the post-lock EPQ-refreshed mutation context row in the same SQL round-trip.
+ * Any other case (collective/direct grants, non-owner actor, re-entry, non-PG)
+ * acquires locks identically and returns `null` so the caller reads context normally.
+ */
+export async function acquireSessionAccountCursorLocksWithMutationContextInTx(
+  tx: Tx,
+  params: Readonly<{
+    sessionId: string;
+    actorUserId: string;
+    includeFollowCandidates?: boolean;
+  }>,
+): Promise<Readonly<{
+  foldedRow: PostgresFoldedSessionMutationContextRow | null;
+  sessionNotFound?: true;
+}> | null> {
+  if (!sessionAccountCursorLocksHoldSessionRows()) return null;
+  const requestedSessionIds = [params.sessionId];
+  const reusable = (
+    getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined
+  )?.[heldSessionAudiences]?.find(
+    (scope) =>
+      sameIds(scope.sessionIds, requestedSessionIds) &&
+      admissionStrength[scope.intent] >= admissionStrength.content,
+  );
+  if (reusable) {
+    return null;
+  }
+  const combined = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+    tx,
+    requestedSessionIds,
+    [],
+    { reuseHeldAudience: true },
+    {
+      actorUserId: params.actorUserId,
+      includeFollowCandidates: params.includeFollowCandidates === true,
+    },
+  );
+  if (combined !== null) {
+    if (combined.targetSessionExists === false) {
+      return { foldedRow: null, sessionNotFound: true };
+    }
+    if (combined.foldedMutationContext) {
+      return { foldedRow: combined.foldedMutationContext };
+    }
+    // Locks were already acquired and recorded in `heldSessionAudiences`;
+    // caller only needs to run `readSessionMutationContextInTx` (skipping lock re-entry).
+    return { foldedRow: null };
+  }
+  await acquireSessionAccountCursorLocksInTx(tx, requestedSessionIds, [], { reuseHeldAudience: true });
+  return { foldedRow: null };
 }
 
 export async function acquireSessionAccountCursorLocksInTx(
@@ -552,14 +913,14 @@ export async function acquireSessionAccountCursorLocksInTx(
     )?.[0];
     if (reusable) return [...reusable.accountIds];
   }
-  const combinedFastAccounts = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+  const combinedFast = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
     tx,
     requestedSessionIds,
     requestedAccountIds,
     options,
   );
-  if (combinedFastAccounts !== null) {
-    return combinedFastAccounts;
+  if (combinedFast !== null) {
+    return combinedFast.accountIds;
   }
   const audience = await readSessionAccountCursorAudienceInTx(
     tx,

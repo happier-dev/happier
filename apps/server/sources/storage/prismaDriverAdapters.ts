@@ -248,19 +248,13 @@ function createManagedPostgresClient(
                 }
             }
             const baseQuery = Client.prototype.query as (...a: unknown[]) => unknown;
-            switch (arguments.length) {
-                case 1:
+            if (callback === undefined) {
+                if (values === undefined) {
                     return baseQuery.call(this, effectiveConfig);
-                case 2:
-                    return baseQuery.call(this, effectiveConfig, values);
-                case 3:
-                    return baseQuery.call(this, effectiveConfig, values, callback);
-                default: {
-                    const forwarded = Array.from(arguments);
-                    forwarded[0] = effectiveConfig;
-                    return baseQuery.apply(this, forwarded);
                 }
+                return baseQuery.call(this, effectiveConfig, values);
             }
+            return baseQuery.call(this, effectiveConfig, values, callback);
         }
     };
 }
@@ -497,6 +491,52 @@ export function createPrismaDriverAdapter(
     return { factory, poolStats: () => factory.poolStats() };
 }
 
+class TimedTransaction implements Transaction {
+    readonly provider: Transaction["provider"];
+    readonly adapterName: Transaction["adapterName"];
+    readonly options: Transaction["options"];
+
+    constructor(
+        protected readonly inner: Transaction,
+        private readonly runQueryRaw: (target: Pick<SqlDriverAdapter, "queryRaw">, statement: SqlQuery) => Promise<SqlResultSet>,
+        private readonly runExecuteRaw: (target: Pick<SqlDriverAdapter, "executeRaw">, statement: SqlQuery) => Promise<number>,
+    ) {
+        this.provider = inner.provider;
+        this.adapterName = inner.adapterName;
+        this.options = inner.options;
+    }
+
+    queryRaw(statement: SqlQuery): Promise<SqlResultSet> {
+        return this.runQueryRaw(this.inner, statement);
+    }
+
+    executeRaw(statement: SqlQuery): Promise<number> {
+        return this.runExecuteRaw(this.inner, statement);
+    }
+
+    commit(): Promise<void> {
+        return this.inner.commit();
+    }
+
+    rollback(): Promise<void> {
+        return this.inner.rollback();
+    }
+}
+
+class TimedSavepointTransaction extends TimedTransaction {
+    createSavepoint(name: string): Promise<void> {
+        return this.inner.createSavepoint!(name);
+    }
+
+    rollbackToSavepoint(name: string): Promise<void> {
+        return this.inner.rollbackToSavepoint!(name);
+    }
+
+    releaseSavepoint(name: string): Promise<void> {
+        return this.inner.releaseSavepoint!(name);
+    }
+}
+
 /** Times every SQL statement the client sends, for `prisma_datasource_queries_duration_histogram_ms`. */
 export function withStatementTiming(
     factory: SqlDriverAdapterFactory,
@@ -505,62 +545,45 @@ export function withStatementTiming(
 ): SqlDriverAdapterFactory {
     if (!observeMs && !traceQuery) return factory;
 
-    const runQueryRaw = (
-        target: Pick<SqlDriverAdapter, "queryRaw">,
-        statement: SqlQuery,
-    ): Promise<SqlResultSet> => {
-        if (!observeMs) {
-            return traceQuery!(() => target.queryRaw(statement));
-        }
-        const startedAt = performance.now();
-        const run = traceQuery
-            ? traceQuery(() => target.queryRaw(statement))
-            : target.queryRaw(statement);
-        return run.then(
-            (result) => {
-                observeMs(performance.now() - startedAt);
-                return result;
-            },
-            (error) => {
-                observeMs(performance.now() - startedAt);
-                throw error;
-            },
-        );
-    };
+    const runQueryRaw = observeMs
+        ? traceQuery
+            ? async (target: Pick<SqlDriverAdapter, "queryRaw">, statement: SqlQuery): Promise<SqlResultSet> => {
+                const startedAt = performance.now();
+                try {
+                    return await traceQuery(() => target.queryRaw(statement));
+                } finally {
+                    observeMs(performance.now() - startedAt);
+                }
+            }
+            : async (target: Pick<SqlDriverAdapter, "queryRaw">, statement: SqlQuery): Promise<SqlResultSet> => {
+                const startedAt = performance.now();
+                try {
+                    return await target.queryRaw(statement);
+                } finally {
+                    observeMs(performance.now() - startedAt);
+                }
+            }
+        : (target: Pick<SqlDriverAdapter, "queryRaw">, statement: SqlQuery): Promise<SqlResultSet> =>
+            traceQuery!(() => target.queryRaw(statement));
 
-    const runExecuteRaw = (
-        target: Pick<SqlDriverAdapter, "executeRaw">,
-        statement: SqlQuery,
-    ): Promise<number> => {
-        if (!observeMs) {
-            return target.executeRaw(statement);
+    const runExecuteRaw = observeMs
+        ? async (target: Pick<SqlDriverAdapter, "executeRaw">, statement: SqlQuery): Promise<number> => {
+            const startedAt = performance.now();
+            try {
+                return await target.executeRaw(statement);
+            } finally {
+                observeMs(performance.now() - startedAt);
+            }
         }
-        const startedAt = performance.now();
-        return target.executeRaw(statement).then(
-            (result) => {
-                observeMs(performance.now() - startedAt);
-                return result;
-            },
-            (error) => {
-                observeMs(performance.now() - startedAt);
-                throw error;
-            },
-        );
-    };
+        : (target: Pick<SqlDriverAdapter, "executeRaw">, statement: SqlQuery): Promise<number> =>
+            target.executeRaw(statement);
 
     // Explicit delegation: driver adapters keep #private state, so their methods must run on themselves.
-    const timeTransaction = (transaction: Transaction): Transaction => ({
-        provider: transaction.provider,
-        adapterName: transaction.adapterName,
-        options: transaction.options,
-        queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => runQueryRaw(transaction, statement),
-        executeRaw: (statement: SqlQuery): Promise<number> => runExecuteRaw(transaction, statement),
-        commit: () => transaction.commit(),
-        rollback: () => transaction.rollback(),
-        ...(transaction.createSavepoint ? { createSavepoint: (name: string) => transaction.createSavepoint!(name) } : {}),
-        ...(transaction.rollbackToSavepoint ? { rollbackToSavepoint: (name: string) => transaction.rollbackToSavepoint!(name) } : {}),
-        ...(transaction.releaseSavepoint ? { releaseSavepoint: (name: string) => transaction.releaseSavepoint!(name) } : {}),
-    });
+    const timeTransaction = (transaction: Transaction): Transaction =>
+        transaction.createSavepoint
+            ? new TimedSavepointTransaction(transaction, runQueryRaw, runExecuteRaw)
+            : new TimedTransaction(transaction, runQueryRaw, runExecuteRaw);
+
     return {
         provider: factory.provider,
         adapterName: factory.adapterName,

@@ -58,7 +58,18 @@ import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResul
 import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
 import { SessionTranscriptMessagePageResponseSchema, SessionTranscriptStoredContentUnavailableResponseSchema } from './sessionMessagePageProjection';
-import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
+import { admitResponse, recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
+
+const CreateSessionMessageResponse200Schema = z.looseObject({
+    didWrite: z.boolean(),
+    didUpdate: z.optional(z.boolean()),
+    message: z.object({
+        id: z.string(),
+        seq: z.number().check(z.int(), z.minimum(0)),
+        localId: z.nullable(z.string()),
+        createdAt: z.number().check(z.int(), z.minimum(0)),
+    }),
+});
 
 type PostgresActionReferenceResolveRow = PostgresSessionAccessRawRow & Readonly<{
     msg_id: string | null;
@@ -565,16 +576,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 }),
             ]),
             response: {
-                200: z.looseObject({
-                        didWrite: z.boolean(),
-                        didUpdate: z.optional(z.boolean()),
-                        message: z.object({
-                            id: z.string(),
-                            seq: z.number().check(z.int(), z.minimum(0)),
-                            localId: z.nullable(z.string()),
-                            createdAt: z.number().check(z.int(), z.minimum(0)),
-                        }),
-                    }),
+                200: CreateSessionMessageResponse200Schema,
                 400: z.looseObject({ error: z.literal('Invalid parameters'), code: z.optional(z.string()) }),
                 403: z.union([
                     z.strictObject({ error: z.literal('forbidden'), code: z.enum(['session_access_forbidden', 'team_seat_required']) }),
@@ -697,15 +699,15 @@ export function registerSessionMessageRoutes(app: Fastify) {
             sessionId,
         });
 
-        return reply.send({
-            didWrite: result.didWrite,
-            ...(result.didUpdate ? { didUpdate: true } : {}),
-            message: {
-                id: result.message.id,
-                seq: result.message.seq,
-                localId: result.message.localId,
-                createdAt: result.message.createdAt.getTime(),
-            },
-        });
+        const messagePayload = {
+            id: result.message.id,
+            seq: result.message.seq,
+            localId: result.message.localId,
+            createdAt: result.message.createdAt.getTime(),
+        };
+        const responsePayload = result.didUpdate
+            ? { didWrite: result.didWrite, didUpdate: true as const, message: messagePayload }
+            : { didWrite: result.didWrite, message: messagePayload };
+        return reply.send(recordAssembledResponse(CreateSessionMessageResponse200Schema, responsePayload));
     });
 }

@@ -7,6 +7,7 @@ import { observeLoginEligibilityStage, recordLoginEligibilityCache } from "@/app
 import { inTx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { advanceSignInPolicyGeneration, readEnvSignInPolicyGeneration, readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
+import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 import type { VerifiedAuthToken } from "@/app/auth/auth";
 
 // 15s keeps steady-state interactive requests warm across typical think intervals
@@ -17,9 +18,18 @@ const DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES = 20_000;
 
 let loginEligibilityPositiveCache: LRUTtlMap<string, true> | null = null;
 let loginEligibilityInflight = new Map<string, Promise<LoginEligibilityResult>>();
+let frozenEnvCacheConfig: Readonly<{
+    env: Readonly<NodeJS.ProcessEnv>;
+    ttlMs: number;
+    maxEntries: number;
+}> | null = null;
 
 function resolveLoginEligibilityCacheTtlMsFromEnv(env: NodeJS.ProcessEnv): number {
-    const raw = (env.AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS ?? "").toString().trim();
+    const rawVal = env.AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS;
+    if (rawVal === undefined || rawVal === "") {
+        return DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS;
+    }
+    const raw = rawVal.toString().trim();
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     if (!Number.isFinite(parsed) || parsed < 0) {
         return DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS;
@@ -28,7 +38,11 @@ function resolveLoginEligibilityCacheTtlMsFromEnv(env: NodeJS.ProcessEnv): numbe
 }
 
 function resolveLoginEligibilityCacheMaxEntriesFromEnv(env: NodeJS.ProcessEnv): number {
-    const raw = (env.AUTH_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES ?? "").toString().trim();
+    const rawVal = env.AUTH_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES;
+    if (rawVal === undefined || rawVal === "") {
+        return DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES;
+    }
+    const raw = rawVal.toString().trim();
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     if (!Number.isFinite(parsed) || parsed < 0) {
         return DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES;
@@ -36,9 +50,32 @@ function resolveLoginEligibilityCacheMaxEntriesFromEnv(env: NodeJS.ProcessEnv): 
     return Math.max(0, Math.min(200_000, parsed));
 }
 
-function getLoginEligibilityPositiveCache(env: NodeJS.ProcessEnv): LRUTtlMap<string, true> | null {
-    const ttlMs = resolveLoginEligibilityCacheTtlMsFromEnv(env);
-    const maxEntries = resolveLoginEligibilityCacheMaxEntriesFromEnv(env);
+function getLoginEligibilityPositiveCache(): LRUTtlMap<string, true> | null {
+    // Cache TTL and max entries are deployment keys, never live Home settings.
+    // Under the frozen startup env, resolve them once by object identity (0 C++ process.env reads/req).
+    // When unfrozen (tests), read live process.env so vi.stubEnv mutations take effect immediately.
+    const frozenBase = readRuntimeHomeBaseEnv();
+    let ttlMs: number;
+    let maxEntries: number;
+    if (frozenBase !== null) {
+        let cached = frozenEnvCacheConfig;
+        if (cached === null || cached.env !== frozenBase) {
+            cached = {
+                env: frozenBase,
+                ttlMs: resolveLoginEligibilityCacheTtlMsFromEnv(frozenBase),
+                maxEntries: resolveLoginEligibilityCacheMaxEntriesFromEnv(frozenBase),
+            };
+            frozenEnvCacheConfig = cached;
+        }
+        ttlMs = cached.ttlMs;
+        maxEntries = cached.maxEntries;
+    } else {
+        frozenEnvCacheConfig = null;
+        const env = process.env;
+        ttlMs = resolveLoginEligibilityCacheTtlMsFromEnv(env);
+        maxEntries = resolveLoginEligibilityCacheMaxEntriesFromEnv(env);
+    }
+
     if (ttlMs <= 0 || maxEntries <= 0) {
         loginEligibilityPositiveCache = null;
         return null;
@@ -84,13 +121,15 @@ export async function enforceLoginEligibility(params: {
     verifiedCredential?: VerifiedAuthToken;
 }): Promise<LoginEligibilityResult> {
     const startedAt = Date.now();
-    const accountId = params.accountId.toString().trim();
+    const rawAccountId = params.accountId;
+    const accountId = typeof rawAccountId === "string"
+        ? (rawAccountId.length > 0 && rawAccountId.charCodeAt(0) > 32 && rawAccountId.charCodeAt(rawAccountId.length - 1) > 32
+            ? rawAccountId
+            : rawAccountId.trim())
+        : String(rawAccountId).trim();
     // Captured before the policy is read: a result decided under an older policy is never cached.
     // An env a Home configuration reader built earlier carries the generation it was read under.
     let generation = readSignInPolicyGeneration();
-    const cachePositive = (cache: LRUTtlMap<string, true> | null): void => {
-        if (generation === readSignInPolicyGeneration()) cache?.set(accountId, true);
-    };
     if (!accountId || (params.verifiedCredential && params.verifiedCredential.userId !== accountId)) {
         observeLoginEligibilityStage({
             stage: "total",
@@ -154,7 +193,7 @@ export async function enforceLoginEligibility(params: {
     }
 
     // The cache TTL and size are deployment keys, never live Home settings.
-    const positiveCache = getLoginEligibilityPositiveCache(process.env);
+    const positiveCache = getLoginEligibilityPositiveCache();
     if (positiveCache?.get(accountId) === true) {
         recordLoginEligibilityCache({ cache: "positive_result", result: "hit" });
         observeLoginEligibilityStage({
@@ -165,6 +204,10 @@ export async function enforceLoginEligibility(params: {
         return { ok: true };
     }
     recordLoginEligibilityCache({ cache: "positive_result", result: "miss" });
+
+    const cachePositive = (cache: LRUTtlMap<string, true> | null): void => {
+        if (generation === readSignInPolicyGeneration()) cache?.set(accountId, true);
+    };
 
     const inflight = loginEligibilityInflight.get(accountId);
     if (inflight) {

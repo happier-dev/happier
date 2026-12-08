@@ -243,6 +243,9 @@ export function readBearerCredential(authorizationHeader: unknown): string | nul
     return authorizationHeader.substring(7);
 }
 
+const ALLOW_LEGACY_HOME_OPTIONS: Readonly<{ allowLegacyHome: boolean }> = Object.freeze({ allowLegacyHome: true });
+const STRICT_HOME_OPTIONS: Readonly<{ allowLegacyHome: boolean }> = Object.freeze({ allowLegacyHome: false });
+
 /**
  * Verify one request's bearer credential through the canonical token and
  * login-eligibility owners.
@@ -258,13 +261,17 @@ export async function verifyRequestPrincipal(input: Readonly<{
     readEnv: () => Promise<NodeJS.ProcessEnv>;
     /** Optional HTTP request object for per-request token-disposition reuse. */
     request?: object;
+    /** Optional pre-parsed bearer token from `readBearerCredential(authorizationHeader)`. */
+    bearerToken?: string;
 }>): Promise<RequestPrincipalVerification> {
-    const token = readBearerCredential(input.authorizationHeader);
+    const token = input.bearerToken !== undefined ? input.bearerToken : readBearerCredential(input.authorizationHeader);
     if (token === null) return { status: "absent" };
 
-    const disposition = await verifyRequestTokenDispositionOnce(input.request, token, {
-        allowLegacyHome: input.allowLegacyHomeToken,
-    });
+    const disposition = await verifyRequestTokenDispositionOnce(
+        input.request,
+        token,
+        input.allowLegacyHomeToken ? ALLOW_LEGACY_HOME_OPTIONS : STRICT_HOME_OPTIONS,
+    );
     if (disposition.status === "rejected_restricted") {
         return { status: "rejected_restricted", kind: disposition.authTokenKind };
     }
@@ -304,21 +311,36 @@ export async function verifyRequestPrincipal(input: Readonly<{
         && "session" in extras && extras.session === verified.signIn.id
         && !("deploymentAppEnrollment" in extras);
 
+    const principal: {
+        accountId: string;
+        tokenEpoch?: number;
+        signIn?: VerifiedAuthToken["signIn"];
+        legacySignIn?: true;
+        terminalPairingClaimConsumed?: true;
+        kind: AuthTokenKind;
+        authority: AuthTokenProvenanceAny["authority"];
+        legacy: boolean;
+        apiTokenPrincipal: VerifiedApiTokenPrincipal | null;
+        sessionRuntimePrincipal: VerifiedEphemeralSessionRunnerPrincipal | null;
+        authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
+        terminalCredential?: VerifiedAuthToken["terminalCredential"];
+    } = {
+        accountId: verified.userId,
+        kind: provenance.kind,
+        authority: effectiveAuthority,
+        legacy: verified.legacy,
+        apiTokenPrincipal: resolveVerifiedApiTokenPrincipal(verified, provenance.kind),
+        sessionRuntimePrincipal,
+    };
+    if (verified.tokenEpoch !== undefined) principal.tokenEpoch = verified.tokenEpoch;
+    if (verified.signIn) principal.signIn = verified.signIn;
+    if (verified.legacySignIn) principal.legacySignIn = true;
+    if (terminalPairingClaimConsumed) principal.terminalPairingClaimConsumed = true;
+    if (verified.terminalCredential) principal.terminalCredential = verified.terminalCredential;
+    if (verified.authenticationEvidence) principal.authenticationEvidence = verified.authenticationEvidence;
+
     return {
         status: "verified",
-        principal: {
-            accountId: verified.userId,
-            ...(verified.tokenEpoch !== undefined ? { tokenEpoch: verified.tokenEpoch } : {}),
-            ...(verified.signIn ? { signIn: verified.signIn } : {}),
-            ...(verified.legacySignIn ? { legacySignIn: true } : {}),
-            kind: provenance.kind,
-            ...(terminalPairingClaimConsumed ? { terminalPairingClaimConsumed: true } : {}),
-            ...(verified.terminalCredential ? { terminalCredential: verified.terminalCredential } : {}),
-            authority: effectiveAuthority,
-            legacy: verified.legacy,
-            apiTokenPrincipal: resolveVerifiedApiTokenPrincipal(verified, provenance.kind),
-            sessionRuntimePrincipal,
-            ...(verified.authenticationEvidence ? { authenticationEvidence: verified.authenticationEvidence } : {}),
-        },
+        principal,
     };
 }

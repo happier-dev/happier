@@ -333,40 +333,54 @@ export function getPostgresSessionMessageRawReader(tx: unknown): PostgresSession
         : null;
 }
 
-function toMessageDate(value: Date | string): Date {
-    return value instanceof Date ? value : new Date(value);
-}
-
-function toNullableMessageDate(value: Date | string | null): Date | null {
-    return value === null ? null : toMessageDate(value);
-}
-
 export function normalizePostgresSessionMessageRawRow(row: PostgresSessionMessagePageRawRow) {
+    const rawSeq = row.seq;
+    const rawExpired = row.toolOutputExpiredAfterDays;
+    const rawCreatedAt = row.createdAt;
+    const rawUpdatedAt = row.updatedAt;
+    const rawSourceCreatedAt = row.sourceCreatedAt;
+    const rawSourceUpdatedAt = row.sourceUpdatedAt;
+    const rawContentBytes = row.contentBytes;
     return {
         id: row.id,
         sessionId: row.sessionId,
-        seq: Number(row.seq),
+        seq: typeof rawSeq === 'number' ? rawSeq : Number(rawSeq),
         localId: row.localId,
         sidechainId: row.sidechainId,
         messageRole: row.messageRole,
-        contentBytes: row.contentBytes === null
+        // `pg` returns `bytea` as a `Buffer` (a `Uint8Array`); consumers only read it to base64-encode.
+        contentBytes: rawContentBytes === null
             ? null
-            : new Uint8Array(row.contentBytes) as Uint8Array<ArrayBuffer>,
+            : rawContentBytes instanceof Uint8Array
+                ? (rawContentBytes as Uint8Array<ArrayBuffer>)
+                : (new Uint8Array(rawContentBytes) as Uint8Array<ArrayBuffer>),
         content: row.content,
-        toolOutputExpiredAfterDays: row.toolOutputExpiredAfterDays === null ? null : Number(row.toolOutputExpiredAfterDays),
+        toolOutputExpiredAfterDays: rawExpired === null
+            ? null
+            : typeof rawExpired === 'number'
+                ? rawExpired
+                : Number(rawExpired),
         deliveryResolution: row.deliveryResolution,
         acceptedTurnKind: row.acceptedTurnKind,
         acceptedTurnId: row.acceptedTurnId,
         turnStartWitnessId: row.turnStartWitnessId,
-        createdAt: toMessageDate(row.createdAt),
-        updatedAt: toMessageDate(row.updatedAt),
-        sourceCreatedAt: toNullableMessageDate(row.sourceCreatedAt),
-        sourceUpdatedAt: toNullableMessageDate(row.sourceUpdatedAt),
+        createdAt: rawCreatedAt instanceof Date ? rawCreatedAt : new Date(rawCreatedAt),
+        updatedAt: rawUpdatedAt instanceof Date ? rawUpdatedAt : new Date(rawUpdatedAt),
+        sourceCreatedAt: rawSourceCreatedAt === null
+            ? null
+            : rawSourceCreatedAt instanceof Date
+                ? rawSourceCreatedAt
+                : new Date(rawSourceCreatedAt),
+        sourceUpdatedAt: rawSourceUpdatedAt === null
+            ? null
+            : rawSourceUpdatedAt instanceof Date
+                ? rawSourceUpdatedAt
+                : new Date(rawSourceUpdatedAt),
         transcriptObservationProvenance: row.transcriptObservationProvenance,
         surfaceItemReference: row.surfaceItemReference,
         inputAdmissionReceipt: row.inputAdmissionReceipt,
         authorAccountId: row.authorAccountId,
-        hasToolOutput: Boolean(row.hasToolOutput),
+        hasToolOutput: row.hasToolOutput === true,
     };
 }
 

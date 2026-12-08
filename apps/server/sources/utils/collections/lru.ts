@@ -117,6 +117,8 @@ export class LRUTtlMap<K, V> {
     private readonly ttlMs: number | null;
     private readonly now: NowFn;
     private readonly map = new Map<K, { value: V; lastAccessedAt: number }>();
+    /** Cached timestamp of the oldest (head) entry, or `null` when empty or unknown. */
+    private oldestAccessedAt: number | null = null;
 
     constructor(options: { maxSize: number; ttlMs?: number | null; now?: NowFn }) {
         const { maxSize, ttlMs, now } = options;
@@ -134,31 +136,37 @@ export class LRUTtlMap<K, V> {
 
     clear(): void {
         this.map.clear();
+        this.oldestAccessedAt = null;
     }
 
     delete(key: K): boolean {
-        return this.map.delete(key);
+        const entry = this.map.get(key);
+        if (!entry) return false;
+        this.map.delete(key);
+        if (this.map.size === 0 || entry.lastAccessedAt === this.oldestAccessedAt) {
+            this.oldestAccessedAt = null;
+        }
+        return true;
     }
 
     private pruneExpiredWithNow(nowMs: number): void {
-        if (this.ttlMs === null) {
+        if (this.ttlMs === null || this.map.size === 0) {
             return;
         }
 
         const cutoffMs = nowMs - this.ttlMs;
-        while (this.map.size > 0) {
-            const oldestEntry = this.map.values().next().value as
-                | { value: V; lastAccessedAt: number }
-                | undefined;
-            if (!oldestEntry || oldestEntry.lastAccessedAt > cutoffMs) {
-                break;
-            }
-            const oldestKey = this.map.keys().next().value as K | undefined;
-            if (oldestKey === undefined) {
-                break;
-            }
-            this.map.delete(oldestKey);
+        if (this.oldestAccessedAt !== null && this.oldestAccessedAt > cutoffMs) {
+            return;
         }
+
+        for (const [key, entry] of this.map) {
+            if (entry.lastAccessedAt > cutoffMs) {
+                this.oldestAccessedAt = entry.lastAccessedAt;
+                return;
+            }
+            this.map.delete(key);
+        }
+        this.oldestAccessedAt = null;
     }
 
     pruneExpired(): void {
@@ -166,10 +174,19 @@ export class LRUTtlMap<K, V> {
     }
 
     peekOldestAccessedAt(): number | null {
+        if (this.map.size === 0) {
+            this.oldestAccessedAt = null;
+            return null;
+        }
+        if (this.oldestAccessedAt !== null) {
+            return this.oldestAccessedAt;
+        }
         const oldest = this.map.values().next().value as
             | { value: V; lastAccessedAt: number }
             | undefined;
-        return oldest ? oldest.lastAccessedAt : null;
+        const ts = oldest ? oldest.lastAccessedAt : null;
+        this.oldestAccessedAt = ts;
+        return ts;
     }
 
     *entries(): IterableIterator<[K, V]> {
@@ -188,6 +205,14 @@ export class LRUTtlMap<K, V> {
         }
 
         // Refresh LRU position + idle TTL window.
+        if (this.map.size === 1) {
+            entry.lastAccessedAt = nowMs;
+            this.oldestAccessedAt = nowMs;
+            return entry.value;
+        }
+        if (entry.lastAccessedAt === this.oldestAccessedAt) {
+            this.oldestAccessedAt = null;
+        }
         entry.lastAccessedAt = nowMs;
         this.map.delete(key);
         this.map.set(key, entry);
@@ -198,17 +223,26 @@ export class LRUTtlMap<K, V> {
         const nowMs = this.now();
         this.pruneExpiredWithNow(nowMs);
 
-        if (this.map.has(key)) {
+        const existing = this.map.get(key);
+        if (existing !== undefined) {
+            if (existing.lastAccessedAt === this.oldestAccessedAt) {
+                this.oldestAccessedAt = null;
+            }
             this.map.delete(key);
         }
         this.map.set(key, { value, lastAccessedAt: nowMs });
+        if (this.map.size === 1) {
+            this.oldestAccessedAt = nowMs;
+        }
 
-        while (this.map.size > this.maxSize) {
-            const oldestKey = this.map.keys().next().value as K | undefined;
-            if (oldestKey === undefined) {
-                break;
+        if (this.map.size > this.maxSize) {
+            for (const oldestKey of this.map.keys()) {
+                this.map.delete(oldestKey);
+                if (this.map.size <= this.maxSize) {
+                    break;
+                }
             }
-            this.map.delete(oldestKey);
+            this.oldestAccessedAt = null;
         }
     }
 }

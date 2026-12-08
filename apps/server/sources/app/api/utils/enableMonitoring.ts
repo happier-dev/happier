@@ -33,6 +33,57 @@ type EnableMonitoringOptions = Readonly<{
     databaseReadinessProbe?: DatabaseReadinessProbe;
 }>;
 
+const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.freeze({
+    200: '200',
+    201: '201',
+    204: '204',
+    304: '304',
+    400: '400',
+    401: '401',
+    403: '403',
+    404: '404',
+    409: '409',
+    410: '410',
+    429: '429',
+    500: '500',
+    503: '503',
+});
+
+type CachedHttpMetricLabels = Readonly<{
+    base: Readonly<{ method: string; route: string; status: string }>;
+    hot: Readonly<{ family: string; method: string; route: string; status: string }> | null;
+}>;
+
+// Bounded by finite registered Fastify route templates × HTTP methods × status codes
+// (unmatched paths share one 'unmatched' route label).
+const MAX_CACHED_HTTP_METRIC_LABELS = 4096;
+const httpMetricLabelsCache = new Map<string, CachedHttpMetricLabels>();
+const routeHotFamilyCache = new Map<string, string | null>();
+
+function getCachedHttpMetricLabels(method: string, route: string, statusCode: number): CachedHttpMetricLabels {
+    const status = COMMON_HTTP_STATUS_STRINGS[statusCode] ?? String(statusCode);
+    const cacheKey = `${method}\0${route}\0${status}`;
+    const existing = httpMetricLabelsCache.get(cacheKey);
+    if (existing !== undefined) return existing;
+
+    let family = routeHotFamilyCache.get(route);
+    if (family === undefined) {
+        family = classifyHotEndpointFamily(route) ?? null;
+        if (routeHotFamilyCache.size < 1024) {
+            routeHotFamilyCache.set(route, family);
+        }
+    }
+    const base = { method, route, status };
+    const entry: CachedHttpMetricLabels = {
+        base,
+        hot: family ? { family, method, route, status } : null,
+    };
+    if (httpMetricLabelsCache.size < MAX_CACHED_HTTP_METRIC_LABELS) {
+        httpMetricLabelsCache.set(cacheKey, entry);
+    }
+    return entry;
+}
+
 export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions = {}) {
     const sqlTelemetryEnabled = isSqlTelemetryEnabled();
     const startRequestTrace = sqlTelemetryEnabled
@@ -60,28 +111,25 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         });
     }
 
-    app.addHook('onResponse', async (request, reply) => {
-        const duration = (Date.now() - (request.startTime || Date.now())) / 1000;
+    app.addHook('onResponse', (request, reply, done) => {
+        const startedAt = request.startTime;
+        const duration = startedAt ? (Date.now() - startedAt) / 1000 : 0;
         const method = request.method;
         // Labels retain their values for the process lifetime. Unmatched paths
         // share one label rather than retaining caller-controlled URL identities.
         const route = finishRuntimeHttpRequest(reply.raw) ?? (request.routeOptions?.url || 'unmatched');
-        const status = reply.statusCode.toString();
         if (isWebLatencyTraceEnabled()) {
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 
-        // Increment request counter
-        httpRequestsCounter.inc({ method, route, status });
-
-        // Record request duration
-        httpRequestDurationHistogram.observe({ method, route, status }, duration);
-
-        const family = classifyHotEndpointFamily(route);
-        if (family) {
-            httpHotEndpointRequestsCounter.inc({ family, method, route, status });
-            httpHotEndpointRequestDurationHistogram.observe({ family, method, route, status }, duration);
+        const labels = getCachedHttpMetricLabels(method, route, reply.statusCode);
+        httpRequestsCounter.inc(labels.base);
+        httpRequestDurationHistogram.observe(labels.base, duration);
+        if (labels.hot !== null) {
+            httpHotEndpointRequestsCounter.inc(labels.hot);
+            httpHotEndpointRequestDurationHistogram.observe(labels.hot, duration);
         }
+        done();
     });
 
     const livenessHandler = async (_request: FastifyRequest, reply: FastifyReply) => {

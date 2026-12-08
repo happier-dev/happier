@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "../types";
 import { log } from "@/utils/logging/log";
-import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { isWebLatencyTraceEnabled, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { readAuthDiagnosticsLogsEnabled } from '@/app/home/settings/authDiagnosticsFlag';
 import { captureAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -139,21 +139,42 @@ export function enableAuthentication(app: Fastify) {
     });
 
     app.decorate('authenticate', async function (request: any, reply: any) {
-        const authHeader = request.headers.authorization;
-        const executionAuthorization = readScalarHeader(
-            request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER],
-        );
-        const machineSignature = readScalarHeader(
-            request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER],
-        );
-        const effectActionId = readScalarHeader(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]);
-        const encodedTarget = readScalarHeader(request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]);
-        const encodedDeploymentChild = readScalarHeader(request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]);
-        const encodedReviewedChild = readScalarHeader(request.headers[EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]);
-        const hasExternalActionHeader = executionAuthorization !== null
-            || machineSignature !== null
-            || effectActionId !== null
-            || encodedTarget !== null || encodedDeploymentChild !== null || encodedReviewedChild !== null;
+        const headers = request.headers;
+        const authHeader = headers.authorization;
+        const rawExecutionAuthorization = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+        const rawMachineSignature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        const rawEffectActionId = headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
+        const rawEncodedTarget = headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER];
+        const rawEncodedDeploymentChild = headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER];
+        const rawEncodedReviewedChild = headers[EXTERNAL_ACTION_REVIEWED_CHILD_HEADER];
+        let executionAuthorization: string | null = null;
+        let machineSignature: string | null = null;
+        let effectActionId: string | null = null;
+        let encodedTarget: string | null = null;
+        let encodedDeploymentChild: string | null = null;
+        let encodedReviewedChild: string | null = null;
+        let hasExternalActionHeader = false;
+        if (
+            rawExecutionAuthorization !== undefined
+            || rawMachineSignature !== undefined
+            || rawEffectActionId !== undefined
+            || rawEncodedTarget !== undefined
+            || rawEncodedDeploymentChild !== undefined
+            || rawEncodedReviewedChild !== undefined
+        ) {
+            executionAuthorization = readScalarHeader(rawExecutionAuthorization);
+            machineSignature = readScalarHeader(rawMachineSignature);
+            effectActionId = readScalarHeader(rawEffectActionId);
+            encodedTarget = readScalarHeader(rawEncodedTarget);
+            encodedDeploymentChild = readScalarHeader(rawEncodedDeploymentChild);
+            encodedReviewedChild = readScalarHeader(rawEncodedReviewedChild);
+            hasExternalActionHeader = executionAuthorization !== null
+                || machineSignature !== null
+                || effectActionId !== null
+                || encodedTarget !== null
+                || encodedDeploymentChild !== null
+                || encodedReviewedChild !== null;
+        }
         // Never log bearer tokens or header contents.
         const logDiagnostics = readAuthDiagnosticsLogsEnabled();
         if (logDiagnostics) {
@@ -319,7 +340,8 @@ export function enableAuthentication(app: Fastify) {
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
         }
-        if (readBearerCredential(authHeader) === null) {
+        const bearerToken = readBearerCredential(authHeader);
+        if (bearerToken === null) {
             log({ module: 'auth-decorator' }, `Auth failed - missing or invalid header`);
             if (request.routeOptions?.config?.connectionAuthFailureError === "invalid_token") {
                 return sendInvalidConnectionCredentialFailure(request, reply);
@@ -333,12 +355,22 @@ export function enableAuthentication(app: Fastify) {
         // authority still verify it, then refuse it below with 403: the
         // credential remains valid at this Home, and a 401 would make the
         // client discard it.
-        const verification = earlyRequestPrincipals.get(request) ?? await timeWebLatencyPhase('auth.verify_principal', () => verifyRequestPrincipal({
-            request,
-            authorizationHeader: authHeader,
-            allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
-            readEnv: () => readRequestHomeLoginEligibilityEnv(request),
-        }));
+        const earlyVerification = headers.origin !== undefined ? earlyRequestPrincipals.get(request) : undefined;
+        let verification: RequestPrincipalVerification;
+        if (earlyVerification !== undefined) {
+            verification = earlyVerification;
+        } else {
+            const verifyInput = {
+                request,
+                authorizationHeader: authHeader,
+                bearerToken,
+                allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
+                readEnv: () => readRequestHomeLoginEligibilityEnv(request),
+            };
+            verification = isWebLatencyTraceEnabled()
+                ? await timeWebLatencyPhase('auth.verify_principal', () => verifyRequestPrincipal(verifyInput))
+                : await verifyRequestPrincipal(verifyInput);
+        }
         if (
             verification.status === "absent"
             || verification.status === "invalid"
@@ -366,6 +398,7 @@ export function enableAuthentication(app: Fastify) {
         const tokenKind = principal.kind;
         request.authTokenEpoch = principal.tokenEpoch;
         request.authSignInId = principal.signIn?.id;
+        request.authMachineId = principal.terminalCredential?.machineId ?? principal.signIn?.machineId;
         request.authLegacySignIn = principal.legacySignIn;
         request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;
@@ -394,7 +427,10 @@ export function enableAuthentication(app: Fastify) {
             request.authTokenLegacy = principal.legacy;
             request.authTokenAuthenticationEvidence = principal.authenticationEvidence;
         }
-        request.authAuthority = narrowCredentialAuthority(request.authAuthority, request.headers[AUTHORITY_CEILING_HEADER_V1]);
+        const authorityCeiling = headers[AUTHORITY_CEILING_HEADER_V1];
+        if (authorityCeiling !== undefined) {
+            request.authAuthority = narrowCredentialAuthority(request.authAuthority, authorityCeiling);
+        }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
                 ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
@@ -404,25 +440,27 @@ export function enableAuthentication(app: Fastify) {
                 ? { error, details: TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 }
                 : { error });
         }
-        const sessionAction = resolveApiTokenSessionActionForRoute(request);
-        const binding = request.routeOptions.config.restrictedCredentialBinding;
-        if (apiTokenPrincipal && sessionAction && binding?.scope === "session") {
-            const sessionIds = readRestrictedCredentialRouteSessionIds(request, binding);
-            if (sessionIds === null) {
-                return reply.code(403).send({ error: "credential_scope_denied" });
-            }
-            for (const sessionId of sessionIds) {
-                const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
-                if (isApiTokenSessionRouteGranted(grantInput)) continue;
-                // Only a Machine grant can make placement relevant after the
-                // exact Session operand has failed the grant check on its own.
-                if (!apiTokenPrincipal.grant.targets?.machines.length
-                    || !isApiTokenSessionRouteGranted({
-                        ...grantInput, targetMachineId: await app.resolveCurrentSessionMachine?.({
-                            accountId: apiTokenPrincipal.accountId, sessionId,
-                        }),
-                    })) {
+        if (apiTokenPrincipal) {
+            const sessionAction = resolveApiTokenSessionActionForRoute(request);
+            const binding = request.routeOptions.config.restrictedCredentialBinding;
+            if (sessionAction && binding?.scope === "session") {
+                const sessionIds = readRestrictedCredentialRouteSessionIds(request, binding);
+                if (sessionIds === null) {
                     return reply.code(403).send({ error: "credential_scope_denied" });
+                }
+                for (const sessionId of sessionIds) {
+                    const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
+                    if (isApiTokenSessionRouteGranted(grantInput)) continue;
+                    // Only a Machine grant can make placement relevant after the
+                    // exact Session operand has failed the grant check on its own.
+                    if (!apiTokenPrincipal.grant.targets?.machines.length
+                        || !isApiTokenSessionRouteGranted({
+                            ...grantInput, targetMachineId: await app.resolveCurrentSessionMachine?.({
+                                accountId: apiTokenPrincipal.accountId, sessionId,
+                            }),
+                        })) {
+                        return reply.code(403).send({ error: "credential_scope_denied" });
+                    }
                 }
             }
         }

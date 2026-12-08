@@ -29,9 +29,17 @@ export class AsyncLock {
 
     async inLock<T>(
         func: () => Promise<T> | T,
-        options: Readonly<{ deadlineAtMs?: number }> = {},
+        options?: Readonly<{ deadlineAtMs?: number }>,
     ): Promise<T> {
-        await this.lock(options);
+        const deadlineAtMs = options?.deadlineAtMs;
+        if (deadlineAtMs !== undefined && deadlineAtMs <= Date.now()) {
+            throw new LockAdmissionDeadlineExceededError();
+        }
+        if (this.permits > 0) {
+            this.permits -= 1;
+        } else {
+            await this.waitForPermit(deadlineAtMs);
+        }
         try {
             return await func();
         } finally {
@@ -39,16 +47,8 @@ export class AsyncLock {
         }
     }
 
-    private async lock(options: Readonly<{ deadlineAtMs?: number }>) {
-        const deadlineAtMs = options.deadlineAtMs;
-        if (deadlineAtMs !== undefined && deadlineAtMs <= Date.now()) {
-            throw new LockAdmissionDeadlineExceededError();
-        }
-        if (this.permits > 0) {
-            this.permits = this.permits - 1;
-            return;
-        }
-        await new Promise<void>((resolve, reject) => {
+    private waitForPermit(deadlineAtMs: number | undefined): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
             let waiter: LockWaiter;
             const timeout = deadlineAtMs === undefined
                 ? null
@@ -68,19 +68,19 @@ export class AsyncLock {
         if (this.permits > this.capacity) {
             throw new Error('Lock released without an acquired permit.');
         }
-        if (this.permits > 0) {
-            while (this.promiseResolverQueue.length > 0) {
-                const nextWaiter = this.promiseResolverQueue.shift();
-                if (nextWaiter) {
-                    if (nextWaiter.timeout !== null) clearTimeout(nextWaiter.timeout);
-                    if (nextWaiter.deadlineAtMs !== undefined && nextWaiter.deadlineAtMs <= Date.now()) {
-                        nextWaiter.reject(new LockAdmissionDeadlineExceededError());
-                        continue;
-                    }
-                    this.permits -= 1;
-                    nextWaiter.resolve();
-                    return;
+        const queue = this.promiseResolverQueue;
+        if (queue.length === 0) return;
+        while (queue.length > 0) {
+            const nextWaiter = queue.length === 1 ? queue.pop() : queue.shift();
+            if (nextWaiter) {
+                if (nextWaiter.timeout !== null) clearTimeout(nextWaiter.timeout);
+                if (nextWaiter.deadlineAtMs !== undefined && nextWaiter.deadlineAtMs <= Date.now()) {
+                    nextWaiter.reject(new LockAdmissionDeadlineExceededError());
+                    continue;
                 }
+                this.permits -= 1;
+                nextWaiter.resolve();
+                return;
             }
         }
     }
