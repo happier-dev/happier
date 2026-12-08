@@ -27,6 +27,26 @@ function flock(repo, fd, flags) {
   return startFlock(repo, fd, flags).result;
 }
 
+// Derived-file publishers need a stable ref during publication but do not move it.
+export async function withStableCommitRef({ repo, onWait }, run) {
+  if (process.platform === 'win32') return await run();
+  const fd = openSync(commitGateLockPath(repo), 'a');
+  try {
+    try {
+      if (!await flock(repo, fd, ['-s', '-n'])) {
+        onWait?.();
+        await flock(repo, fd, ['-s']);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT' || error.path !== 'flock') throw error;
+      console.error('commit gate: no flock on this host; checking inputs against unlocked HEAD');
+    }
+    return await run();
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Temporary controller limit for slow off-queue work. Keep the two permits
 // outside the writer turn and release them when the admitted child settles.
 async function withOffQueuePreparationSlot(repo, prepare) {

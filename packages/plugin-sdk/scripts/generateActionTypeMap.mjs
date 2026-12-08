@@ -11,7 +11,7 @@ import { ACTION_DTO_BUILTINS, captureActionSchemaInputs, deriveActionDtoSchemas,
 import { shareActionDtoStructures } from './shareActionDtoStructures.mjs';
 
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
-import { withCommitLock } from '../../../scripts/workspaces/commitWriterLock.mjs';
+import { withStableCommitRef } from '../../../scripts/workspaces/commitWriterLock.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -638,7 +638,9 @@ export async function runActionTypeMapWithWorkspaceLock({
     };
     // Keep HEAD fixed while a shared checkout materializes tracked artifacts.
     // Linked worktrees and exported trees only publish into their own root.
-    if (primaryWriter) return await withCommitLock({ repo: repoRoot, label: 'Action DTO publication' }, publishCurrent);
+    if (primaryWriter) return await withStableCommitRef({
+      repo: repoRoot, onWait: () => prepared.timing?.('publication-waiting-for-ref'),
+    }, publishCurrent);
     return await publishCurrent();
   };
   if (prepare !== prepareActionTypeMap || publish !== publishPreparedActionTypeMap) {
