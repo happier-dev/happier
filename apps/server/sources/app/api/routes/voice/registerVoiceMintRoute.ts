@@ -162,9 +162,6 @@ export function registerVoiceMintRoute(
 
                 const { periodKey, maxSessionSeconds, maxConcurrentSessions } = quota;
                 const depleted = { ok: false as const, statusCode: 403 as const, reason: "voice_balance_depleted" satisfies VoiceDenyReason };
-                if (maxConcurrentSessions <= 0) {
-                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
-                }
                 if (quota.balance.remainingSeconds <= 0) {
                     return quota.monthlySessionLimitReached
                         ? { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason }

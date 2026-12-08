@@ -194,6 +194,18 @@ it.each([
             return hostedVoiceBalanceSchema.parse(response.json());
         };
         const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: { purpose: "dictation" } });
+        if (billingState === "scheduled cancellation") {
+            const configuredPlan = process.env.HAPPIER_PLANS__CONFIG;
+            harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, teams: null, supporter: null,
+                plans: [{ ...paidVoicePlan, limits: { ...paidVoicePlan.limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 } }],
+            }) });
+            expect(await balance()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0 });
+            const refusal = await mint();
+            expect(refusal.statusCode, refusal.body).toBe(403);
+            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+            harness.resetEnv({ HAPPIER_PLANS__CONFIG: configuredPlan });
+        }
         await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: 60, refund: null }]));
         expect(await balance()).toMatchObject({ remainingSeconds: 180, monthlyIncludedSeconds: 120, packRemainingSeconds: 60 });
 
