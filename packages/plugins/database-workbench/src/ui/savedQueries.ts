@@ -3,10 +3,9 @@ import {
   type SavedDatabaseQueryReadResultV1,
   type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
+import { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
   SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
