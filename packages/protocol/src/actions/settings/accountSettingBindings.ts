@@ -616,7 +616,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'accountNotificationStorageBinding': {
             const id = (['ready', 'permission_request', 'user_action_request', 'task_failed', 'follow_update', 'connected_service_account_switch',
                 'connected_service_quota_blocked', 'connected_service_quota_recovered', 'pushEnabled', 'mutePhoneWhenComputerFocused',
-                'readyPreview', 'requestPreview', 'soundPreset', 'quietHours'] as const).find(key => key === args[0]);
+                'readyPreview', 'requestPreview', 'soundPreset', 'quietHours', 'encryptedContentOnly'] as const).find(key => key === args[0]);
             return id ? accountNotificationStorageBinding(id) : null;
         }
         case 'accountNotificationEventSoundStorageBinding': {

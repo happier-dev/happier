@@ -18787,6 +18787,10 @@ const enSettingsAccount = {
   backupDescription:
     'Your recovery key restores access to this encrypted account. Save it in a secure place, such as a password manager.',
   recoveryKeyRowDescription: 'Restores access if you lose every device.',
+  notificationsSectionTitle: 'Notifications',
+  encryptedNotificationsOnlyTitle: 'Only send encrypted notification content',
+  encryptedNotificationsOnlyDescription:
+      'Notification content that can’t be end-to-end encrypted, like Live Activity updates or alerts from a Machine without your Account key, is replaced with generic text. Live Activities update through an encrypted background wake instead.',
   secretKey: 'Recovery key',
   tapToReveal: 'Tap to reveal',
   tapToHide: 'Tap to hide',

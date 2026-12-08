@@ -35,7 +35,8 @@ export function isNightlyQuietHoursWindowSet(windows: readonly QuietHoursWindow[
 
 export type NotificationEventPreference = keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT
     | 'connected_service_account_switch' | 'connected_service_quota_blocked' | 'connected_service_quota_recovered';
-export type AccountNotificationPreference = NotificationEventPreference | 'pushEnabled' | 'mutePhoneWhenComputerFocused' | 'readyPreview' | 'requestPreview' | 'soundPreset' | 'quietHours';
+export type AccountNotificationPreference = NotificationEventPreference | 'pushEnabled' | 'mutePhoneWhenComputerFocused' | 'readyPreview' | 'requestPreview' | 'soundPreset' | 'quietHours'
+    | 'encryptedContentOnly';
 export type NotificationSoundPreset = 'happier' | 'system' | 'silent';
 export type NotificationSoundEvent = keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT;
 const NOTIFICATION_TOPIC_PREFERENCES = [
@@ -91,6 +92,7 @@ export function readAccountNotificationPreference(policy: AttentionDeliveryPolic
     const push = policy.channels.expo_push;
     if (id === 'pushEnabled') return push.enabled !== false && (builtin === undefined || builtin?.enabled === true);
     if (id === 'mutePhoneWhenComputerFocused') return policy.mutePhoneWhenComputerFocused === true;
+    if (id === 'encryptedContentOnly') return policy.privacy.encryptedContentOnly === true;
     if (id === 'readyPreview') return push.previewBehavior !== 'status_only' && (builtin === undefined || builtin?.readyIncludeMessageText === true);
     if (id === 'requestPreview') return (builtin === undefined || builtin?.requestIncludeMessageText === true) && ['permission_request', 'user_action_request'].every(event =>
         resolveAttentionDeliveryPolicyDecision({ policy, event, channel: 'expo_push', now: new Date(0) }).previewBehavior === 'include_preview');
@@ -105,6 +107,7 @@ export function readAccountNotificationPreference(policy: AttentionDeliveryPolic
 export function updateAccountNotificationPreference(policy: AttentionDeliveryPolicyV1, id: AccountNotificationPreference, value: SettingDomainValueV1): AttentionDeliveryPolicyV1 {
     const push = policy.channels.expo_push;
     if (id === 'mutePhoneWhenComputerFocused') return AttentionDeliveryPolicyV1Schema.parse({ ...policy, mutePhoneWhenComputerFocused: value });
+    if (id === 'encryptedContentOnly') return AttentionDeliveryPolicyV1Schema.parse({ ...policy, privacy: { ...policy.privacy, encryptedContentOnly: value === true } });
     if (id === 'quietHours') {
         const custom = typeof value === 'object' && value !== null ? AttentionQuietHoursInputSchema.parse(value) : null;
         return AttentionDeliveryPolicyV1Schema.parse({ ...policy, quietHours: custom

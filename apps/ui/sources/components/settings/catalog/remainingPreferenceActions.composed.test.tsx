@@ -24,6 +24,11 @@ vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // Expo's native OTA/reload API is a platform boundary; the language and Settings owners stay real.
 vi.mock('expo-updates', () => ({ useUpdates: () => ({}), reloadAsync: vi.fn() }));
+// PQC switch-on is a build activation constant; one test turns it on to reach the gated row.
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
@@ -34,6 +39,7 @@ const { SettingsView } = await import('@/components/settings/SettingsView');
 const { default: DevScreen } = await import('@/app/(app)/dev');
 const { HomesDeviceScreen } = await import('@/components/settings/server/collection/HomesDeviceScreen');
 const { HomesCollectionProvider } = await import('@/components/settings/server/collection/HomesCollection');
+const { AccountSecuritySettingsScreen } = await import('@/components/settings/account/AccountSecuritySettingsScreen');
 const originalState = storage.getState();
 afterEach(() => { standardCleanup(); storage.setState(originalState, true); setPreferredLanguageFromSettings('en'); vi.unstubAllGlobals(); });
 
@@ -169,5 +175,36 @@ describe('remaining preference Action ingress', () => {
             // Standard default-on Subagents has no Experiments-owned stored choice (1174c0aa03).
             if (control === 'experiments') expect(account.persistedSettings.featureToggles).not.toHaveProperty('execution.runs');
         } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('writes the encrypted-only notification choice from Sign-in & security', async () => {
+        const account = await createSecretSettingsTestHarness({
+            settings: settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } }),
+        });
+        const renderSecurity = async () => {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+                <AccountSecuritySettingsScreen />
+            </InjectedAuthProvider>);
+            // The page body is mounted for this Account: its Backup section answers in some state.
+            await vi.waitFor(() => expect(screen.tree.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('settings-account-recovery-key')).length).toBeGreaterThan(0));
+            return screen;
+        };
+        try {
+            // Before PQC switch-on the sender ignores the choice, so the row is not offered.
+            expect(writerActivation.enabled).toBe(false);
+            const inactive = await renderSecurity();
+            expect(inactive.findByTestId('settings-account-encrypted-notifications-only')).toBeNull();
+            standardCleanup();
+            writerActivation.enabled = true;
+            const screen = await renderSecurity();
+            const encryptedOnlySwitch = () => screen.tree.findAll(node =>
+                node.props.testID === 'settings-account-encrypted-notifications-only' && node.props.rightElement)[0]?.props.rightElement;
+            expect(encryptedOnlySwitch()?.props.value).toBe(false);
+            await act(async () => { await encryptedOnlySwitch()!.props.onValueChange(true); });
+            await vi.waitFor(() => expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.encryptedContentOnly).toBe(true));
+            expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.defaultPreviewBehavior).toBe('status_only');
+            await vi.waitFor(() => expect(encryptedOnlySwitch()?.props.value).toBe(true));
+        } finally { writerActivation.enabled = false; standardCleanup(); await account.dispose(); }
     });
 });

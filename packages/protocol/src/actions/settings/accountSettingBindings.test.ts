@@ -449,6 +449,24 @@ describe('portable coupled Account setting mutations', () => {
         expect(ready.parse('false').success).toBe(false);
         expect(binding('accountNotificationStorageBinding', 'quietHours').parse('custom').success).toBe(false);
     });
+    it('stores the encrypted-only notification choice in the preview policy without touching its siblings', () => {
+        const declaration = readBuiltInSettingDeclarationV1('accountSecurity.encryptedNotificationsOnly');
+        if (!declaration) throw new Error('Missing encrypted-only notification declaration');
+        expect(accountSettingsParse({}).attentionDeliveryPolicyV1.privacy.encryptedContentOnly).toBe(false);
+        const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { privacy: {
+            defaultPreviewBehavior: 'include_preview', surfaces: { lock_screen: 'title_only' } } } });
+        const owner = binding('accountNotificationStorageBinding', 'encryptedContentOnly');
+        expect(owner.read(settings)).toBe(false);
+        expect(parseBuiltInAccountSettingValueV1(declaration, 'true').success).toBe(false);
+        const edited = buildBuiltInAccountSettingMutationV1(declaration, settings, true)?.attentionDeliveryPolicyV1;
+        expect(edited?.privacy).toEqual({ defaultPreviewBehavior: 'include_preview', surfaces: { lock_screen: 'title_only' }, encryptedContentOnly: true });
+        expect(edited?.channels).toEqual(settings.attentionDeliveryPolicyV1.channels);
+        expect(owner.read({ ...settings, attentionDeliveryPolicyV1: edited! })).toBe(true);
+        // A malformed stored value reads as off and keeps the preview choices beside it.
+        const malformed = accountSettingsParse({ attentionDeliveryPolicyV1: { privacy: {
+            defaultPreviewBehavior: 'include_preview', encryptedContentOnly: 'yes' } } });
+        expect(malformed.attentionDeliveryPolicyV1.privacy).toMatchObject({ defaultPreviewBehavior: 'include_preview', encryptedContentOnly: false });
+    });
     it('updates only the account-wide pace target while preserving per-meter targets', () => {
         const settings = accountSettingsParse({ usagePacingTargetsV1: [
             { id: 'specific', scope: { kind: 'personal' }, meterId: 'requests', utilizationFraction: 0.8 },

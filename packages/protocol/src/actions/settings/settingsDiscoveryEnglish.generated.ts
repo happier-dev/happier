@@ -160,6 +160,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsAccount.nativePassword.password": "Password",
   "settingsAccount.nativePassword.securitySectionTitle": "Email and password",
   "settingsAccount.nativePassword.signInEmail": "Sign-in email",
+  "settingsAccount.notificationsSectionTitle": "Notifications",
   "settingsAccount.privacy": "Privacy",
   "settingsAccount.requireE2eeDescription": "Refuse plaintext Account settings and sessions on this device and synced daemons.",
   "settingsAccount.security": "Sign-in & security",

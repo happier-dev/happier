@@ -231,9 +231,12 @@ const SoundsSchema = lazyZodSchema(() => z.catch(z.looseObject({
 const PrivacySchema = lazyZodSchema(() => z.catch(z.looseObject({
     defaultPreviewBehavior: z._default(AttentionPreviewBehaviorSchema, 'status_only'),
     surfaces: z.catch(z._default(z.record(z.string(), AttentionPreviewBehaviorSchema), {}), {}),
+    /** Replace notification content that cannot be end-to-end encrypted with generic text. */
+    encryptedContentOnly: z.catch(z._default(z.boolean(), false), false),
   }), {
     defaultPreviewBehavior: 'status_only',
     surfaces: {},
+    encryptedContentOnly: false,
   }));
 
 const LiveActivityRemoteUpdatesSchema = lazyZodSchema(() => z.catch(z.looseObject({

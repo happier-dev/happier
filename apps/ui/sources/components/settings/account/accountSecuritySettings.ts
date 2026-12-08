@@ -1,4 +1,6 @@
 import { defineSettingsPage } from '@/components/settings/catalog/settingDeclarations';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { accountNotificationStorageBinding } from '@/components/settings/notifications/notificationPreferences';
 
 /**
  * Sign-in & security's searchable settings. Rows render their labels from these declarations.
@@ -19,6 +21,14 @@ export const ACCOUNT_SECURITY_SETTINGS = defineSettingsPage({
             titleKey: 'settingsAccount.backup',
             settings: {
                 recoveryKey: {},
+            },
+        },
+        notifications: {
+            titleKey: 'settingsAccount.notificationsSectionTitle',
+            // The push sender applies this choice only after PQC switch-on; until then the row and its search result stay hidden.
+            host: () => pqcWriterActivationEnabled,
+            settings: {
+                encryptedNotificationsOnly: { storage: accountNotificationStorageBinding('encryptedContentOnly') },
             },
         },
         sessions: {

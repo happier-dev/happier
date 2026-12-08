@@ -12,6 +12,8 @@ import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/Unboun
 import { SettingsCatalogPageChildren } from '@/components/settings/SettingsCatalogOverviewGroup';
 import { t } from '@/text';
 import { AccountEmailPasswordSection } from './AccountEmailPasswordSection';
+import { AccountEncryptedNotificationsSection } from './AccountEncryptedNotificationsSection';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSection';
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
@@ -287,6 +289,8 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                 </ItemGroup>
             )}
             </SettingSection>
+            {settingRendersOnHost(ACCOUNT_SECURITY_SETTINGS.settings.encryptedNotificationsOnly)
+                ? <AccountEncryptedNotificationsSection /> : null}
             <SettingsCatalogPageChildren
                 parentPageId="accountSecurity"
                 title={t('settingsAccount.apiAccessSectionTitle')}
