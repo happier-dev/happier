@@ -1,7 +1,7 @@
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -28,7 +28,7 @@ import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
 import { pendingSourceSelectionAwaitsActivation, retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
 import { readBundledPluginPackageResourceRelativePaths } from '../../../../packages/cli-common/bundledPluginResources.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { HISTORICAL_TEMP_RETENTION_MS, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
@@ -832,7 +832,66 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), dryRun, signal,
     references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
     stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
-  return { observationUnavailable: false, stacks, sharedRoots, revisions };
+  const siblings = reclaimShared ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
+  return { observationUnavailable: false, stacks, sharedRoots, revisions, ...(siblings ? { siblings } : {}) };
+}
+
+/** Cargo inputs and candidate locators share the source-bundle lifecycle. */
+async function retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) {
+  const entries = () => {
+    try { return readdirSync(bundleRoot, { withFileTypes: true }); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  };
+  const records = () => entries().filter(entry => entry.isDirectory() && /^(?:bundle|runtime|web)-/.test(entry.name))
+    .map(entry => readSourceRetentionRecord(join(bundleRoot, entry.name, 'source-bundle.json'))).filter(Boolean);
+  const newestRecord = newest && readSourceRetentionRecord(join(newest, 'source-bundle.json'));
+  const lockNames = () => entries().filter(entry => entry.isFile() && /^build-.*\.lock$/.test(entry.name)).map(entry => entry.name);
+  const active = name => isWorkspaceBundleLockActive(join(bundleRoot, name), { staleAfterMs: HISTORICAL_TEMP_RETENTION_MS });
+  const unfinishedBuild = () => {
+    const completed = records();
+    return lockNames().some(name => {
+      if (!active(name)) return false;
+      const owner = readSourceRetentionRecord(join(bundleRoot, name));
+      // Publication runs after native compilation. Only this producer's own
+      // completed fingerprints may surrender cache custody before lock release.
+      if (newestRecord && owner?.pid === process.pid && (name === 'build-producer.lock'
+        || completed.some(record => name === `build-${record.reuseFingerprint}.lock`))) return false;
+      return true;
+    });
+  };
+  const cargoRoot = join(bundleRoot, 'iroh-cargo-target', 'source-runtime');
+  const cargo = (await readdir(cargoRoot, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)))
+    .filter(entry => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name))
+    .map(entry => ({ name: entry.name, at: sourceRetentionStat(join(cargoRoot, entry.name))?.mtimeMs ?? 0 }))
+    .sort((left, right) => right.at - left.at || left.name.localeCompare(right.name));
+  const result = { cargo: null, reclaimableFiles: [], reclaimedFiles: [] };
+  if (cargo.length > 1 && !unfinishedBuild()) {
+    result.cargo = reapHistoricalTempRoots(cargoRoot, '/proc', { candidateNames: cargo.slice(1).map(entry => entry.name),
+      minimumAgeMs: null, dryRun, retainCandidate: directory => unfinishedBuild()
+        || records().some(record => record.irohInputDigest === basename(directory)) });
+  }
+  const pruneMetadata = () => {
+    for (const entry of entries()) {
+      if (!entry.isFile()) continue;
+      const path = join(bundleRoot, entry.name);
+      if (/^candidate-.*\.json$/.test(entry.name)) {
+        const candidate = readSourceRetentionRecord(path);
+        if (!/^(?:bundle|runtime|web)-[^\\/\0]+$/.test(candidate?.outputName ?? '')
+          || existsSync(join(bundleRoot, candidate.outputName))) continue;
+      } else if (/^build-.*\.lock$/.test(entry.name)) {
+        const info = sourceRetentionStat(path);
+        if (!info || Date.now() - info.mtimeMs <= HISTORICAL_TEMP_RETENTION_MS || active(entry.name)) continue;
+      } else continue;
+      result.reclaimableFiles.push(path);
+      if (!dryRun) {
+        rmSync(path, { force: true });
+        result.reclaimedFiles.push(path);
+      }
+    }
+  };
+  if (dryRun) pruneMetadata();
+  else await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'metadata-retention' }, pruneMetadata);
+  return result;
 }
 
 /** Explicit private-export maintenance uses exactly the publication owner's
@@ -2134,6 +2193,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   phase('output-identity');
   return {
     identity, entrypoint, runtimeCommand: entrypoint, args: [], runtimeDir, sourceInputDigests,
+    ...(irohInputDigest ? { irohInputDigest } : {}),
     ...(runtimeDependencyClosure ? { runtimeDependencyClosure } : {}),
     ...(authorPackageInputIdentities ? { authorPackageInputIdentities } : {}),
     ...(component === 'daemon' ? {
