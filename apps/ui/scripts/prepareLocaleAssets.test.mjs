@@ -1,5 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { mkdir, readdir, readFile, symlink, writeFile, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -26,6 +27,26 @@ test('locale preparation reuses identical content and defers publication until a
         return prepareLocaleAssets({ uiPackageDir });
     };
     const a = await prepare('bonjour');
+    // Cold publication must pair both platform maps with this producer's bytes,
+    // including the relative paths Metro resolves from each map's directory.
+    const referenced = [];
+    const mapNames = (await readdir(dirname(a.outputPath))).filter(name =>
+        name.startsWith(basename(a.outputPath, '.js')) && name.endsWith('.js'));
+    for (const name of mapNames) {
+        const mapPath = join(dirname(a.outputPath), name);
+        const map = await readFile(mapPath, 'utf8');
+        const specifiers = [...map.matchAll(/require\("([^"\n]+)"\)/gu)].map(match => match[1]);
+        assert.ok(specifiers.length > 0, 'each platform map packages the selected non-English locales');
+        for (const specifier of specifiers) {
+            const assetPath = join(dirname(mapPath), specifier);
+            const bytes = await readFile(assetPath);
+            assert.equal(basename(assetPath).split('.')[0], createHash('sha256').update(bytes).digest('hex'),
+                'a map references the content-addressed bytes its producer actually wrote');
+            referenced.push(assetPath);
+        }
+    }
+    assert.deepEqual(referenced.sort(), [...a.assetPaths].sort(),
+        'both maps reference exactly the assets returned by this preparation');
     const before = await stat(a.outputPath);
     const same = await prepareLocaleAssets({ uiPackageDir });
     assert.deepEqual(same.assetPaths, a.assetPaths, 'identical compiled bytes retain their hash');
