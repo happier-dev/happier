@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const architecturePlugin = require('../../apps/ui/plugins/withAndroidReactNativeArchitectures.js');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -51,7 +55,12 @@ test('Android release native modules inherit the app NDK and profile architectur
   }
 });
 
-test('store Android profiles build AAB and arm64 APK together without narrowing AAB architectures', () => {
+test('store Android profiles build an ARM-only AAB and arm64 APK together', async (t) => {
+  const previous = process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = previous;
+  });
   const eas = readEasJson();
   const profileNames = ['production', 'preview', 'production-preview'];
   if (eas.build.alpha) profileNames.push('alpha');
@@ -62,7 +71,15 @@ test('store Android profiles build AAB and arm64 APK together without narrowing 
     assert.deepEqual(profile.android.buildArtifactPaths, ['android/app/build/outputs/apk/release/*arm64-v8a*.apk'], profileName);
     assert.equal(profile.buildArtifactPaths, undefined, `${profileName}: Android artifacts must not reach iOS`);
     assert.equal(profile.env.HAPPIER_ANDROID_APK_ARCHS, 'arm64-v8a', profileName);
-    assert.equal(profile.env.HAPPIER_ANDROID_BUILD_ARCHS, undefined, profileName);
+    if (profile.env.HAPPIER_ANDROID_BUILD_ARCHS === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = profile.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    const config = architecturePlugin({ name: 'fixture', slug: 'fixture' });
+    const result = await config.mods.android.gradleProperties({
+      ...config,
+      modRequest: { introspect: false },
+      modResults: [{ type: 'property', key: 'reactNativeArchitectures', value: 'armeabi-v7a,arm64-v8a,x86,x86_64' }],
+    });
+    assert.equal(result.modResults.find(property => property.key === 'reactNativeArchitectures').value, 'armeabi-v7a,arm64-v8a', profileName);
     assert.equal(profile.env.HAPPIER_ANDROID_ENABLE_MINIFY, '1', profileName);
     assert.equal(profile.env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES, '1', profileName);
   }
