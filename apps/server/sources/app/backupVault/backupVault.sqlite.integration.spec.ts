@@ -530,6 +530,37 @@ describe('Backup Vault B2 admission', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('retries both emails when an address appears after the in-app warning', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        const lapse = Date.parse('2026-03-01T00:00:00.000Z');
+        const day = (offset: number) => new Date(lapse + offset * 86_400_000);
+        const lapsedAt = day(0).toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const delivered: AuthEmailMessage[] = [];
+        const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
+            deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        await sendLapseNotices(lapsedAt, day(23), mailDelivery);
+        expect(delivered).toHaveLength(0);
+        await db.accountEmail.create({ data: { accountId, address: 'vault-owner@example.test', normalizedEmail: 'vault-owner@example.test' } });
+        await reconcileBillingForRef(accountId, { env: process.env, polar, now: () => day(30) });
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` } })).not.toBeNull();
+        await sendLapseNotices(lapsedAt, day(30), {
+            isReady: async () => true,
+            deliver: async () => ({ status: 'failed', reason: 'transport_failed', detail: 'Rejected before acceptance' }),
+        });
+        expect.soft(await eraseExpiredBackupVaultForAccount(accountId, process.env, day(30), polar)).toBeNull();
+        await sendLapseNotices(lapsedAt, day(30), mailDelivery);
+        await sendLapseNotices(lapsedAt, day(31), mailDelivery);
+        expect(delivered).toMatchObject([
+            { phase: 'read_only', to: { address: 'vault-owner@example.test' } },
+            { phase: 'deletion_warning', to: { address: 'vault-owner@example.test' }, deletionAt: day(37) },
+        ]);
+        expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, day(36), polar)).toBeNull();
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, day(37), polar)).toBe(true);
+    });
+
     it('holds cleanup when the warning was accepted but the start email failed to send', async () => {
         const now = new Date('2026-06-01T00:00:00.000Z');
         const lapsedAt = new Date(now.getTime() - 30 * 86_400_000).toISOString();

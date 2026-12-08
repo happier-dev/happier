@@ -13,8 +13,9 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
-import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, isBackupVaultGraceExpiredInTx,
-    markBackupVaultLapsedInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
+import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, markBackupVaultLapsedInTx,
+    readExpiredBackupVaultLapseInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
+import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
@@ -384,7 +385,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
 
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
-        const canceledBackupVaultAccountIds: string[] = [];
+        const canceledBackupVaultLapses = new Map<string, { lapsedAt: string; orders: PolarOrder[] }>();
         const lapsedBackupVaultAccountIds: string[] = [];
         const result = await inTx(async (tx) => {
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
@@ -446,8 +447,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     lapsedBackupVaultAccountIds.push(account.id);
                 }
                 if (effectiveBackupVault) await clearBackupVaultLapseInTx(tx, account.id);
-                if (effectiveBackupVault === null && await isBackupVaultGraceExpiredInTx(tx, account.id, now)) {
-                    canceledBackupVaultAccountIds.push(account.id);
+                if (effectiveBackupVault === null) {
+                    const lapsedAt = await readExpiredBackupVaultLapseInTx(tx, account.id, now);
+                    if (lapsedAt) canceledBackupVaultLapses.set(account.id, { lapsedAt, orders });
                 }
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
                 const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
@@ -480,13 +482,15 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 await deps.polar.revokeSubscription(subscriptionId);
             }
         }
-        for (const accountId of new Set(canceledBackupVaultAccountIds)) {
+        for (const [accountId, { lapsedAt, orders }] of canceledBackupVaultLapses) {
+            await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: deps.env,
+                polar: { listOrdersForRef: async () => orders } });
             if (await eraseExpiredBackupVaultForAccount(accountId, deps.env, now, deps.polar ?? undefined) === false) {
                 throw new Error('backup_vault_b2_cancellation_cleanup_pending');
             }
         }
         for (const accountId of new Set(lapsedBackupVaultAccountIds)) {
-            if (canceledBackupVaultAccountIds.includes(accountId)) continue;
+            if (canceledBackupVaultLapses.has(accountId)) continue;
             if (!await revokeBackupVaultKeysForAccount(accountId, deps.env)) {
                 throw new Error('backup_vault_b2_key_revocation_pending');
             }

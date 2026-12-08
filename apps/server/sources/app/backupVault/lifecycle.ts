@@ -68,11 +68,11 @@ export async function isBackupVaultInReadGraceInTx(tx: Tx, accountId: string, no
     return Number.isFinite(lapsedAt) && now.getTime() < lapsedAt + BACKUP_VAULT_GRACE_MS;
 }
 
-export async function isBackupVaultGraceExpiredInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+export async function readExpiredBackupVaultLapseInTx(tx: Tx, accountId: string, now: Date): Promise<string | null> {
     const lapse = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } });
-    if (!lapse) return false;
+    if (!lapse) return null;
     const lapsedAt = new Date(lapse.value).getTime();
-    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS;
+    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS ? lapse.value : null;
 }
 
 /** Durable cleanup custody before an external key can be minted. */

@@ -31,6 +31,8 @@ type NoticeDelivery = Readonly<{
 const noticeKey = (accountId: string, lapsedAt: string, phase: Phase, channel: Channel) =>
     `backup-vault.notice.v1:${accountId}:${lapsedAt}:${phase}:${channel}`;
 
+const noAddress = 'no_address';
+
 async function rememberSent(key: string, value: string): Promise<void> {
     await inTx(tx => tx.simpleCache.upsert({ where: { key }, create: { key, value, createdAt: new Date() }, update: {} }));
 }
@@ -43,13 +45,15 @@ export async function readBackupVaultNoticesEraseFloorInTx(tx: Tx, accountId: st
     const warningEmail = noticeKey(accountId, lapsedAt, 'deletion_warning', 'email');
     const receipts = await tx.simpleCache.findMany({
         where: { key: { in: [startInbox, startEmail, warningInbox, warningEmail] } },
-        select: { key: true, createdAt: true },
+        select: { key: true, value: true, createdAt: true },
     });
-    const sentAt = new Map(receipts.map(row => [row.key, row.createdAt.getTime()]));
-    const inboxAt = sentAt.get(warningInbox);
-    const emailAt = sentAt.get(warningEmail);
-    if (!sentAt.has(startInbox) || !sentAt.has(startEmail) || inboxAt === undefined || emailAt === undefined) return null;
-    return Math.max(inboxAt, emailAt) + BACKUP_VAULT_WARNING_LEAD_MS;
+    const byKey = new Map(receipts.map(row => [row.key, row]));
+    const inbox = byKey.get(warningInbox);
+    const email = byKey.get(warningEmail);
+    if (!byKey.has(startInbox) || !byKey.has(startEmail) || !inbox || !email) return null;
+    const inboxAt = inbox.createdAt.getTime();
+    const warningAt = email.value === noAddress ? inboxAt : Math.max(inboxAt, email.createdAt.getTime());
+    return warningAt + BACKUP_VAULT_WARNING_LEAD_MS;
 }
 
 async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
@@ -101,7 +105,7 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
     const sent = new Map(receipts.map(row => [row.key, row.value]));
     for (const candidate of candidates) {
         const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>
-            !sent.has(artifactKey) || !sent.has(pushKey) || !sent.has(emailKey));
+            !sent.has(artifactKey) || !sent.has(pushKey) || sent.get(emailKey) !== 'sent');
         if (phases.length > 0) await deliverPendingNotices(input, { ...candidate, phases }, sent);
     }
 }
@@ -153,12 +157,17 @@ async function deliverPendingNotices(
                 log({ module: logModule, level: 'warn', reason: 'push_delivery_failed' }, 'Vault push notice pending');
             }
         }
-        if (!sent.has(emailKey)) {
+        const emailReceipt = sent.get(emailKey);
+        if (emailReceipt !== 'sent') {
             try {
                 const recipient = await (recipientRead ??= readMailRecipient(accountId, input.env, input.polar));
                 if (!recipient) {
-                    if (artifactId) await rememberSent(emailKey, 'no_address');
+                    if (artifactId && emailReceipt !== noAddress) await rememberSent(emailKey, noAddress);
                     continue;
+                }
+                // Once email is possible, cleanup must wait for provider acceptance.
+                if (emailReceipt === noAddress) {
+                    await inTx(tx => tx.simpleCache.deleteMany({ where: { key: emailKey, value: noAddress } }));
                 }
                 const result = await (input.mailDelivery ?? createHomeAuthEmailDelivery()).deliver({
                     kind: 'backup_vault_lapse_notice', to: recipient, phase, deletionAt,
