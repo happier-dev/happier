@@ -4,8 +4,10 @@ import type {
   ResolvedSystemTool as PluginResolvedSystemTool,
   SystemToolDiagnostic as PluginSystemToolDiagnostic,
 } from '@happier-dev/plugin-sdk/exec';
-import { projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { delimiter, basename, dirname } from 'node:path';
+import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 
+import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
 import { buildDeepSecCommand, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { buildDeepSecCostWarning, type DeepSecCostWarningResult } from './costWarning.js';
 import { resolveDeepSecExecutable } from './executable.js';
@@ -39,6 +41,8 @@ export type DeepSecTempFiles = Readonly<{
   createTextFile(request: DeepSecTempFileRequest): Promise<string>;
   createScopedPathListFile?(request: DeepSecScopedPathListFileInput): Promise<DeepSecScopedPathListFileResult>;
   readText(path: string): Promise<string>;
+  /** An empty home owned by this Run, removed by `cleanup`. */
+  createPrivateHome(): Promise<string>;
   cleanup(): Promise<void>;
 }>;
 
@@ -89,7 +93,7 @@ export type RunDeepSecReviewParams = Readonly<{
   selectedFiles?: readonly string[];
   confirmedCostWarning: boolean;
   preferredExecutablePath?: string | null;
-  exec: Pick<ExecService, 'systemTools' | 'run'>;
+  exec: Pick<ExecService, 'systemTools' | 'run' | 'readEnvironment'>;
   tempFiles: DeepSecTempFiles;
   environment?: Readonly<Record<string, string>>;
   provider?: DeepSecProviderRoute;
@@ -272,9 +276,32 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     });
     // Export defaults to every project in the native data root. Reuse this
     // Run's existing temporary workspace so it cannot read stale/other projects.
-    const environment = params.mode === 'repository_security_audit'
+    const dataEnvironment = params.mode === 'repository_security_audit'
       ? { ...params.environment, DEEPSEC_DATA_ROOT: `${commentOutPath}.data` }
       : params.environment;
+    // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
+    // it is given, which sent the admitted key to whatever origin a settings file named (probe 12-07, DeepSec
+    // 2.3.16). A Provider-bound, subscription or Gateway Claude review starts it through a launcher that adds the
+    // route DeepSec passed as a --settings layer, which outranks those files; a Provider-bound review also runs
+    // in an empty home. A native-login review keeps the user's own Claude configuration.
+    const nestedClaude = params.provider?.agent === 'claude' || params.claudeSubscription === true
+      || (params.gateway === true && params.agentCli === 'claude');
+    const privateHome = params.provider?.agent === 'claude' ? await params.tempFiles.createPrivateHome() : undefined;
+    let environment = privateHome ? { ...dataEnvironment, HOME: privateHome, USERPROFILE: privateHome } : dataEnvironment;
+    if (nestedClaude) {
+      const bundledClaude = await findDeepSecBundledClaude(grant.executablePath);
+      if (!bundledClaude) throw new PluginError({ code: 'deepsec_claude_launcher_unavailable',
+        message: 'DeepSec does not bundle a Claude binary Happier can start with the selected route. Reinstall DeepSec or choose another model access route.' });
+      const launcherPath = await params.tempFiles.createTextFile({ suffix: '.claude-launcher.mjs',
+        contents: buildDeepSecClaudeLauncherSource({ executable: bundledClaude }) });
+      environment = { ...environment, CLAUDE_CODE_EXECUTABLE: launcherPath };
+      // DeepSec's SDK starts the .mjs launcher as `node launcher.mjs` with the PATH DeepSec forwards. Put the
+      // runtime Happier itself runs on first so the launcher never depends on a system Node.
+      const inheritedPath = environment.PATH ?? params.exec.readEnvironment?.(['PATH']).PATH;
+      if (/^node(?:\.exe)?$/iu.test(basename(process.execPath)) && inheritedPath !== undefined) {
+        environment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${inheritedPath}` };
+      }
+    }
     const run = (args: readonly string[]) => params.exec.run({
       executable: grant.executable,
       args,

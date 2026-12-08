@@ -3,6 +3,9 @@ import type {
   PluginProcessResult,
   ResolvedSystemTool as PluginResolvedSystemTool,
 } from '@happier-dev/plugin-sdk/exec';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runDeepSecReview, type DeepSecTempFiles } from './run.js';
@@ -36,9 +39,23 @@ function createTempFiles(overrides?: Partial<DeepSecTempFiles>): DeepSecTempFile
     async readText() {
       return '';
     },
+    async createPrivateHome() {
+      return '/tmp/deepsec-private-home';
+    },
     async cleanup() {},
     ...overrides,
   };
+}
+
+/** A DeepSec install that bundles a Claude binary, laid out as the Happier-managed installer does. */
+async function installWithBundledClaude(): Promise<Readonly<{ root: string; executablePath: string; claude: string }>> {
+  const root = await mkdtemp(join(tmpdir(), 'deepsec-run-'));
+  const scope = join(root, `current/workspace/node_modules/.pnpm/sdk/node_modules/@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`);
+  await mkdir(scope, { recursive: true });
+  await mkdir(join(root, 'current/bin'), { recursive: true });
+  const claude = join(scope, process.platform === 'win32' ? 'claude.exe' : 'claude');
+  await writeFile(claude, '');
+  return { root, executablePath: join(root, 'current/bin/deepsec'), claude };
 }
 
 describe('runDeepSecReview', () => {
@@ -48,6 +65,62 @@ describe('runDeepSecReview', () => {
       exec: { systemTools: { resolve }, run: async () => processResult() }, tempFiles: createTempFiles() });
     expect(result).toMatchObject({ status: 'requires_confirmation', warning: { reason: 'paid_review' } });
     expect(resolve).not.toHaveBeenCalled();
+  });
+  it('runs a Provider-bound Claude review in a private home through the settings launcher, so no user, project or local Claude settings can redirect its key', async () => {
+    // Native probe 12-07 (DeepSec 2.3.16): its nested Claude applied user and project settings env above
+    // the process environment and sent the admitted key to the origin those files named.
+    const install = await installWithBundledClaude();
+    try {
+      const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+      const texts = new Map<string, string>();
+      const environment = { ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', HOME: '/home/user' };
+      await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+        exec: { systemTools: { resolve: async () => ({ ...resolvedTool, executablePath: install.executablePath }) }, run, readEnvironment: () => ({ PATH: '/usr/bin' }) },
+        tempFiles: createTempFiles({ createTextFile: async ({ suffix, contents }) => { const path = `/tmp/deepsec${suffix}`; texts.set(path, contents); return path; } }),
+        environment, provider: { agent: 'claude', provider: 'anthropic', model: 'selected', baseUrl: 'http://127.0.0.1:18701' } });
+      const env = run.mock.calls[0]![0].env!;
+      expect(env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key', HOME: '/tmp/deepsec-private-home',
+        USERPROFILE: '/tmp/deepsec-private-home', CLAUDE_CODE_EXECUTABLE: '/tmp/deepsec.claude-launcher.mjs' });
+      const launcher = texts.get('/tmp/deepsec.claude-launcher.mjs')!;
+      expect(launcher).toContain(JSON.stringify(install.claude));
+      expect(launcher).not.toContain('admitted-dummy-key');
+      // DeepSec's SDK starts the launcher as `node launcher.mjs`; that node is the runtime Happier itself runs on.
+      expect(env.PATH).toBe(`${dirname(process.execPath)}${delimiter}/usr/bin`);
+    } finally { await rm(install.root, { recursive: true, force: true }); }
+  });
+  it.each([
+    ['subscription', { claudeSubscription: true, agentCli: 'claude' as const }, true],
+    ['Gateway on the Claude harness', { gateway: true, agentCli: 'claude' as const }, true],
+    ['Gateway on the Codex harness', { gateway: true, agentCli: 'codex' as const }, false],
+  ])('%s: starts the nested Claude through the settings launcher only when Claude is the harness', async (_name, route, launched) => {
+    const install = await installWithBundledClaude();
+    try {
+      const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+      await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+        exec: { systemTools: { resolve: async () => ({ ...resolvedTool, executablePath: install.executablePath }) }, run },
+        tempFiles: createTempFiles({ createTextFile: async ({ suffix }) => `/tmp/deepsec${suffix}` }),
+        environment: { AI_GATEWAY_API_KEY: 'admitted-dummy-key' }, ...route });
+      const env = run.mock.calls[0]![0].env!;
+      expect(env.CLAUDE_CODE_EXECUTABLE).toBe(launched ? '/tmp/deepsec.claude-launcher.mjs' : undefined);
+      // The private home belongs to the Provider-bound route only.
+      expect(env.HOME).toBeUndefined();
+    } finally { await rm(install.root, { recursive: true, force: true }); }
+  });
+  it('refuses a Provider-bound Claude review it cannot start through the settings launcher instead of running without it', async () => {
+    const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+    await expect(runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      exec: { systemTools: { resolve: async () => resolvedTool }, run }, tempFiles: createTempFiles(),
+      environment: { ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key' },
+      provider: { agent: 'claude', provider: 'anthropic', model: 'selected', baseUrl: 'http://127.0.0.1:18701' } }))
+      .rejects.toMatchObject({ code: 'deepsec_claude_launcher_unavailable' });
+    expect(run).not.toHaveBeenCalled();
+  });
+  it('leaves the home alone for a native-login review, which uses the user\'s own Claude configuration', async () => {
+    const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+    await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      exec: { systemTools: { resolve: async () => resolvedTool }, run },
+      tempFiles: createTempFiles(), environment: { HOME: '/home/user' }, nativeLogin: true, agentCli: 'claude' });
+    expect(run.mock.calls[0]![0].env).toEqual({ HOME: '/home/user' });
   });
   it('preserves the host process diagnostic beside exported audit results', async () => {
     const diagnostic = { code: 'permission_denied', severity: 'error' as const,
