@@ -561,7 +561,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, refreshKey?: 
     if (!enabled) return;
     const controller = new AbortController();
     // A refresh keeps the last list on screen until the new page arrives.
-    setState(held => (held.status === 'ready' ? held : { status: 'loading' }));
+    setState(held => (held.status === 'unavailable' ? { status: 'loading' } : held));
     void listSavedQueries(
       host,
       teamId ? { teamId } : {},

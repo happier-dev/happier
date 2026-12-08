@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act } from 'react';
+import { act, Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
@@ -43,6 +43,7 @@ import { WorkbenchProvider } from '../hooks.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
+import { useSavedQueryList } from './SavedQueries.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
@@ -501,6 +502,38 @@ describe('saved queries in the Console', () => {
 });
 
 describe('saved queries in the Databases catalogue', () => {
+  it('commits the pending saved query list once while its first page is in flight', async () => {
+    let finishPage!: (page: JsonValue) => void;
+    const pendingPage = new Promise<JsonValue>((resolve) => { finishPage = resolve; });
+    const commits: string[] = [];
+    function List() {
+      const { status } = useSavedQueryList();
+      return (
+        <Profiler id="saved-query-list" onRender={() => commits.push(status)}>
+          <span>{status}</span>
+        </Profiler>
+      );
+    }
+
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'pending-saved-query-list', mountNonce: 'pending-saved-query-list' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(List),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { executeAction: () => pendingPage },
+    });
+    cleanups.push(() => page.dispose());
+    await settle(1);
+    expect(await page.getByText('loading')).toBeTruthy();
+    expect(commits).toEqual(['loading']);
+
+    await act(async () => { finishPage({ queries: [] }); });
+    expect(await page.getByText('ready')).toBeTruthy();
+    expect(commits).toEqual(['loading', 'ready']);
+  });
+
   it('lists each saved query once with its trust word and opens it into its connection’s Console', async () => {
     const remote = await daemon();
     const first = await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 1', parameters: [] }) as
