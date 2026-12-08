@@ -117,7 +117,8 @@ test('the shared install action caches the pnpm store and always installs on a c
   const install = action.runs.steps.find((step) => step.name === 'Install frozen dependencies');
   assert.match(locate.run, /pnpm store path/);
   assert.equal(cache.with.path, '${{ steps.pnpm-store.outputs.path }}');
-  for (const input of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**']) assert.ok(cache.with.key.includes(input));
+  for (const input of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'patches/**']) assert.ok(cache.with.key.includes(input));
+  assert.ok(!cache.with.key.includes('package.json'), 'version-only release bumps must reuse dependency downloads');
   assert.doesNotMatch(install.if, /cache-hit/);
   assert.equal(action.inputs.args.default, '--frozen-lockfile');
   assert.equal(install.env.REDISMS_DISABLE_POSTINSTALL, '1');
