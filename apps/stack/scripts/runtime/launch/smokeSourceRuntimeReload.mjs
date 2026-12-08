@@ -97,10 +97,6 @@ export async function smokeSourceRuntimeReload({ stackBaseDir, components, ui, e
     if (ui) {
       smokeComponent = 'ui';
       await assertWebArtifactPayload({ payloadDir: ui.uiDir, entrypoint: ui.entrypoint ?? 'index.html' });
-      await smokeSourceWebBoot({ repoDir: env.HAPPIER_STACK_REPO_DIR, url, env: {
-        ...isolated, HAPPIER_CANONICAL_SERVER_URL: url, HAPPIER_PUBLIC_SERVER_URL: url,
-      }, signal: cancellation.signal });
-      finishPhase('smoke-web-boot');
     }
     if (processChild.exitCode != null || processChild.signalCode != null) throw new Error('[reload] smoke server exited before admission');
   } catch (error) {

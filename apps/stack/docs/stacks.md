@@ -420,13 +420,12 @@ inputs (vendored `public/` assets).
 
 Every verdict includes elapsed milliseconds. `NOT_READY` identifies the failing
 check and its evidence; `READY` includes the component identities. Verification
-also requires an available, identified managed CLI in the daemon host's
-configured release ring after reload. When its pre-reload identity is
-available, verification compares the binary on that host before and after
-reload. An unexpected replacement is `NOT_READY`. A missing or unavailable
-pre-reload identity records
-`baseline: unavailable` and allows the reload to repair the runtime; only
-the baseline comparison is skipped. Selected and loaded runtime identities
+compares the daemon host's managed CLI binary before and after reload when
+a pre-reload identity is available. If the binary disappears or changes,
+verification returns `NOT_READY`. A source stack with confirmed absence of
+a managed CLI before and after reload can pass using its retained CLI. Other
+stacks require an identified managed CLI after reload. A missing pre-reload
+identity records `baseline: unavailable`. Selected and loaded runtime identities
 must still match. Verification does not update that installation. A missing sign-in,
 pending readiness, unavailable browser pool, or failed render returns
 `NOT_READY` with a nonzero exit status and leaves the existing lifecycle owner
@@ -438,10 +437,11 @@ For a server-only CPU profile in 0.3 development, run `hstack stack start <stack
 `hstack stack start exp1 --runtime=source --ui=export --restart` prepares the
 replacement server, daemon and web export while the incumbent keeps serving.
 The source selection owner checks the daemon command loader, boots the server
-against scratch SQLite or PGlite data on an available loopback port, and loads
-the export in an isolated browser. Preparation runs on each actual service
-host, under the existing resource admission policy. Compiler services are
-released before browser smoke; the live Stack database is never used by smoke.
+against scratch SQLite or PGlite data on an available loopback port, and checks
+the export's entrypoint and referenced files. Preparation runs on each service
+host under the existing resource admission policy. Use `--verify` to check
+rendering in the browser after the replacement starts. Smoke uses only scratch
+database storage.
 For a light server backed by PostgreSQL, smoke starts a scratch PGlite database
 served over the PostgreSQL wire protocol (the server's own framed socket server),
 then runs the replacement's migration deploy and server boot against it with the
@@ -587,7 +587,7 @@ the recorded loaded identity; its target lifecycle phase remains visible in
 The daemon check runs `daemon --help` in an empty temporary CLI home: it takes no
 daemon lock and registers no second Machine. It detects broken imports and
 command loading, but cannot prove authenticated Machine registration or code
-executed only after daemon startup. The browser check covers initial rendering,
+executed only after daemon startup. The `--verify` browser check covers initial rendering,
 script delivery and boot exceptions, not later authenticated routes or tooltip
 interactions. Full-server infrastructure and external PostgreSQL/MySQL smoke
 databases are not provisioned by this path. Full-server and MySQL reloads fail

@@ -72,8 +72,11 @@ export function projectStackReloadVerification({ info, beforeManagedCli, start, 
     return notReady('readiness', { status: runtime.health?.status ?? 'unavailable', issues: runtime.health?.issues ?? [] });
   }
   const afterManagedCli = runtime.managedCli;
-  if (afterManagedCli?.status !== 'installed' || !afterManagedCli.binaryPath
-    || (hasBaseline && beforeManagedCli.binaryPath !== afterManagedCli.binaryPath)) {
+  // Source stacks exercise their retained CLI below. Some never install a managed CLI.
+  const sourceOnly = runtime.mode === 'source-snapshot'
+    && beforeManagedCli?.status === 'absent' && afterManagedCli?.status === 'absent';
+  if (!sourceOnly && (afterManagedCli?.status !== 'installed' || !afterManagedCli.binaryPath
+    || (hasBaseline && beforeManagedCli.binaryPath !== afterManagedCli.binaryPath))) {
     return notReady('managed-cli', { before: beforeManagedCli ?? null, after: afterManagedCli ?? null });
   }
   // Health alone admitted stacks whose every Agent child exited before webhook.

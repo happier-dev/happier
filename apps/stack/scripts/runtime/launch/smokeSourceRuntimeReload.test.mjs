@@ -41,6 +41,24 @@ async function createServerFixture(root, provider, witness) {
   };
 }
 
+test('replacement smoke validates the export without installing browser tooling on the service host', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-smoke-export-' });
+  const witness = fixture.path('boot');
+  const server = await createServerFixture(fixture.root, 'sqlite', witness);
+  const uiDir = fixture.path('web');
+  await mkdir(uiDir);
+  await writeFile(join(uiDir, 'index.html'), '<div id="root"></div><script src="/entry.js"></script>');
+  await writeFile(join(uiDir, 'entry.js'), 'document.getElementById("root").textContent = "Ready";');
+  const input = {
+    components: { server }, ui: { uiDir },
+    env: { ...process.env, HAPPIER_STACK_REPO_DIR: fixture.root }, logger: { log() {} },
+  };
+  await smokeSourceRuntimeReload(input);
+  assert.equal(await readFile(witness, 'utf8'), 'sqlite');
+  await rm(join(uiDir, 'entry.js'));
+  await assert.rejects(smokeSourceRuntimeReload(input), { code: 'ENOENT' });
+});
+
 test('concurrent source reloads both boot their own smoke listener', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-concurrent-smoke-' });
   const waiting = [];

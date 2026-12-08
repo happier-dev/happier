@@ -62,10 +62,28 @@ test('reload without a baseline requires an identified available replacement and
     info.runtime.sourceRuntimeIdentities.daemon.loaded = 'daemon-new';
     for (const after of [null, { status: 'unavailable', binaryPath: null },
       { status: 'absent', binaryPath: null }, { status: 'installed', binaryPath: null }]) {
+      if (beforeManagedCli?.status === 'absent' && after?.status === 'absent') continue;
       info.runtime.managedCli = after;
       assert.equal(projectStackReloadVerification(input).check, 'managed-cli');
     }
   }
+});
+
+test('source reload verifies the retained runtime when the managed CLI is absent before and after', () => {
+  const info = readyInfo();
+  const absent = { status: 'absent', binaryPath: null };
+  info.runtime.managedCli = absent;
+  const input = { info, beforeManagedCli: absent, auth: { authenticated: true }, agent: { status: 'ready' }, ...validity() };
+  assert.equal(projectStackReloadVerification(input).status, 'READY');
+  assert.equal(projectStackReloadVerification({ ...input, agent: undefined }).check, 'agent');
+  const installed = { status: 'installed', binaryPath: '/managed/cli/versions/one/happier' };
+  assert.equal(projectStackReloadVerification({ ...input, beforeManagedCli: installed }).check, 'managed-cli');
+  info.runtime.managedCli = { status: 'unavailable', binaryPath: null };
+  assert.equal(projectStackReloadVerification(input).check, 'managed-cli');
+  info.runtime.managedCli = absent;
+  info.runtime.mode = 'require';
+  info.runtime.selectedSnapshotId = info.runtime.loadedSnapshotId = 'export';
+  assert.equal(projectStackReloadVerification(input).check, 'managed-cli');
 });
 
 test('missing baseline reaches the start owner and reports its failure instead of refusing reload', async t => {

@@ -3660,23 +3660,19 @@ test('source reload removes the previous UI selection only when the new server f
 });
 
 for (const broken of [false, true]) {
-test(`source reload browser boot ${broken ? 'rejects entry exceptions' : 'admits rendered entry content'}`, async t => {
-  if (spawnSync('agent-browser', ['--version'], { encoding: 'utf8' }).status !== 0) {
-    t.skip('AUTO host has no agent-browser; named-Stack browser smoke remains a reload validation prerequisite');
-    return;
-  }
+test(`source reload ${broken ? 'refuses a missing export asset' : 'selects a complete export'} before activation`, async t => {
   const graph = await reloadFixtureGraph(t, 'export {};');
   const server = await reloadServerGraph(graph, reloadHttpServerSource);
   const uiDir = graph.fixture.path('web');
   await mkdir(uiDir);
   await writeFile(join(uiDir, 'index.html'), '<html><body><div id="root"></div><script src="/entry.js"></script></body></html>');
-  await writeFile(join(uiDir, 'entry.js'), broken ? 'throw new ReferenceError("reload-web-entry-broken");'
-    : 'document.getElementById("root").textContent="Fixture root rendered";');
+  if (!broken) await writeFile(join(uiDir, 'entry.js'),
+    'document.getElementById("root").textContent="Fixture root rendered";');
   const loading = admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir, components: { server },
     ui: { uiDir, entrypoint: 'index.html' }, pending: graph.pending,
     env: { ...process.env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)) } });
   if (broken) {
-    await assert.rejects(loading, /reload-web-entry-broken/);
+    await assert.rejects(loading, { code: 'ENOENT' });
     await assert.rejects(access(join(graph.stackBaseDir, 'source-runtime/selected-ui.json')), { code: 'ENOENT' });
   } else {
     const admitted = await loading;
