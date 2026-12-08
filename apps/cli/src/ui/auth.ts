@@ -660,6 +660,10 @@ async function waitForAuthentication(
     params: InteractiveTerminalAuthContext,
     appearance: 'compact' | 'planet' = 'compact',
 ): Promise<TerminalClaim | null> {
+    const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
+    if (waitTimeoutMs !== null) {
+        console.log(`This terminal's approval wait timeout is set to ${waitTimeoutMs / 1000} seconds.`);
+    }
     const steps = createStepPrinter({ appearance });
     const print = (...args: unknown[]): void => {
         steps.pause();
@@ -682,7 +686,6 @@ async function waitForAuthentication(
     try {
         const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
         const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : 1000;
-        const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
         const waitDeadlineMs = waitTimeoutMs === null ? null : Date.now() + waitTimeoutMs;
         const publicKey = encodeBase64(params.keypair.publicKey);
 
