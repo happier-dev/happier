@@ -25,6 +25,24 @@ const InternalErrorSchema = z.strictObject({
     error: z.literal("internal"),
 });
 
+/** The plugin Account KV route; the plugin id comes only from this path. */
+export const PLUGIN_ACCOUNT_STORAGE_HTTP_PATH = "/v1/account/plugin-storage/:pluginId";
+const PLUGIN_ACCOUNT_STORAGE_HTTP_PATH_PREFIX = PLUGIN_ACCOUNT_STORAGE_HTTP_PATH.slice(0, -":pluginId".length);
+
+/** The plugin id an exact KV route path names, or null for any other path. */
+export function readPluginAccountStorageHttpPathPluginId(path: string): string | null {
+    if (!path.startsWith(PLUGIN_ACCOUNT_STORAGE_HTTP_PATH_PREFIX)) return null;
+    try {
+        const params = PluginAccountStorageRouteParamsSchema.safeParse({
+            pluginId: decodeURIComponent(path.slice(PLUGIN_ACCOUNT_STORAGE_HTTP_PATH_PREFIX.length)),
+        });
+        return params.success && path === `${PLUGIN_ACCOUNT_STORAGE_HTTP_PATH_PREFIX}${encodeURIComponent(params.data.pluginId)}`
+            ? params.data.pluginId : null;
+    } catch {
+        return null;
+    }
+}
+
 function unavailable() {
     return { error: "plugin_account_storage_unavailable" as const };
 }
@@ -47,7 +65,7 @@ function readResponseForStorageResult(
  * public generic KV remains unable to address the physical UserKV key.
  */
 export function registerPluginAccountStorageRoutes(app: Fastify): void {
-    app.get("/v1/account/plugin-storage/:pluginId", {
+    app.get(PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, {
         preHandler: app.authenticate,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings"),
@@ -79,7 +97,7 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
         }
     });
 
-    app.post("/v1/account/plugin-storage/:pluginId", {
+    app.post(PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, {
         preHandler: app.authenticate,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings"),

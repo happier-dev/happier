@@ -16,7 +16,12 @@ import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/ac
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
     isPluginCollectionSharingActionIdV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
-import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema,
+    PluginCollectionForgetRequestV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionMutationRequestV1Schema,
+    PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginAccountStorageMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { readPluginAccountStorageHttpPathPluginId } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionSharingPaths,
     PluginCollectionSharingAddressV1Schema, PluginCollectionSharingGetRequestV1Schema,
     PluginCollectionSharingListRequestV1Schema, PluginCollectionSharingPutRequestV1Schema,
@@ -4435,6 +4440,42 @@ function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionE
     return schema?.safeParse(proof.body).success === true;
 }
 
+/**
+ * A token action.invoke root spends its invoked plugin's own Data on the
+ * requester's Account: Collection get/query/mutate/forget, its Account KV
+ * row, and the currentness read that keys them. Writer claims stay with the
+ * installed Account's declaration owner, which a token root never drives.
+ * Mint derived contributedActionId; the Data routes keep Account scope,
+ * contract access and CAS. Account-authenticated roots use their bearer.
+ */
+function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
+    const { binding } = verified;
+    const invoked = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && verified.effectActionId === binding.actionId
+        && !('authentication' in binding) && binding.contributedActionId !== undefined
+        ? parseQualifiedPluginActionId(binding.contributedActionId) : null;
+    if (!invoked) return false;
+    const method = proof.method.toUpperCase();
+    const kvPluginId = readPluginAccountStorageHttpPathPluginId(proof.path);
+    if (method === 'GET') {
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+        return proof.body === undefined && kvPluginId === invoked.pluginId
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { pluginId: kvPluginId }));
+    }
+    if (method !== 'POST') return false;
+    if (kvPluginId !== null) {
+        const write = PluginAccountStorageMutationRequestV1Schema.safeParse(proof.body);
+        return kvPluginId === invoked.pluginId && write.success
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { ...write.data, pluginId: kvPluginId }));
+    }
+    if (proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
+    const collection = proof.path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1 ? PluginCollectionGetRequestV1Schema.safeParse(proof.body)
+        : proof.path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 ? PluginCollectionQueryRequestV1Schema.safeParse(proof.body)
+        : proof.path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 ? PluginCollectionMutationRequestV1Schema.safeParse(proof.body)
+        : proof.path === PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1 ? PluginCollectionForgetRequestV1Schema.safeParse(proof.body)
+        : null;
+    return collection?.success === true && collection.data.pluginId === invoked.pluginId;
+}
+
 /** The signed History root opens only its evidence and its actor-scoped derived records. */
 function isUsageHistoryHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
     const { binding, effectActionId } = verified;
@@ -4476,6 +4517,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;
     if (isPluginCollectionSharingActionIdV1(root))
         return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
+    if (isInvokedPluginDataHttpPurpose(verified, proof)) return true;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {
         // The keyholding host checked decoded root operands once before issuing
         // this signed child. Home keeps each Source/Artifact access decision.

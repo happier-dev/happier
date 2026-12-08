@@ -16,7 +16,7 @@ import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemR
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -54,7 +54,20 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionIds } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionPaths } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
-import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+  PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
+  PluginCollectionMutationResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionGetResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/accountEraseV1';
+import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+  PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
+import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
+import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
+import { mutatePluginCollection } from '@/app/plugins/data/collections/mutation';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -592,6 +605,195 @@ describe('signed Account Action transport purpose', () => {
     expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref }, collectionIds.get === actionId ? collectionIds.put : collectionIds.get)).toBe(false);
     expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref, extra: true })).toBe(false);
     expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref }, actionId, { ref: { ...ref, collectionId: 'other' } })).toBe(false);
+  });
+
+  describe('token action.invoke plugin Collection Data purpose', () => {
+    const pluginId = 'example.storage-custody';
+    const collectionId = 'notes';
+    const manifest = PluginManifestV2Schema.parse({
+      schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Storage custody fixture',
+      engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+      contributes: { accountCollections: [{
+        id: collectionId, schemaVersion: 1, rowIdField: 'id',
+        schema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 }, title: { type: 'string', maxLength: 64 } },
+          required: ['id', 'title'], additionalProperties: false },
+        serverReadable: ['title'], indexes: [{ id: 'by-title', fields: [{ field: 'title', direction: 'asc' }] }],
+        uiQueries: [], relations: [], migrations: [], identityFields: [],
+      }] },
+    });
+    const createRequesterMachine = async () => {
+      const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      const keys = tweetnacl.sign.keyPair();
+      const machine = await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId: account.id,
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
+        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      } });
+      // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
+      const grant = { ...API_TOKEN_FULL_GRANT_V1,
+        actions: { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new'] },
+        targets: { sessions: [], machines: [machine.id], environments: [] } };
+      const token = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+        label: plainPrivateLabel('Plugin storage'), grant });
+      const principal = await auth.verifyPat(token.token);
+      if (!principal.ok) throw new Error('Expected admitted API token');
+      const homeId = await getOrCreateServerIdentityId();
+      const target = { kind: 'machine', machineId: machine.id } as const;
+      const mint = async (actionId: string, input: unknown, signedAccount = false) =>
+        await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
+          ...(signedAccount ? { authentication: { kind: 'account' as const, tokenEpoch: account.tokenEpoch } }
+            : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
+          actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+      const signedHeaders = (root: Awaited<ReturnType<typeof mint>>, method: string, path: string, body: unknown,
+        effectActionId: string = root.binding.actionId) => ({
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId, target: root.binding.target, installationId: machine.installationId!,
+          requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }),
+      });
+      // Resolves true when admitted, otherwise the refusal phase, so a failed row names its cause.
+      const verifier = (root: Awaited<ReturnType<typeof mint>>) =>
+        async (method: string, path: string, body?: unknown, effectActionId: string = root.binding.actionId, routeInput = body) => {
+          let refusal: string | undefined;
+          const verified = await verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId,
+            encodedTarget: encodeExternalActionResolvedTargetV1(root.binding.target), method, path, body, routeInput,
+            onRefusal: phase => { refusal ??= phase; },
+            machineSignature: signedHeaders(root, method, path, body, effectActionId)[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
+          return verified !== null || (refusal ?? false);
+        };
+      return { account, machine, homeId, mint, signedHeaders, verifier };
+    };
+    const invokeInput = (invokedPluginId: string) => ({ action: { pluginId: invokedPluginId, localId: 'run' }, input: {} });
+    const ref = { pluginId, collectionId, schemaVersion: 1, contractDigest: 'a'.repeat(43) };
+    const writerContext = { schemaVersion: 1, contractDigest: ref.contractDigest };
+    const dataRequests = (requestPluginId: string) => {
+      const scope = { pluginId: requestPluginId, collectionId };
+      const readerContext = { ...ref, pluginId: requestPluginId };
+      return [
+        { path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1, body: { ...scope, readerContext, rowId: 'note' } },
+        { path: PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, body: { ...scope, readerContext, indexId: 'by-title',
+          prefix: [], order: 'asc', limit: 10 } },
+        { path: PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, body: { ...scope, writerContext, operations: [{ kind: 'put', rowId: 'note',
+          expectedRevision: 'absent', expectedAbsenceEpoch: 0, content: { t: 'plain', v: {} }, projection: { title: 'Note' } }] } },
+        { path: PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, body: { ...scope, writerContext, rowId: 'note', expectedRevision: 1 } },
+      ];
+    };
+
+    const kvPath = (kvPluginId: string) => PLUGIN_ACCOUNT_STORAGE_HTTP_PATH.replace(':pluginId', encodeURIComponent(kvPluginId));
+    const kvWrite = { expectedRevision: 'absent', content: { t: 'plain', v: { v: 1, values: { mode: { version: 1, value: 'on' } } } } };
+
+    it('admits only the invoked plugin’s own Collection Data phases under a token action.invoke root', async () => {
+      const { mint, verifier, homeId, machine } = await createRequesterMachine();
+      const invoke = await mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+      expect(invoke.binding.contributedActionId).toBe(formatQualifiedPluginActionId({ pluginId, localId: 'run' }));
+      const verify = verifier(invoke);
+      expect(await verify('GET', '/v1/account/encryption/currentness')).toBe(true);
+      for (const request of dataRequests(pluginId)) expect(await verify('POST', request.path, request.body), request.path).toBe(true);
+      // The KV route input merges its path parameter with the body, as enableAuthentication projects it.
+      const kvRead = (kvPluginId: string) => [kvPath(kvPluginId), undefined, ACTION_INVOKE_ACTION_ID_V1, { pluginId: kvPluginId }] as const;
+      const kvWriteRequest = (kvPluginId: string) =>
+        [kvPath(kvPluginId), kvWrite, ACTION_INVOKE_ACTION_ID_V1, { pluginId: kvPluginId, ...kvWrite }] as const;
+      expect(await verify('GET', ...kvRead(pluginId))).toBe(true);
+      expect(await verify('POST', ...kvWriteRequest(pluginId))).toBe(true);
+      // Another plugin's Collection or Account KV, or a mismatched signed route input, stays closed.
+      for (const request of dataRequests('example.other-plugin')) expect(await verify('POST', request.path, request.body), request.path).not.toBe(true);
+      expect(await verify('GET', ...kvRead('example.other-plugin'))).not.toBe(true);
+      expect(await verify('POST', ...kvWriteRequest('example.other-plugin'))).not.toBe(true);
+      expect(await verify('POST', kvPath(pluginId), kvWrite, ACTION_INVOKE_ACTION_ID_V1,
+        { pluginId: 'example.other-plugin', ...kvWrite })).not.toBe(true);
+      expect(await verify('GET', `${kvPath(pluginId)}/extra`)).not.toBe(true);
+      const [get] = dataRequests(pluginId);
+      expect(await verify('POST', get!.path, { ...get!.body, extra: true })).not.toBe(true);
+      expect(await verify('POST', get!.path, get!.body, 'session.spawn_new')).not.toBe(true);
+      // Account-wide or startup Data routes are not plugin Action storage.
+      expect(await verify('POST', PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, { pluginId })).not.toBe(true);
+      expect(await verify('POST', PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'],
+        { pluginId, manifestDigestSha256: `sha256:${'a'.repeat(64)}` })).not.toBe(true);
+      expect(await verify('POST', PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+        { claims: [{ pluginId, manifestDigestSha256: `sha256:${'a'.repeat(64)}` }] })).not.toBe(true);
+      expect(await verify('POST', '/v1/plugins/data/ui-query', { pluginId, collectionId, uiQueryId: 'open',
+        parameters: {}, readerContext: ref })).not.toBe(true);
+      expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref })).not.toBe(true);
+
+      // A token root for any other Action, and an Account-authenticated invoke root, gain nothing here.
+      const spawn = verifier(await mint('session.spawn_new', { executionTarget: { serverId: homeId, machineId: machine.id },
+        directory: { kind: 'path', path: '/repo' } }));
+      const accountInvoke = verifier(await mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId), true));
+      for (const request of dataRequests(pluginId)) {
+        expect(await spawn('POST', request.path, request.body), `spawn ${request.path}`).not.toBe(true);
+        expect(await accountInvoke('POST', request.path, request.body), `account ${request.path}`).not.toBe(true);
+      }
+      const [spawnKvPath, , , spawnKvInput] = kvWriteRequest(pluginId);
+      expect(await spawn('POST', spawnKvPath, kvWrite, 'session.spawn_new', spawnKvInput)).not.toBe(true);
+      expect(await accountInvoke('POST', ...kvWriteRequest(pluginId))).not.toBe(true);
+      expect(await spawn('GET', kvPath(pluginId), undefined, 'session.spawn_new', { pluginId })).not.toBe(true);
+      expect(await accountInvoke('GET', ...kvRead(pluginId))).not.toBe(true);
+    });
+
+    it('serves a token action.invoke root only its requester’s own Collection rows over the real Data routes', async () => {
+      const requester = await createRequesterMachine();
+      const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      const [materialized] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
+      if (!materialized) throw new Error('Expected a materialized Collection contract');
+      for (const accountId of [requester.account.id, other.id]) {
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId, input: { manifest } });
+      }
+      const ownWriter = { schemaVersion: materialized.schemaVersion, contractDigest: materialized.contractDigest };
+      const put = (rowId: string, title: string) => ({ pluginId, collectionId, writerContext: ownWriter, operations: [{ kind: 'put' as const,
+        rowId, expectedRevision: 'absent' as const, expectedAbsenceEpoch: 0, content: { t: 'plain' as const, v: {} }, projection: { title } }] });
+      expect((await mutatePluginCollection({ accountId: other.id, request: put('foreign', 'Foreign'),
+        authentication: createPresentUserSessionAccessAuthentication() })).status).toBe('updated');
+
+      const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+      enableAuthentication(app);
+      pluginDataRoutes(app);
+      registerPluginAccountStorageRoutes(app);
+      try {
+        const post = async (path: string, body: unknown, root = invoke) => await app.inject({ method: 'POST', url: path,
+          payload: body as Record<string, unknown>,
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(root, 'POST', path, body) } });
+        const get = async (path: string) => await app.inject({ method: 'GET', url: path,
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(invoke, 'GET', path, undefined) } });
+        const kvWritten = await post(kvPath(pluginId), kvWrite);
+        expect(kvWritten.statusCode, kvWritten.body).toBe(200);
+        expect(kvWritten.json()).toMatchObject({ status: 'updated' });
+        const kvRead = await get(kvPath(pluginId));
+        expect(kvRead.statusCode, kvRead.body).toBe(200);
+        expect(kvRead.json()).toMatchObject({ status: 'present', content: kvWrite.content });
+        // A refused token carrier answers the typed refusal; no Account bearer was presented.
+        const refused = { error: 'invalid_token', authorizationRefusal: 'verification_purpose' };
+        const otherKv = await get(kvPath('example.other-plugin'));
+        expect(otherKv.statusCode, otherKv.body).toBe(401);
+        expect(otherKv.json()).toMatchObject(refused);
+        const written = await post(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, put('own', 'Own'));
+        expect(written.statusCode, written.body).toBe(200);
+        expect(PluginCollectionMutationResultV1Schema.parse(written.json()).status).toBe('updated');
+        const query = { pluginId, collectionId, readerContext: materialized, indexId: 'by-title', prefix: [], order: 'asc', limit: 10 };
+        const queried = await post(PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, query);
+        expect(queried.statusCode, queried.body).toBe(200);
+        expect(PluginCollectionQueryResultV1Schema.parse(queried.json()).rows.map(row => row.rowId)).toEqual(['own']);
+        const foreign = await post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, { pluginId, collectionId, readerContext: materialized, rowId: 'foreign' });
+        expect(foreign.statusCode, foreign.body).toBe(200);
+        expect(PluginCollectionGetResultV1Schema.parse(foreign.json()).row).toBeNull();
+        expect(await db.pluginCollectionRow.count({ where: { accountId: other.id, pluginId } })).toBe(1);
+        const otherPlugin = await post(PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { ...query, pluginId: 'example.other-plugin',
+          readerContext: { ...materialized, pluginId: 'example.other-plugin' } });
+        expect(otherPlugin.statusCode, otherPlugin.body).toBe(401);
+        expect(otherPlugin.json()).toMatchObject(refused);
+        const erase = await post(PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, { pluginId });
+        expect(erase.statusCode, erase.body).toBe(401);
+        expect(erase.json()).toMatchObject(refused);
+        expect(await db.pluginCollectionRow.count({ where: { accountId: requester.account.id, pluginId } })).toBe(1);
+      } finally { await app.close(); }
+    });
   });
 
   it.each([
