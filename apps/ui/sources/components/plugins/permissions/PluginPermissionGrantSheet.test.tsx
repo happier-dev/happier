@@ -3,32 +3,18 @@ import { I18nManager } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import { setPreferredLanguageFromSettings } from '@/text';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
-type SheetModule = Readonly<{
-    PluginPermissionGrantSheet: React.ComponentType<{
-        pendingRequest: unknown;
-        labels: {
-            title: string;
-            body: (params: Readonly<{ pluginName: string; pluginId: string }>) => string;
-            grant: string;
-            dismiss: string;
-        };
-        onGrant: (input: Readonly<{ requestId: string }>) => void;
-        onDismiss: (input: Readonly<{ requestId: string }>) => void;
-        detailRows?: readonly Readonly<{ key: string; label?: string; value: string }>[];
-        disabled?: boolean;
-        testID?: string;
-    }>;
-}>;
+import { PluginPermissionGrantSheet } from './PluginPermissionGrantSheet';
 
-async function loadSheet(): Promise<SheetModule | null> {
-    try {
-        return await import('./PluginPermissionGrantSheet') as unknown as SheetModule;
-    } catch {
-        return null;
-    }
-}
+const requestDefaults = {
+    v: 1,
+    accountId: 'account-1',
+    subject: { kind: 'general' },
+    requester: { kind: 'host' },
+    authoritySource: { kind: 'bundled' },
+    reason: 'Plugin permission requested.',
+} as const;
 
 describe('PluginPermissionGrantSheet', () => {
     afterEach(() => {
@@ -37,15 +23,12 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('renders trusted request identity and waits for explicit grant action', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
         const onGrant = vi.fn();
         const onDismiss = vi.fn();
         const screen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-1',
                     pluginId: 'review-coderabbit',
                     pluginName: 'CodeRabbit',
@@ -94,13 +77,10 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('renders caller-supplied disclosure facts inside the canonical accessible review summary', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
         const screen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-raw-credential',
                     pluginId: 'acme.voice',
                     pluginName: 'Acme Voice',
@@ -149,10 +129,7 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('localizes and accessibly groups long permission facts while preserving exact technical values in RTL', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
+        await preloadTranslationsForSettings('es');
         setPreferredLanguageFromSettings('es');
         const previousIsRTL = I18nManager.isRTL;
         (I18nManager as { isRTL: boolean }).isRTL = true;
@@ -161,8 +138,9 @@ describe('PluginPermissionGrantSheet', () => {
             const longSessionId = `session-${'technical-id-'.repeat(12)}`;
             const createdAt = Date.UTC(2025, 6, 27, 13, 45);
             const screen = await renderScreen(
-                <mod.PluginPermissionGrantSheet
+                <PluginPermissionGrantSheet
                     pendingRequest={{
+                        ...requestDefaults,
                         id: 'request-rtl',
                         pluginId: 'review-coderabbit',
                         pluginName: 'CodeRabbit',
@@ -223,10 +201,7 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('localizes the neighboring account, project, user, host, and bundled kinds', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
+        await preloadTranslationsForSettings('es');
         setPreferredLanguageFromSettings('es');
         const sharedProps = {
             labels: {
@@ -240,9 +215,10 @@ describe('PluginPermissionGrantSheet', () => {
             onDismiss: () => {},
         };
         const accountScreen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 {...sharedProps}
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-account',
                     pluginId: 'review-coderabbit',
                     capability: 'reviews.comments.write.direct',
@@ -262,9 +238,10 @@ describe('PluginPermissionGrantSheet', () => {
         expect(accountSummary).toContain('Autoridad: Incluido');
 
         const projectScreen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 {...sharedProps}
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-project',
                     pluginId: 'review-coderabbit',
                     capability: 'reviews.comments.write.direct',
@@ -284,15 +261,12 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('makes pending grant and dismiss actions inert when disabled', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
         const onGrant = vi.fn();
         const onDismiss = vi.fn();
         const screen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-1',
                     pluginId: 'review-coderabbit',
                     pluginName: 'CodeRabbit',
@@ -331,13 +305,10 @@ describe('PluginPermissionGrantSheet', () => {
     });
 
     it('does not crash when daemon data contains an out-of-range request timestamp', async () => {
-        const mod = await loadSheet();
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
         const screen = await renderScreen(
-            <mod.PluginPermissionGrantSheet
+            <PluginPermissionGrantSheet
                 pendingRequest={{
+                    ...requestDefaults,
                     id: 'request-1',
                     pluginId: 'review-coderabbit',
                     pluginName: 'CodeRabbit',
