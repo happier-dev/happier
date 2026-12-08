@@ -434,6 +434,7 @@ function RowField(
         <Item
           title={props.column.name}
           subtitle={typeLine}
+          identifier="subtitle"
           accessory={
             // The value is the way to the row it names (D27 #3): accent ink and the destination arrow, as the
             // grid header marks a reference column.
@@ -460,6 +461,7 @@ function RowField(
         <Item
           title={props.column.name}
           subtitle={typeLine}
+          identifier="subtitle"
           {...(props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS ? {
             detail: props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) }),
           } : {})}
@@ -474,6 +476,7 @@ function RowField(
       <Item
         title={props.column.name}
         subtitle={typeLine}
+        identifier="subtitle"
         detail={text}
         detailTone={shown.tone === 'muted' ? 'muted' : 'neutral'}
       />
@@ -483,6 +486,7 @@ function RowField(
     <Item
       title={props.column.name}
       subtitle={typeLine}
+      identifier="subtitle"
       {...(state.kind === 'edited' ? { detail: props.translate('plugins.database.cell.edited', 'Edited'), detailTone: 'attention' as const } : {})}
       accessoryBelow
       accessory={
