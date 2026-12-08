@@ -82,7 +82,8 @@ export function resolveInstallationIdentityUpdate(
     // The signed binding names exactly these keys: a new signature replaces it,
     // and a replaced installation without one leaves no binding to accept.
     const storedBinding = machine.installationBinding ?? null;
-    const nextBinding = identity.installationBinding ?? (replacingInstallation ? null : storedBinding);
+    const nextBinding = identity.installationBinding !== undefined
+        ? identity.installationBinding : (replacingInstallation ? null : storedBinding);
     const writesBinding = nextBinding === null
         ? storedBinding !== null
         : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);

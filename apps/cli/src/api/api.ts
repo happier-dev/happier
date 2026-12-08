@@ -12,7 +12,7 @@ import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableE
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -203,6 +203,7 @@ import type {
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
+import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { resolveSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   buildSessionMetadataEnvelopeFields,
@@ -1640,6 +1641,13 @@ export class ApiClient {
       const replacementMachineId = readReplacementMachineId(raw);
       if (replacementMachineId) {
         throw new MachineReplacedError(opts.machineId, replacementMachineId);
+      }
+      if (response.data.installationBindingStatus === MACHINE_INSTALLATION_BINDING_STALE && registrationIdentity?.installationBinding) {
+        await forgetStalePairedInstallationBinding(registrationIdentity.installationBinding);
+        logger.warnLocalFile('[API] Re-pair from a recovery-key device to restore the Machine installation binding', {
+          code: MACHINE_INSTALLATION_BINDING_STALE,
+          phase: 'machine_registration',
+        });
       }
       logger.debug(`[API] Machine ${opts.machineId} registered/updated with server`);
       const replacement = MachineRegistrationReplacementResultSchema.safeParse(response.data.machineReplacement);

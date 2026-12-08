@@ -7,6 +7,7 @@ import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/m
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
@@ -15,7 +16,7 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
     /** Account-signed binding of exactly these keys, verified by the registration route. */
-    installationBinding?: MachineInstallationBindingV1;
+    installationBinding?: MachineInstallationBindingV1 | null;
 }>;
 
 export function computeContentPublicKeyFingerprint(contentPublicKey: Uint8Array): string {
@@ -49,7 +50,7 @@ export function readStoredMachineInstallationBinding(value: unknown): Readonly<{
 /**
  * A pairing-signed binding is admitted only for exactly the installation keys
  * this registration proved, under the Account's current ML-DSA-65 key.
- * Returns null when it does not verify; the route refuses the registration.
+ * Returns null when it does not verify; the caller must never install that binding.
  */
 export async function verifyMachineInstallationBindingForRegistration(input: Readonly<{
     binding: unknown;
@@ -74,6 +75,32 @@ export async function verifyMachineInstallationBindingForRegistration(input: Rea
         },
         accountMlDsa65Pk: Buffer.from(input.accountSigningPublicKey).toString('base64url'),
     });
+}
+
+/** Recover only an ordinary same-installation registration. A different stored
+ * binding can have come from fresh pairing and must survive an older request. */
+export function canDiscardStaleMachineRegistrationBinding(input: Readonly<{
+    binding: unknown;
+    current: Readonly<{
+        accountId: string;
+        id: string;
+        installationId: string | null;
+        installationPublicKey: Uint8Array | null;
+        installationXWingPublicKey: Uint8Array | null;
+        installationBinding: unknown;
+    }>;
+    identity: VerifiedMachineInstallationIdentity;
+    homeId: string;
+}>): boolean {
+    const { current, identity } = input;
+    const binding = readStoredMachineInstallationBinding(input.binding).installationBinding;
+    return !!binding && binding.homeId === input.homeId && binding.accountId === current.accountId && binding.machineId === current.id
+        && binding.installationId === identity.installationId
+        && binding.installationEd25519Pk === Buffer.from(identity.installationPublicKey).toString('base64url')
+        && !!identity.installationXWingPublicKey && binding.installationXWingPk === Buffer.from(identity.installationXWingPublicKey).toString('base64url')
+        && matchesMachineInstallationIdentity(current, identity)
+        && machineInstallationPublicKeysEqual(current.installationXWingPublicKey, identity.installationXWingPublicKey)
+        && (current.installationBinding === null || createCanonicalJsonSigningInput(current.installationBinding) === createCanonicalJsonSigningInput(binding));
 }
 
 export function validateMachineInstallationProof(params: Readonly<{

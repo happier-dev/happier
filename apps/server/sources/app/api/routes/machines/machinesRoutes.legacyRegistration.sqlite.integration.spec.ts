@@ -604,6 +604,25 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         expect(prepared.json()).toMatchObject({ results: [{ status: "found", machine: { installationBinding: binding } }] });
 
+        const rotatedSecret = new Uint8Array(32).fill(63);
+        const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(rotatedSecret));
+        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(rotatedSigningKey) } });
+        const afterRotation = await f.register(terminal, { ...incumbent, installationBinding: binding });
+        expect(afterRotation.statusCode, afterRotation.body).toBe(200);
+        expect(afterRotation.json()).toMatchObject({ installationBindingStatus: "installation_binding_stale" });
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
+        const replay = await f.register(terminal, { ...incumbent, installationBinding: binding });
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ installationBindingStatus: "installation_binding_stale" });
+        const rotatedBinding = await signMachineInstallationBindingV1({
+            payload, recoverySecret: rotatedSecret, accountMlDsa65Pk: toB64(rotatedSigningKey),
+            randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const rebound = await f.register(terminal, { ...incumbent, installationBinding: rotatedBinding });
+        expect(rebound.statusCode, rebound.body).toBe(200);
+        expect((await f.register(terminal, { ...incumbent, installationBinding: binding })).statusCode).toBe(400);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(rotatedBinding);
+
         const replaced = await f.register(terminal, proposal(tweetnacl.sign.keyPair(), randomUUID()));
         expect(replaced.statusCode, replaced.body).toBe(200);
         expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();

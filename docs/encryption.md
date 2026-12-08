@@ -4245,7 +4245,12 @@ own receiving key cannot pass a sealer's check.
   registration file (`installationBindingByMachineId`) until it registers.
 - **Storage.** `POST /v1/machines` admits `installationBinding` only for the installation
   keys the same registration proved (`machine_installation_binding_invalid` otherwise). It
-  is stored as `Machine.installationBinding`, beside `installationXWingPublicKey`. A later
+  is stored as `Machine.installationBinding`, beside `installationXWingPublicKey`. An
+  authenticated personal terminal that proves the incumbent installation can register
+  Full after Account-key rotation. The Home clears the matching retired binding and
+  returns `installationBindingStatus: "installation_binding_stale"` so the terminal
+  discards its cached copy. A pairing claim without a binding drops the terminal's
+  previous copy for that Machine, Home, and Account. A later
   registration that replaces the installation without a new signature clears it, so a
   binding for the old keys is never served again. Re-pairing writes the new one.
 - **Readers.** The prepared-birth Machine projection and the `session.spawn_new`

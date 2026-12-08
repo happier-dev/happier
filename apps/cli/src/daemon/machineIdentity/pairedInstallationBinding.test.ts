@@ -117,4 +117,21 @@ describe('paired installation binding', () => {
         const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token: jwt('account-1') });
         expect(identity.installationBinding).toBeUndefined();
     });
+
+    it('drops the prior binding when a successful pairing supplies no binding', async () => {
+        const { paired, registrationIdentity, store } = await setup();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const accountId = 'account-1';
+        const token = jwt(accountId);
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, accountId);
+        await paired.recordPairedInstallationBinding({ binding, token, homeServerIdentityId: HOME_ID });
+        const { machineId } = await store.ensureLocalMachineId({ accountId });
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toEqual(binding);
+
+        await paired.recordPairedInstallationBinding({ binding: undefined, token, homeServerIdentityId: HOME_ID });
+
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toBeUndefined();
+    });
 });

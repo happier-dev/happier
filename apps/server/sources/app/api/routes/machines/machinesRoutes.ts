@@ -1,5 +1,6 @@
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
@@ -29,6 +30,7 @@ import {
     validateMachineInstallationProof,
     readStoredMachineInstallationBinding,
     verifyMachineInstallationBindingForRegistration,
+    canDiscardStaleMachineRegistrationBinding,
 } from "@/app/machines/installationProof";
 import {
     acquireMachineRegistrationAccountsInTx,
@@ -647,21 +649,32 @@ export function machinesRoutes(app: Fastify) {
         if ((managedEnrollment || rePairSignIn) && !installationRegistration.identity) {
             return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
         }
-        const verifiedInstallationBinding = installationBinding === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
+        const bindingHomeId = installationBinding === undefined ? undefined : await getOrCreateServerIdentityId(process.env);
+        const verifiedInstallationBinding = bindingHomeId === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
             binding: installationBinding,
             identity: installationRegistration.identity,
-            homeId: await getOrCreateServerIdentityId(process.env),
+            homeId: bindingHomeId,
             accountId: userId,
             machineId: id,
             accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
         });
-        if (verifiedInstallationBinding === null) {
+        const terminalCredential = request.authTerminalCredential;
+        const mayDiscardStaleBinding = (current: NonNullable<typeof machine>): boolean => {
+            const identity = installationRegistration.identity;
+            return !!bindingHomeId && !!identity && !!accountStorageState.pqSigningPublicKey
+                && request.authTokenKind === 'terminal' && !!request.authSignInId && !request.authLegacySignIn
+                && !terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment && !identity.replacesMachineId
+                && isPersistentMachine(current) && !current.managedResource && !current.deploymentAppDeploymentId
+                && !current.revokedAt && !current.replacedByMachineId
+                && canDiscardStaleMachineRegistrationBinding({ binding: installationBinding, current, identity, homeId: bindingHomeId });
+        };
+        const staleInstallationBinding = verifiedInstallationBinding === null;
+        if (staleInstallationBinding && (!machine || !mayDiscardStaleBinding(machine))) {
             return reply.code(400).send({ error: "invalid-params", reason: "machine_installation_binding_invalid" });
         }
-        const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding
+        const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding !== undefined
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
-        const terminalCredential = request.authTerminalCredential;
         const registrationCredential = {
             managedEnrollment,
             legacySignIn: request.authLegacySignIn,
@@ -698,6 +711,7 @@ export function machinesRoutes(app: Fastify) {
                 !wantsInstallationUpdate
                 && !wantsAutomaticReplacement
                 && !wantsCredentialBinding
+                && !staleInstallationBinding
                 && !managedEnrollment
             ) {
                 try {
@@ -742,6 +756,12 @@ export function machinesRoutes(app: Fastify) {
                     }).then(decodeMachineStoredContent);
                     if (!current) return null;
                     if (current.revokedAt) return { error: 'machine_revoked' as const };
+                    if (staleInstallationBinding) {
+                        if (!mayDiscardStaleBinding(current)) {
+                            return { error: 'invalid_installation_identity' as const, reason: 'machine_installation_binding_invalid' };
+                        }
+                        await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential);
+                    }
 
                     const currentProposedDataEncryptionKey = dataEncryptionKey === undefined
                         ? current.dataEncryptionKey
@@ -813,7 +833,7 @@ export function machinesRoutes(app: Fastify) {
                 if (error instanceof MachineRegistrationReplacementError) {
                     return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
                 }
-                if ((managedEnrollment || wantsCredentialBinding) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
+                if ((managedEnrollment || wantsCredentialBinding || staleInstallationBinding) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
                     throw error;
                 }
 
@@ -872,6 +892,7 @@ export function machinesRoutes(app: Fastify) {
 
             return reply.send({
                 machine: updated,
+                ...(staleInstallationBinding ? { installationBindingStatus: MACHINE_INSTALLATION_BINDING_STALE } : {}),
                 ...(rePairSignIn ? { machineSignInRePair: true } : {}),
                 ...(machineReplacement ? { machineReplacement } : {}),
             });

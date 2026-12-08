@@ -62,6 +62,18 @@ function namesThisInstallation(binding: MachineInstallationBindingV1, installati
         && binding.installationXWingPk === xWingPk;
 }
 
+function withoutPairedInstallationBinding(registration: MachineRegistration, machineId: string): MachineRegistration {
+    const remaining = { ...registration.installationBindingByMachineId };
+    delete remaining[machineId];
+    return { ...registration, installationBindingByMachineId: remaining };
+}
+
+/** Forget only the exact binding the Home rejected, in case pairing has since replaced it. */
+export async function forgetStalePairedInstallationBinding(binding: MachineInstallationBindingV1): Promise<void> {
+    await updateMachineRegistration(current => current.installationBindingByMachineId?.[binding.machineId]?.accountSignature === binding.accountSignature
+        ? withoutPairedInstallationBinding(current, binding.machineId) : current);
+}
+
 /**
  * Keep the approver's signed binding for registration when it names this
  * installation and the claimed Account and Home. The signed pairing choice
@@ -72,9 +84,19 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     token: string;
     homeServerIdentityId: string;
 }>): Promise<boolean> {
-    const parsed = MachineInstallationBindingV1Schema.safeParse(params.binding);
     const accountId = readAccountIdFromToken(params.token);
-    if (!parsed.success || !accountId) return false;
+    if (!accountId) return false;
+    if (params.binding === undefined || params.binding === null) {
+        await updateMachineRegistration(current => {
+            const machineId = keptMachineIdForAccount(current, accountId);
+            const binding = machineId ? current.installationBindingByMachineId?.[machineId] : undefined;
+            return machineId && binding?.accountId === accountId && binding.homeId === params.homeServerIdentityId
+                ? withoutPairedInstallationBinding(current, machineId) : current;
+        });
+        return false;
+    }
+    const parsed = MachineInstallationBindingV1Schema.safeParse(params.binding);
+    if (!parsed.success) return false;
     const binding = parsed.data;
     if (binding.accountId !== accountId || binding.homeId !== params.homeServerIdentityId) return false;
     const installation = await readOrCreateInstallationIdentity();
