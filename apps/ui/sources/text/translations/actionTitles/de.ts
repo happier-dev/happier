@@ -389,6 +389,8 @@ export const de = {
     home_retention_dryRun: "Aufbewahrung als Probelauf ausführen",
     account_profile_get: "Eigenes Profil lesen",
     account_name_set: "Eigenen Namen festlegen",
+    account_avatar_set: "Eigenen Avatar festlegen",
+    account_avatar_remove: "Eigenen Avatar entfernen",
     account_username_set: "Eigenen Benutzernamen festlegen",
     account_signOut: "Von diesem Home abmelden",
     account_signIns_list: "Angemeldete Geräte",

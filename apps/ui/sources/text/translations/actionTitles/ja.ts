@@ -389,6 +389,8 @@ export const ja = {
     home_retention_dryRun: "データ保持処理を試行",
     account_profile_get: "自分のプロフィールを表示",
     account_name_set: "自分の名前を設定",
+    account_avatar_set: "アバターを設定",
+    account_avatar_remove: "アバターを削除",
     account_username_set: "自分のユーザー名を設定",
     account_signOut: "この Home からサインアウト",
     account_signIns_list: "サインイン中の端末",

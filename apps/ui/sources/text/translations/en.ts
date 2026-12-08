@@ -18548,6 +18548,16 @@ const enSettingsAccount = {
   nameLabel: "Name",
   namePlaceholder: "What should people call you?",
   nameSaveFailed: "Couldn’t save your name. Try again.",
+  avatarTitle: "Avatar",
+  avatarSubtitle: "Shown in Teams, Discussions, and Store listings.",
+  avatarUpload: "Upload",
+  avatarReplace: "Change",
+  avatarRemove: "Remove",
+  avatarUse: "Use photo",
+  avatarInvalidFormat: ({ formats }: { formats: string }) => `Choose a ${formats} image.`,
+  avatarTooLarge: "Choose an image smaller than 8 MB.",
+  avatarSaveFailed: "Couldn’t save your avatar. Try again.",
+  avatarRemoveFailed: "Couldn’t remove your avatar. Try again.",
   signInSecurityDescription: ({ home }: { home: string }) =>
     `How you sign in to ${home}.`,
   emailPasswordWithPassword: ({ email }: { email: string }) =>

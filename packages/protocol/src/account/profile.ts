@@ -1,6 +1,59 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { readAccountNameFromLegacyProfileV1 } from './accountDisplayProfileV1.js';
+
+export const ACCOUNT_AVATAR_ACCEPTED_MIME_TYPES_V1 = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const AccountAvatarMimeTypeV1Schema = lazyZodSchema(() => z.enum(ACCOUNT_AVATAR_ACCEPTED_MIME_TYPES_V1));
+export type AccountAvatarMimeTypeV1 = z.infer<typeof AccountAvatarMimeTypeV1Schema>;
+
+/** Decoded source-byte budget matching the image decoder's 8 MiB ceiling. */
+export const ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1 = 8 * 1024 * 1024;
+/** Decoder pixel budget (64 MiB RGBA working set). */
+export const ACCOUNT_AVATAR_MAX_SOURCE_PIXELS_V1 = (64 * 1024 * 1024) / 4;
+/** Published square edge (512px covers 128pt at 3x with headroom). */
+export const ACCOUNT_AVATAR_PUBLISHED_EDGE_V1 = 512;
+/** Canonical padded base64 ceiling for `ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1`. */
+export const ACCOUNT_AVATAR_MAX_SOURCE_BASE64_LENGTH_V1 = Math.ceil(ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1 / 3) * 4;
+/** Route body limit: maximal base64 payload plus JSON envelope overhead. */
+export const ACCOUNT_AVATAR_REQUEST_MAX_BODY_BYTES_V1 = ACCOUNT_AVATAR_MAX_SOURCE_BASE64_LENGTH_V1 + 4096;
+
+export const AccountAvatarSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  mimeType: AccountAvatarMimeTypeV1Schema,
+  dataBase64: z.string().check(z.minLength(1), z.maxLength(ACCOUNT_AVATAR_MAX_SOURCE_BASE64_LENGTH_V1)),
+}));
+export type AccountAvatarSourceV1 = z.infer<typeof AccountAvatarSourceV1Schema>;
+
+export const AccountAvatarSetRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  image: AccountAvatarSourceV1Schema,
+}));
+export type AccountAvatarSetRequestV1 = z.infer<typeof AccountAvatarSetRequestV1Schema>;
+
+export const AccountAvatarRemoveRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
+export type AccountAvatarRemoveRequestV1 = z.infer<typeof AccountAvatarRemoveRequestV1Schema>;
+
+export const AccountAvatarUpdateResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  avatar: z.nullable(ImageRefSchema),
+  timestamp: z.number().check(z.int(), z.nonnegative()),
+}));
+export type AccountAvatarUpdateResponseV1 = z.infer<typeof AccountAvatarUpdateResponseV1Schema>;
+
+export const AccountAvatarUpdateErrorV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['invalid-avatar', 'avatar-too-large', 'unsupported-avatar-format', 'avatar-storage-unavailable']),
+}));
+export type AccountAvatarUpdateErrorV1 = z.infer<typeof AccountAvatarUpdateErrorV1Schema>;
+
+export type AccountAvatarSourceDecodeV1 =
+  | Readonly<{ status: 'ok'; bytes: Uint8Array; mimeType: AccountAvatarMimeTypeV1 }>
+  | Readonly<{ status: 'invalid'; reason: 'malformed' | 'too_large' }>;
+
+/** Strict canonical base64 decode at the Account avatar upload boundary. */
+export function decodeAccountAvatarSourceV1(source: AccountAvatarSourceV1): AccountAvatarSourceDecodeV1 {
+  const decodedLength = readCanonicalPaddedBase64DecodedLength(source.dataBase64);
+  if (decodedLength === null || decodedLength === 0) return { status: 'invalid', reason: 'malformed' };
+  if (decodedLength > ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1) return { status: 'invalid', reason: 'too_large' };
+  return { status: 'ok', bytes: decodeBase64(source.dataBase64, 'base64'), mimeType: source.mimeType };
+}
 
 export const AccountNameUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.nullable(z.pipe(z.string().check(z.trim()), z.transform(name => name || null))),

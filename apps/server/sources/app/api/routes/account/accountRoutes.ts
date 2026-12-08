@@ -2,6 +2,7 @@ import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { type Fastify } from "../../types";
 import { registerAccountProfileRoute } from "./registerAccountProfileRoute";
+import { registerAccountAvatarRoutes } from "./registerAccountAvatarRoutes";
 import { registerAccountIdentityVisibilityRoute } from "./registerAccountIdentityVisibilityRoute";
 import { registerAccountUsernameRoute } from "./registerAccountUsernameRoute";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
@@ -38,6 +39,7 @@ export function accountRoutes(app: Fastify): void {
     registerPublicPlansRoute(app);
     registerAccountPlanRoute(app);
     registerAccountProfileRoute(app);
+    registerAccountAvatarRoutes(app);
     registerAccountIdentityVisibilityRoute(app);
     registerAccountUsernameRoute(app);
     registerAccountSettingsRoutes(app);

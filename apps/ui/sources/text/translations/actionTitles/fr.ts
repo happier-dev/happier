@@ -389,6 +389,8 @@ export const fr = {
     home_retention_dryRun: "Simuler la politique de conservation",
     account_profile_get: "Consulter ton profil",
     account_name_set: "Définir ton nom",
+    account_avatar_set: "Définir ton avatar",
+    account_avatar_remove: "Supprimer ton avatar",
     account_username_set: "Définir ton nom d’utilisateur",
     account_signOut: "Se déconnecter de ce Home",
     account_signIns_list: "Appareils connectés",

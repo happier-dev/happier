@@ -389,6 +389,8 @@ export const it = {
     home_retention_dryRun: "Simula l'applicazione dei criteri di conservazione",
     account_profile_get: "Leggi il tuo profilo",
     account_name_set: "Imposta il tuo nome",
+    account_avatar_set: "Imposta il tuo avatar",
+    account_avatar_remove: "Rimuovi il tuo avatar",
     account_username_set: "Imposta il tuo nome utente",
     account_signOut: "Esci da questa Home",
     account_signIns_list: "Dispositivi connessi",

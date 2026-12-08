@@ -1,6 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import {
+  AccountAvatarRemoveRequestV1Schema, AccountAvatarSetRequestV1Schema, AccountAvatarUpdateResponseV1Schema,
   AccountNameUpdateRequestV1Schema, AccountNameUpdateResponseV1Schema,
   AccountUsernameUpdateRequestV1Schema, AccountUsernameUpdateResponseV1Schema,
   AccountUsernameCheckRequestV1Schema, AccountUsernameCheckResponseV1Schema,
@@ -48,6 +49,24 @@ function createAccountProfileActionSpecsV1() {
     path: '/v1/account/profile', inputSchema: AccountNameUpdateRequestV1Schema,
     outputSchema: AccountNameUpdateResponseV1Schema,
     inputHints: { fields: [homeDomainApprovalField('name', 'Name', { required: true })] },
+  }),
+  homeDomainActionRow({
+    id: 'account.avatar.set', approval: { result: 'required', flow: 'deferred' }, title: 'Set your avatar',
+    approvalPolicy: { uiConfirmation: 'direct' },
+    projectObservationInput: redactObservationInputPaths('image.dataBase64'),
+    description: 'Upload and replace your Account avatar on this Home.',
+    safety: 'danger', sideEffectClass: 'write', cliPath: ['account', 'avatar', 'set'],
+    path: '/v1/account/avatar', inputSchema: AccountAvatarSetRequestV1Schema,
+    outputSchema: AccountAvatarUpdateResponseV1Schema,
+    inputHints: { fields: [homeDomainApprovalField('image.mimeType', 'Image type', { required: true })] },
+  }),
+  homeDomainActionRow({
+    id: 'account.avatar.remove', approval: { result: 'required', flow: 'deferred' }, title: 'Remove your avatar',
+    approvalPolicy: { uiConfirmation: 'direct' },
+    description: 'Remove your Account avatar on this Home and fall back to your monogram.',
+    safety: 'danger', sideEffectClass: 'write', cliPath: ['account', 'avatar', 'remove'],
+    method: 'DELETE', path: '/v1/account/avatar', inputSchema: AccountAvatarRemoveRequestV1Schema,
+    outputSchema: AccountAvatarUpdateResponseV1Schema,
   }),
   homeDomainActionRow({
     id: 'account.username.set', approval: { result: 'required', flow: 'deferred' }, title: 'Set your username',

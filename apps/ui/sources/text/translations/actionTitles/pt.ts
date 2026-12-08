@@ -389,6 +389,8 @@ export const pt = {
     home_retention_dryRun: "Simular política de retenção",
     account_profile_get: "Ler seu perfil",
     account_name_set: "Definir seu nome",
+    account_avatar_set: "Definir seu avatar",
+    account_avatar_remove: "Remover seu avatar",
     account_username_set: "Definir seu nome de usuário",
     account_signOut: "Sair deste Home",
     account_signIns_list: "Dispositivos com sessão iniciada",

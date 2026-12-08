@@ -18,6 +18,7 @@ import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alert
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { checkAccountUsername, releaseAccountUsername, setAccountUsername } from '@/sync/api/account/apiUsername';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
+import { removeAccountAvatar, setAccountAvatar } from '@/sync/api/account/apiAccountAvatar';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
@@ -45,6 +46,7 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
 import { AccountDirectConnectionsSection } from '@/components/settings/connections/DirectConnectionSettings';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AccountNameField } from '@/components/account/AccountNameField';
+import { AccountAvatarPicker } from '@/components/account/AccountAvatarPicker';
 import { AccountUsernameField, type AccountUsernameCheck } from '@/components/account/AccountUsernameField';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -297,6 +299,20 @@ export const WorkspaceRouteBody = React.memo(() => {
                             onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(accountExecution.approval.approvalId!, accountExecution.binding!.scope.serverId))}
                         />
                     ) : null}
+                    <AccountAvatarPicker
+                        accountId={profile.id}
+                        currentAvatarUrl={getAvatarUrl(profile)}
+                        currentAvatarThumbhash={profile.avatar?.thumbhash}
+                        disabled={savingProfile || releasingUsername || !accountExecution.ready || !auth.credentials}
+                        onUpload={async (source) => {
+                            if (!auth.credentials) return;
+                            await setAccountAvatar(auth.credentials, source, accountExecution);
+                        }}
+                        onRemove={async () => {
+                            if (!auth.credentials) return;
+                            await removeAccountAvatar(auth.credentials, accountExecution);
+                        }}
+                    />
                     <SectionContentRow>
                         <AccountNameField
                             testID="settings-account-name-field"

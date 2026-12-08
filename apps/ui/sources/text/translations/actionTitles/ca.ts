@@ -389,6 +389,8 @@ export const ca = {
     home_retention_dryRun: "Simula l'aplicació de la retenció",
     account_profile_get: "Consulta el teu perfil",
     account_name_set: "Defineix el teu nom",
+    account_avatar_set: "Defineix el teu avatar",
+    account_avatar_remove: "Elimina el teu avatar",
     account_username_set: "Defineix el teu nom d'usuari",
     account_signOut: "Tanca la sessió en aquesta Home",
     account_signIns_list: "Dispositius amb sessió iniciada",

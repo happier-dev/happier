@@ -389,6 +389,8 @@ export const zhHant = {
     home_retention_dryRun: "試行資料保留作業",
     account_profile_get: "讀取個人資料",
     account_name_set: "設定姓名",
+    account_avatar_set: "設定頭像",
+    account_avatar_remove: "移除頭像",
     account_username_set: "設定使用者名稱",
     account_signOut: "登出此 Home",
     account_signIns_list: "已登入的裝置",

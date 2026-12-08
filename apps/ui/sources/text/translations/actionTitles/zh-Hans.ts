@@ -389,6 +389,8 @@ export const zhHans = {
     home_retention_dryRun: "模拟运行保留策略",
     account_profile_get: "读取个人资料",
     account_name_set: "设置姓名",
+    account_avatar_set: "设置头像",
+    account_avatar_remove: "移除头像",
     account_username_set: "设置用户名",
     account_signOut: "退出此 Home",
     account_signIns_list: "已登录的设备",

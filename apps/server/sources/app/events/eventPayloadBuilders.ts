@@ -491,7 +491,7 @@ export function buildUpdateAccountUpdate(userId: string, profile: Partial<Accoun
             ...profile,
             ...(encryptionCurrentness !== undefined ? { encryptionCurrentness } : {}),
             ...(profile.name !== undefined ? projectAccountNameToLegacyFieldsV1(profile.name) : {}),
-            avatar: projectPublicImageRef(profile.avatar) ?? undefined
+            ...(profile.avatar !== undefined ? { avatar: projectPublicImageRef(profile.avatar) } : {}),
         },
         createdAt: Date.now()
     };

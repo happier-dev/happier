@@ -1,4 +1,5 @@
 import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { PublicProfileHttpsUrlV1Schema } from '@happier-dev/protocol/account/publicProfile';
 import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -7,8 +8,10 @@ import { resolveAuthPolicyFromEnv } from '@/app/auth/authPolicy';
 import { isActiveSupporterRecord } from '@/app/billing/supporterRecords';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { getPublicUrl } from '@/storage/blob/files';
 import { getDbProviderFromEnv, getActivePrismaRuntime } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { isAccountAvatarObjectPath } from './accountAvatar';
 
 export function resolvePublicProfilePrerequisite(env: NodeJS.ProcessEnv): null | 'report_contact_unconfigured' | 'public_ingress_unconfigured' {
     if (!resolveConfiguredPublicServerUrl(env)) return 'public_ingress_unconfigured';
@@ -53,9 +56,9 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
     const showSupporter = isServerFeatureEnabledForRequest('supporter', env);
     // A nested Prisma relation would issue an additional query on SQLite. Read the
     // existing Account and its optional, uniquely keyed SupporterRecord together.
-    const [account] = await tx.$queryRaw<Array<{ username: string | null; name: string | null; createdAt: ProfileTimestamp;
+    const [account] = await tx.$queryRaw<Array<{ username: string | null; name: string | null; avatar: unknown; createdAt: ProfileTimestamp;
         number: number | null; revokedAt: ProfileTimestamp | null; grantedAt: ProfileTimestamp | null; recurringSince: ProfileTimestamp | null }>>(sql`
-        SELECT a.username, a.name, a.${identifier('createdAt')},
+        SELECT a.username, a.name, a.avatar, a.${identifier('createdAt')},
             s.number, s.${identifier('revokedAt')}, s.${identifier('grantedAt')}, s.${identifier('recurringSince')}
         FROM ${identifier('Account')} a
         LEFT JOIN ${identifier('SupporterRecord')} s ON s.${identifier('accountId')} = a.id
@@ -78,11 +81,24 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
     const report = readPublicProfileReportUrl(env, account.username ?? undefined);
     const name = resolveAccountDisplayLabelV1(account);
     const page = publicBaseUrl && account.username ? publicProfilePageUrl(publicBaseUrl, account.username) : null;
+    const rawAvatar = typeof account.avatar === 'string'
+        ? (() => { try { return JSON.parse(account.avatar) as unknown; } catch { return null; } })()
+        : account.avatar;
+    const avatarPath = rawAvatar && typeof rawAvatar === 'object' && !Array.isArray(rawAvatar)
+        && typeof (rawAvatar as { path?: unknown }).path === 'string'
+        ? (rawAvatar as { path: string }).path
+        : null;
+    const candidateAvatarUrl = avatarPath && isAccountAvatarObjectPath(accountId, avatarPath)
+        ? getPublicUrl(avatarPath)
+        : null;
+    const publicAvatarUrl = candidateAvatarUrl && PublicProfileHttpsUrlV1Schema.safeParse(candidateAvatarUrl).success
+        ? candidateAvatarUrl
+        : null;
     return {
         handle: account.username,
-        // Missing, unsafe and revoked Account images share the explained fallback; no private source is disclosed.
+        // Controlled public Account avatars project their HTTPS URL; missing, unsafe and revoked images share the explained fallback.
         identity: { ...(name ? { name } : {}), sinceMs: dateFromProfileTimestamp(account.createdAt).getTime(), ...(supporter ? { supporter } : {}),
-            avatar: { kind: 'planet', reason: 'account_image_unavailable' } },
+            ...(publicAvatarUrl ? { avatarUrl: publicAvatarUrl } : { avatar: { kind: 'planet', reason: 'account_image_unavailable' } }) },
         service: publicBaseUrl && displayName ? { displayName, publicBaseUrl } : null,
         urls: page && publicBaseUrl && account.username && report ? {
             page,

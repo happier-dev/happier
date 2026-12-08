@@ -397,6 +397,8 @@ const en = {
         home_retention_dryRun: "Run a retention dry run",
         account_profile_get: "Read your profile",
         account_name_set: "Set your name",
+        account_avatar_set: "Set your avatar",
+        account_avatar_remove: "Remove your avatar",
         account_username_set: "Set your username",
         account_signOut: "Sign out of this Home",
         account_signIns_list: "Signed-in devices",

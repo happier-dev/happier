@@ -389,6 +389,8 @@ export const pl = {
     home_retention_dryRun: "Uruchom symulację retencji",
     account_profile_get: "Odczytaj swój profil",
     account_name_set: "Ustaw swoją nazwę",
+    account_avatar_set: "Ustaw swój awatar",
+    account_avatar_remove: "Usuń swój awatar",
     account_username_set: "Ustaw swoją nazwę użytkownika",
     account_signOut: "Wyloguj się z tego Home",
     account_signIns_list: "Zalogowane urządzenia",

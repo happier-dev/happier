@@ -505,6 +505,8 @@ const ACTION_TITLE_KEYS = {
     'home.retention.dryRun': 'actionPresentation.titles.home_retention_dryRun',
     'account.profile.get': 'actionPresentation.titles.account_profile_get',
     'account.name.set': 'actionPresentation.titles.account_name_set',
+    'account.avatar.set': 'actionPresentation.titles.account_avatar_set',
+    'account.avatar.remove': 'actionPresentation.titles.account_avatar_remove',
     'account.username.set': 'actionPresentation.titles.account_username_set',
     [ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_list',
     [ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_revoke',

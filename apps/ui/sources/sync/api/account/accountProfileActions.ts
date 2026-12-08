@@ -11,7 +11,13 @@ import { HappyError } from '@/utils/errors/errors';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** A mounted author retains the original save through the shared approval continuation. */
-type AccountProfileActionId = 'account.name.set' | 'account.username.set' | 'account.username.check' | 'account.username.release';
+type AccountProfileActionId =
+    | 'account.name.set'
+    | 'account.avatar.set'
+    | 'account.avatar.remove'
+    | 'account.username.set'
+    | 'account.username.check'
+    | 'account.username.release';
 
 export type AccountProfileActionExecution = Readonly<{
     execute: (actionId: AccountProfileActionId, input: unknown) => Promise<ActionExecuteResult>;

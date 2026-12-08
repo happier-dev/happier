@@ -389,6 +389,8 @@ export const ru = {
     home_retention_dryRun: "Выполнить пробную проверку правил хранения",
     account_profile_get: "Прочитать свой профиль",
     account_name_set: "Задать своё имя",
+    account_avatar_set: "Задать свой аватар",
+    account_avatar_remove: "Удалить свой аватар",
     account_username_set: "Задать своё имя пользователя",
     account_signOut: "Выйти из этого Home",
     account_signIns_list: "Устройства со входом в аккаунт",
