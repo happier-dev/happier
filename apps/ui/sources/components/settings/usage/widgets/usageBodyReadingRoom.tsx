@@ -47,7 +47,7 @@ export function UsageBodyReadingRoom(props: Readonly<{
    * The body's known shape, so the room it will fill is held from the first frame: `meters` rows of a
    * name, a bar and a caption (a list of allowance windows), or the Efficiency `mix` at its smallest settled shape.
    */
-  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'capacity' }>
+  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }>
     /**
      * One quiet state line (`HappierSurfaceState` line size), a body's smallest settled shape when every other one grows
      * from it: the Coach with nothing to check, Human loop with no answered requests.
@@ -130,33 +130,7 @@ export function UsageBodyReadingRoom(props: Readonly<{
       </View>
     );
   }
-  if (shape?.kind === 'capacity') {
-    // Capacity's settled rows, so its first read does not grow into them: the headline's figure and line, a
-    // row of account cells (name, meter, figure), one pool line and, on a host without the Sources detail,
-    // the freshness line's room.
-    return (
-      <View testID={props.testID} {...busy} style={readingStyles.capacity}>
-        <View style={readingStyles.capacityHero}>
-          <SkeletonLine color={color} width={84} height={35} radius={8} reducedMotion={reducedMotion} slotHeight={50} />
-          <SkeletonLine color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={16} />
-        </View>
-        <View style={readingStyles.capacityCells}>
-          {[0, 1, 2].map((index) => (
-            <View key={index} style={readingStyles.capacityCell}>
-              <HappierSkeletonBlock color={color} width="100%" height={6} radius={3} reducedMotion={reducedMotion} />
-              <HappierSkeletonBlock color={color} width="62%" height={12} radius={4} reducedMotion={reducedMotion} />
-              <HappierSkeletonBlock color={color} width="38%" height={10} radius={4} reducedMotion={reducedMotion} />
-            </View>
-          ))}
-        </View>
-        <SkeletonLine color={color} width="36%" height={12} radius={4} reducedMotion={reducedMotion} slotHeight={SETTLED_QUIET_LINE_PX} />
-        {pageHasDetail ? null : <View style={{ minHeight: HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx }} />}
-      </View>
-    );
-  }
   if (shape?.kind === 'stateLine')
-    // Both settled Coach shapes start from one line: with nothing to check yet it is that line, and its findings grow
-    // the card from there. Holding the findings' strip made every card without findings shrink (78 from 164).
     return (
       <View testID={props.testID} {...busy} style={readingStyles.stateLine}>
         <HappierSkeletonBlock color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} />
@@ -224,11 +198,15 @@ function UsageChartRoom(props: Readonly<{ plotPx: number; peak: boolean; note: b
             </View>
           ))}
         </View>
+        {/* Where the settled chart has no note (the Usage page says coverage once), the "still reading" line reads over
+            the plot it stands for: held under the chart, it made the first read 32 px taller than the chart that
+            replaced it, and every card below moved up on arrival (L15, grow-only). */}
+        {props.note || !props.noteLine ? null : <View style={readingStyles.noteOverPlot} pointerEvents="none">{props.noteLine}</View>}
       </View>
       <View style={readingStyles.chartChrome}>
         <SkeletonLine color={props.color} width="100%" height={1} radius={0} reducedMotion={props.reducedMotion} slotHeight={14} />
         <SkeletonLine color={props.color} width="42%" height={10} radius={4} reducedMotion={props.reducedMotion} slotHeight={18} />
-        {props.noteLine ?? null}
+        {props.note ? props.noteLine ?? null : null}
       </View>
     </View>
   );
@@ -492,8 +470,6 @@ const NARROW_BODY_PX = 360;
 /** The reading chart's bar profile (share of the plot), a calm uneven skyline rather than a flat block. */
 const USAGE_READING_CHART_BARS = [0.34, 0.52, 0.41, 0.66, 0.48, 0.3, 0.58, 0.72, 0.44, 0.38, 0.6, 0.5, 0.28, 0.46] as const;
 
-/** One quiet line under a led list. */
-export const SETTLED_QUIET_LINE_PX = 18;
 const readingStyles = StyleSheet.create(() => ({
   body: { gap: 12, paddingVertical: 4 },
   meters: { gap: USAGE_METER_METRICS.rowGapPx, paddingVertical: 4 },
@@ -503,16 +479,12 @@ const readingStyles = StyleSheet.create(() => ({
   // The ranked row's title line (its first line, the data rows' meta role), where the skeleton bar stands; the row's
   // track stays drawn under it.
   rankedTitle: { position: 'absolute', left: 0, right: 0, top: 0, height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
-  // The Capacity body's gap, and the cells row's settled height (measured on Home: figure 70, cells 104, pool line 18).
-  capacity: { gap: 18 },
-  capacityHero: { gap: 4 },
-  capacityCells: { height: 104, flexDirection: 'row', columnGap: 12 },
-  capacityCell: { flex: 1, minWidth: 0, gap: 12, justifyContent: 'center' },
   // A state line's own room (`HappierSurfaceState` line size), its bar on the line's text edge.
   stateLine: { minHeight: HAPPIER_STATE_LINE_METRICS.minHeightPx, justifyContent: 'center' },
   chartBars: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', columnGap: 6 },
   chartBar: { flex: 1, minWidth: 0 },
   chartChrome: { paddingTop: 4 },
+  noteOverPlot: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   // The note's line is held from the first frame, so saying it moves nothing.
   noteSlot: { minHeight: HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx, justifyContent: 'center' },
 }));
@@ -521,8 +493,9 @@ const readingStyles = StyleSheet.create(() => ({
  * The room a sized usage chart's frame keeps around its plot: the axis, the legend and a one-line coverage
  * note (`chrome`), plus the peak figure's room when the chart draws one (`peak`, StackedSeriesChart's
  * `showPeakValue`). Below `narrowFramePx` (a Board's Medium card, a rail) the legend's "Show all" wraps onto a
- * second line (`narrowChrome`), which the plot leaves room for, so the coverage note is never cut by the frame.
- * Daily usage and Usage flow share the anatomy and this one rule; only Daily draws the peak.
+ * second line (`narrowChrome`), which a fixed chart leaves room for so the coverage note fits. When the page already
+ * shows coverage, the first-read room holds one legend line and a wrapped legend can grow from it. Daily usage and
+ * Usage flow share the anatomy and this one rule; only Daily draws the peak.
  */
 export const USAGE_CHART_FRAME_PX = Object.freeze({ chrome: 84, narrowFrame: 420, narrowChrome: 20, peak: 32, plot: 252,
   /**
@@ -576,8 +549,9 @@ export function useUsageChartPlotPx(minPx: number, options?: Readonly<{ peak?: b
 
 export function resolveUsageChartChromePx(frameWidth: number | undefined, options?: Readonly<{ peak?: boolean; note?: boolean }>): number {
   const width = frameWidth ?? USAGE_CHART_FRAME_PX.narrowFrame;
+  const hasNote = options?.note !== false;
   return USAGE_CHART_FRAME_PX.chrome
-    + (width < USAGE_CHART_FRAME_PX.narrowFrame ? USAGE_CHART_FRAME_PX.narrowChrome : 0)
+    + (hasNote && width < USAGE_CHART_FRAME_PX.narrowFrame ? USAGE_CHART_FRAME_PX.narrowChrome : 0)
     + (options?.peak ? USAGE_CHART_FRAME_PX.peak : 0)
-    - (options?.note === false ? USAGE_CHART_FRAME_PX.note : 0);
+    - (hasNote ? 0 : USAGE_CHART_FRAME_PX.note);
 }

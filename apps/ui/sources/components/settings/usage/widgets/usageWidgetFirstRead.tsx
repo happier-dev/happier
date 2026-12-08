@@ -75,7 +75,7 @@ export function useUsageFlowPlotPx(): number {
 /**
  * The room each Usage body holds before its facts arrive, said once for both waits: the page's code-loading room
  * (UsageWidgetBodyHost) and the body's own first read (UsageWidgetBody). Each known body holds its own structure (a
- * chart at its plot height, the summary's figures, the Limits headline and cells, the Coach strip, the Efficiency
+ * chart at its plot height, the summary's figures, the Limits and Projections state lines, the Coach line, the Efficiency
  * mix); a generic list room was ~220 px for every card on a fresh profile and each card then jumped to its own height
  * (82F loading reflow).
  */
@@ -105,23 +105,22 @@ export function UsageWidgetFirstRead(
             ? { kind: 'recap', flowPlotPx: flowPx }
           : props.id === 'usage_rhythm' && isUsageRhythmOriginalStyle(style)
             ? { kind: 'rhythm', query: props.query ?? null }
-          : props.id === 'usage_capacity'
-            ? { kind: 'capacity' }
-            : props.id === 'usage_efficiency'
-              ? { kind: 'mix' }
-              : props.id === 'usage_coach' || props.id === 'usage_human_loop'
-                ? STATE_LINE
-                : props.id === 'usage_plan_fit'
-                  ? PLAN_FIT_LINE
-                  : props.id === 'usage_night_shift'
-                    ? { kind: 'nightShift', query: props.query ?? null }
-                    : props.id === 'usage_planet'
-                      ? PLANET
-                      : props.id === 'usage_breakdowns' && style !== 'crew'
-                        ? RANKED_FULL
-                        : props.id === 'usage_session_value'
-                          ? RANKED_TILE
-                          : undefined;
+          : props.id === 'usage_efficiency'
+            ? { kind: 'mix' }
+            : props.id === 'usage_capacity' || props.id === 'usage_projections' ||
+                props.id === 'usage_coach' || props.id === 'usage_human_loop'
+              ? STATE_LINE
+              : props.id === 'usage_plan_fit'
+                ? PLAN_FIT_LINE
+                : props.id === 'usage_night_shift'
+                  ? { kind: 'nightShift', query: props.query ?? null }
+                  : props.id === 'usage_planet'
+                    ? PLANET
+                    : props.id === 'usage_breakdowns' && style !== 'crew'
+                      ? RANKED_FULL
+                      : props.id === 'usage_session_value'
+                        ? RANKED_TILE
+                        : undefined;
   if (shape)
     return <UsageBodyReadingRoom testID={props.testID} shape={shape} />;
   return (
@@ -137,9 +136,8 @@ export function UsageWidgetFirstRead(
 }
 
 const LOADING = Object.freeze({ kind: 'loading' as const });
-// Smallest settled shapes, which every other settled shape only grows from: the Coach with nothing to check and Human
-// loop with no answered request are one state line; Plan fit with no plan price is its one dependency line (a card with
-// no plan connected says so in a taller state line, one with priced plans draws rows).
+// Limits and Projections can settle with just a plan status. Coach and Human loop also start from one state line.
+// Plan fit uses its one dependency line when no plan price is available.
 const STATE_LINE = Object.freeze({ kind: 'stateLine' as const });
 const PLAN_FIT_LINE = Object.freeze({ kind: 'disclosure' as const, dependency: true });
 const PLANET = Object.freeze({ kind: 'planet' as const });

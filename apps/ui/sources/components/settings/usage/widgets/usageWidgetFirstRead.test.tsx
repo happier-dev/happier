@@ -13,10 +13,11 @@ afterEach(() => standardCleanup());
 // one owner, so each card holds its own structure from the first frame.
 it.each([
   ['usage_efficiency', 'mix'],
-  ['usage_capacity', 'capacity'],
   ['usage_period_summary', 'summary'],
   ['usage_daily', 'chart'],
   ['usage_flow', 'chart'],
+  ['usage_capacity', 'stateLine'],
+  ['usage_projections', 'stateLine'],
   // L15: these bodies held the generic ~174 px list room and then shrank to one line or grew into their portrait.
   ['usage_coach', 'stateLine'],
   ['usage_human_loop', 'stateLine'],
