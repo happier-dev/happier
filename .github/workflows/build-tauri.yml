@@ -27,6 +27,11 @@ on:
         required: true
         default: true
         type: boolean
+      candidate_cli_version:
+        description: "CLI candidate — Published cli-v<version> for desktop setup (empty: current stable CLI)"
+        required: false
+        default: ""
+        type: string
       retry_version:
         description: "Production version — Reproject an existing immutable release without rebuilding"
         required: false
@@ -62,6 +67,26 @@ on:
         type: string
   workflow_call:
     inputs:
+      candidate_cli_version:
+        description: "Published CLI candidate for the desktop setup gate"
+        required: false
+        default: ""
+        type: string
+      use_prepared:
+        description: "Consume unsigned candidates already prepared in this workflow run"
+        required: false
+        default: false
+        type: boolean
+      preparation_only:
+        description: "Build unsigned same-run candidates without finalizing or publishing"
+        required: false
+        default: false
+        type: boolean
+      publication_only:
+        description: "Consume desktop assets already finalized and setup-validated in this workflow run"
+        required: false
+        default: false
+        type: boolean
       environment:
         required: true
         type: string
@@ -228,6 +253,8 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          USE_PREPARED: ${{ inputs.use_prepared }}
           RETRY_VERSION: ${{ inputs.retry_version }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           RESUME_SOURCE_SHA: ${{ inputs.resume_source_sha }}
@@ -237,6 +264,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "${PREPARATION_ONLY:-false}" = true ] || [ "${USE_PREPARED:-false}" = true ]; then
+            if [[ ! "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || [ -n "${RETRY_VERSION:-}" ] || { [ "${PREPARATION_ONLY:-false}" = true ] && [ "${USE_PREPARED:-false}" = true ]; }; then
+              echo "Same-run desktop preparation requires an exact SHA and one phase without retry_version." >&2
+              exit 1
+            fi
+          fi
           source_sha="$(git rev-parse HEAD)"
           if [[ ! "${source_sha}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Unable to resolve a canonical source SHA from ref '${SOURCE_REF}'" >&2
@@ -372,7 +405,7 @@ jobs:
 
   build:
     name: Build desktop candidate (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
+    if: ${{ !inputs.publication_only && !inputs.use_prepared && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
     timeout-minutes: 180
     runs-on: ${{ matrix.os }}
     needs: [resolve_source]
@@ -524,7 +557,7 @@ jobs:
 
   finalize:
     name: Finalize desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !inputs.publication_only && !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     timeout-minutes: 240
     runs-on: ${{ matrix.os }}
     needs: [resolve_source, build]
@@ -796,7 +829,7 @@ jobs:
 
   reuse_finalized:
     name: Restore finalized desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.reuse_needed == 'true' }}
+    if: ${{ !inputs.publication_only && !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.reuse_needed == 'true' }}
     needs: [resolve_source]
     runs-on: ubuntu-24.04
     # Reuse the desktop artifact-consumer budget; download retries alone can exceed 30 minutes.
@@ -846,7 +879,7 @@ jobs:
 
   prepare_assets:
     name: Prepare latest.json + publish assets
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && (inputs.publication_only || (!inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')))) }}
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     needs: [resolve_source, finalize, reuse_finalized]
@@ -858,6 +891,7 @@ jobs:
       target_sha: ${{ needs.resolve_source.outputs.source_sha }}
     steps:
       - name: Checkout trusted workflow control bytes
+        if: ${{ !inputs.publication_only }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
@@ -866,14 +900,17 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
+        if: ${{ !inputs.publication_only }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
       - name: Install minisign
+        if: ${{ !inputs.publication_only }}
         uses: ./.github/actions/bootstrap-minisign
 
       - name: Download updater assets artifacts
+        if: ${{ !inputs.publication_only }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: tauri-updates-${{ inputs.environment }}-*
@@ -881,6 +918,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate latest.json
+        if: ${{ !inputs.publication_only }}
         env:
           GITHUB_RUN_NUMBER: ${{ needs.resolve_source.outputs.release_run_number }}
           REPO: ${{ env.UI_REPO }}
@@ -898,6 +936,7 @@ jobs:
             --publish-dir "dist/tauri/publish"
 
       - name: Verify latest.json updater signatures
+        if: ${{ !inputs.publication_only }}
         env:
           ENVIRONMENT: ${{ inputs.environment }}
         run: |
@@ -908,14 +947,113 @@ jobs:
             --artifacts-dir "dist/tauri/updates"
 
       - name: Upload publish assets artifact
+        if: ${{ !inputs.publication_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ui-desktop-assets-${{ inputs.environment }}
           path: dist/tauri/publish/**
           retention-days: 7
 
+  desktop_setup:
+    name: Desktop setup gate (Linux x86_64, Docker systemd)
+    # A real first-run setup and upgrade of the just-finalized Linux bundle, before any desktop
+    # publish. The release-validation registry decides whether it applies (a production desktop)
+    # and which CLI it installs (the candidate, else the published channel CLI); otherwise it
+    # reports the skip reason and succeeds without running.
+    if: ${{ !inputs.publication_only && !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
+    needs: [resolve_source, finalize, reuse_finalized]
+    # Linux desktop bundles ship for x86_64 only; hosted ubuntu runners are x86_64 with Docker.
+    runs-on: ubuntu-24.04
+    # Setup (checkout, install, bundle download) plus the suite's registry-derived hard stop.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      # Validation control can recover a preserved candidate: hsetup comes from the finalized
+      # desktop bundle and the CLI from its pinned release, not this checkout. No secrets reach it.
+      - name: Checkout trusted desktop validation control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          # Compare predecessor setup files against characterized immutable desktop tags.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+
+      - name: Resolve desktop-setup applicability
+        id: plan
+        env:
+          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release-validation/resolve-validation-plan.mjs \
+            --suite desktop-setup \
+            --has-desktop-candidate true \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-channel "$RELEASE_ENVIRONMENT" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Report skipped desktop-setup
+        if: steps.plan.outputs.run != 'true'
+        env:
+          SKIP_REASON: ${{ steps.plan.outputs.skip_reason }}
+        run: echo "::notice title=desktop-setup skipped::${SKIP_REASON}"
+
+      - name: Download the finalized Linux desktop bundle
+        if: steps.plan.outputs.run == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tauri-updates-${{ inputs.environment }}-linux-x86_64
+          path: dist/desktop-setup-candidate
+
+      - name: Install dependencies
+        if: steps.plan.outputs.run == 'true'
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: "ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native"
+          npm_config_registry: https://registry.npmjs.org
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+
+      - name: Run desktop-setup validation
+        if: steps.plan.outputs.run == 'true'
+        timeout-minutes: ${{ fromJSON(steps.plan.outputs.timeout_minutes) }}
+        env:
+          CLI_SOURCE: ${{ steps.plan.outputs.cli_source }}
+          CLI_REF: ${{ steps.plan.outputs.cli_ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t debs < <(find dist/desktop-setup-candidate -maxdepth 1 -type f -name '*.deb' -print)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one finalized Linux desktop .deb for this environment, found ${#debs[@]}" >&2
+            exit 1
+          fi
+          desktop_artifact="${debs[0]}"
+          node scripts/pipeline/run.mjs release-validate \
+            --suite desktop-setup \
+            --platform linux \
+            --source "${CLI_SOURCE}" \
+            --ref "${CLI_REF}" \
+            --desktop-artifact "${desktop_artifact}"
+
+      - name: Upload desktop-setup summary
+        if: always() && steps.plan.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-setup-summary-${{ inputs.environment }}
+          path: output/desktop-setup-*/summary.json
+          if-no-files-found: ignore
+
   publish_preview:
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'preview' }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'preview' }}
     needs: [prepare_assets, resolve_source]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
@@ -933,7 +1071,7 @@ jobs:
       clobber: true
 
   publish_dev:
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'dev' }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'dev' }}
     needs: [prepare_assets, resolve_source]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
@@ -951,7 +1089,7 @@ jobs:
       clobber: true
 
   publish_alpha:
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'alpha' }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'alpha' }}
     needs: [prepare_assets, resolve_source]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
@@ -969,8 +1107,8 @@ jobs:
       clobber: true
 
   publish_stable_release:
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && needs.resolve_source.outputs.retry_version == '' }}
-    needs: [prepare_assets, resolve_source]
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && (inputs.publication_only || needs.desktop_setup.result == 'success') && inputs.publish_release == true && inputs.environment == 'production' && needs.resolve_source.outputs.retry_version == '' }}
+    needs: [prepare_assets, resolve_source, desktop_setup]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
     with:
@@ -988,7 +1126,7 @@ jobs:
 
   promote_stable_feed:
     name: Promote immutable desktop release to stable feed
-    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && (needs.publish_stable_release.result == 'success' || needs.resolve_source.outputs.retry_version != '') }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && (needs.publish_stable_release.result == 'success' || needs.resolve_source.outputs.retry_version != '') }}
     needs: [resolve_source, publish_stable_release]
     timeout-minutes: 45
     runs-on: ubuntu-24.04

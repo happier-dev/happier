@@ -4,6 +4,20 @@ import assert from 'node:assert/strict';
 import { resolveReleaseValidationPlan } from './resolve-validation-plan.mjs';
 import * as validation from './resolve-validation-plan.mjs';
 
+test('desktop build gate selects only production candidates and uses the immutable CLI source', () => {
+  const gate = (overrides = {}) => validation.resolveReleaseValidationSuiteGate({
+    suiteId: 'desktop-setup', hasDesktopCandidate: true, candidateCliVersion: '0.3.0',
+    candidateChannel: 'production', ...overrides,
+  });
+  assert.deepEqual(gate(), { run: 'true', skip_reason: '', timeout_minutes: '20', cli_source: 'published-tag', cli_ref: 'cli-v0.3.0' });
+  assert.equal(gate({ candidateCliVersion: '' }).cli_ref, 'stable');
+  for (const candidateChannel of ['alpha', 'preview', 'dev']) {
+    assert.equal(gate({ candidateChannel }).run, 'false');
+    assert.match(gate({ candidateChannel }).skip_reason, /predecessor/);
+  }
+  assert.equal(gate({ hasDesktopCandidate: false }).skip_reason, 'no desktop candidate');
+});
+
 test('validation plan keeps fast evidence and selects heavy suites only from changed seams', () => {
   assert.deepEqual(resolveReleaseValidationPlan({
     profileId: 'integrated',

@@ -49,11 +49,11 @@ test('desktop finalized recovery restores digest-bound assets without entering s
   const uploaded = reused.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'));
   assert.equal(uploaded.with.name, jobs.finalize.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name);
   assert.ok(jobs.prepare_assets.needs.includes('reuse_finalized'));
-  const admitsPrepare = (finalizeNeeded, finalizeResult, reuseNeeded, reuseResult) => Function('needs', 'cancelled',
+  const admitsPrepare = (finalizeNeeded, finalizeResult, reuseNeeded, reuseResult) => Function('needs', 'cancelled', 'inputs',
     `return ${jobs.prepare_assets.if.slice(3, -2)}`)({
       resolve_source: { result: 'success', outputs: { finalize_needed: finalizeNeeded, reuse_needed: reuseNeeded } },
       finalize: { result: finalizeResult }, reuse_finalized: { result: reuseResult },
-    }, () => false);
+    }, () => false, { preparation_only: false, publication_only: false });
   assert.equal(admitsPrepare('true', 'success', 'false', 'skipped'), true);
   assert.equal(admitsPrepare('false', 'skipped', 'true', 'success'), true);
   assert.equal(admitsPrepare('true', 'success', 'true', 'success'), true);
@@ -207,4 +207,80 @@ test('build-tauri automatically reuses an existing exact-source immutable produc
   assert.match(raw, /tag_sha.*source_sha|source_sha.*tag_sha/s);
   assert.match(raw, /gh release view "\$tag"/);
   assert.match(raw, /retry_version="\$ui_version"/);
+});
+
+test('desktop preparation overlaps candidate verification and publication consumes its completed assets', async () => {
+  const channel = YAML.parse(await loadWorkflow('release-channel.yml'));
+  const promoter = YAML.parse(await loadWorkflow('promote-ui.yml'));
+  const desktop = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  assert.equal(channel.on.workflow_call.inputs.shared_desktop_prepared.type, 'boolean');
+  const prepare = channel.jobs.prepare_ui;
+  assert.ok(!prepare.needs.includes('verify_candidates'), 'signing/setup must overlap candidate verification');
+  assert.equal(prepare.with.preparation_only, true);
+  assert.match(prepare.with.desktop_mode, /inputs\.shared_desktop_prepared/);
+  const finalize = channel.jobs.finalize_ui;
+  assert.ok(!finalize.needs.includes('verify_candidates'));
+  assert.ok(finalize.needs.includes('publish_cli_binaries'));
+  assert.ok(finalize.needs.includes('prepare_ui'));
+  assert.equal(finalize.with.use_prepared, true);
+  assert.equal(finalize.with.publish_release, false);
+  const deploy = channel.jobs.deploy_ui;
+  assert.ok(deploy.needs.includes('prepare_ui'));
+  assert.ok(deploy.needs.includes('finalize_ui'));
+  assert.ok(deploy.needs.includes('verify_candidates'));
+  assert.match(deploy.if, /needs\.prepare_ui\.result == 'success'/);
+  assert.match(deploy.if, /needs\.verify_candidates\.result == 'success'/);
+  assert.equal(deploy.with.publication_only, "${{ needs.finalize_ui.result == 'success' }}");
+  const channelNeeds = {
+    plan: { result: 'success', outputs: { deploy_ui_desktop_mode: 'production', publish_cli_binaries_needed: 'true' } },
+    trusted_decisions: { result: 'success', outputs: { deploy_ui_requested: 'true' } },
+    prepare_ui: { result: 'success' }, finalize_ui: { result: 'success' },
+    publish_cli_binaries: { result: 'success' }, verify_candidates: { result: 'success', outputs: {} },
+  };
+  const admitsChannelPhase = (job, needs = channelNeeds, cancelled = false) => Function('needs', 'inputs', 'cancelled', 'always',
+    `return ${job.if.slice(3, -2)}`)(needs, { dry_run: false }, () => cancelled, () => true);
+  assert.equal(admitsChannelPhase(finalize), true);
+  assert.equal(admitsChannelPhase(deploy), true);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(admitsChannelPhase(finalize, { ...channelNeeds, prepare_ui: { result } }), false);
+    assert.equal(admitsChannelPhase(finalize, { ...channelNeeds, publish_cli_binaries: { result } }), false);
+    assert.equal(admitsChannelPhase(deploy, { ...channelNeeds, finalize_ui: { result } }), false);
+  }
+  for (const result of ['failure', 'cancelled']) {
+    assert.equal(admitsChannelPhase(deploy, { ...channelNeeds, verify_candidates: { result, outputs: {} } }), false);
+    assert.equal(admitsChannelPhase(deploy, { ...channelNeeds, prepare_ui: { result } }), false);
+  }
+  assert.equal(admitsChannelPhase(finalize, channelNeeds, true), false);
+  assert.equal(admitsChannelPhase(deploy, {
+    ...channelNeeds, plan: { result: 'success', outputs: { deploy_ui_desktop_mode: 'none' } },
+    prepare_ui: { result: 'skipped' }, finalize_ui: { result: 'skipped' },
+    verify_candidates: { result: 'skipped', outputs: {} },
+  }), true, 'web-only deployments do not require a desktop phase');
+  assert.equal(promoter.jobs.desktop.with.preparation_only, '${{ inputs.preparation_only }}');
+  assert.equal(promoter.jobs.desktop.with.publication_only, '${{ inputs.publication_only }}');
+  const source = desktop.jobs.resolve_source.steps.find((step) => step.id === 'resolve');
+  assert.equal(source.env.PREPARATION_ONLY, '${{ inputs.preparation_only }}');
+  assert.equal(source.env.USE_PREPARED, '${{ inputs.use_prepared }}');
+
+  for (const id of ['publish_hosted', 'promote', 'mobile_native', 'mobile_apk_release']) {
+    if (promoter.jobs[id]) assert.match(promoter.jobs[id].if, /!inputs\.preparation_only/);
+  }
+  for (const id of ['build', 'finalize', 'reuse_finalized', 'desktop_setup']) {
+    assert.match(desktop.jobs[id].if, /!inputs\.publication_only/, `${id} must not repeat during publication`);
+  }
+  const assets = desktop.jobs.prepare_assets;
+  assert.match(assets.if, /inputs\.publication_only/);
+  for (const step of assets.steps) assert.match(step.if, /!inputs\.publication_only/);
+  const stable = desktop.jobs.publish_stable_release;
+  assert.ok(stable.needs.includes('desktop_setup'));
+  assert.match(stable.if, /needs\.desktop_setup\.result == 'success'/);
+  const admit = (publicationOnly, setupResult, assetsResult = 'success') => Function('needs', 'inputs', 'cancelled',
+    `return ${stable.if.slice(3, -2)}`)({
+      resolve_source: { result: 'success', outputs: { retry_version: '' } },
+      prepare_assets: { result: assetsResult }, desktop_setup: { result: setupResult },
+    }, { preparation_only: false, publication_only: publicationOnly, publish_release: true, environment: 'production' }, () => false);
+  assert.equal(admit(false, 'success'), true);
+  assert.equal(admit(false, 'failure'), false);
+  assert.equal(admit(true, 'skipped'), true);
+  assert.equal(admit(true, 'skipped', 'failure'), false);
 });

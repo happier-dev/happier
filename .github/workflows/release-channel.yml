@@ -4,6 +4,11 @@ run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({
 on:
   workflow_call:
     inputs:
+      shared_desktop_prepared:
+        description: "Exact-source unsigned desktop candidates already prepared in this run"
+        required: false
+        default: false
+        type: boolean
       shared_source_contracts_preview:
         required: false
         default: ""
@@ -974,6 +979,36 @@ jobs:
       allow_reset: false
       confirm: ${{ format('promote preview from {0}', needs.plan.outputs.source_ref) }}
 
+  prepare_ui:
+    name: Prepare exact UI OTA and unsigned desktop candidates
+    if: ${{ needs.trusted_decisions.result == 'success' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.trusted_decisions.outputs.deploy_ui_requested == 'true' && (needs.plan.outputs.deploy_ui_desktop_mode != 'none' || needs.plan.outputs.deploy_ui_expo_action == 'ota' || needs.plan.outputs.deploy_ui_expo_action == 'full')) }}
+    needs:
+      - plan
+      - trusted_decisions
+    permissions:
+      packages: write
+      contents: write
+      actions: write
+    uses: ./.github/workflows/promote-ui.yml
+    secrets: inherit
+    with:
+      environment: ${{ inputs.environment }}
+      source_ref: ${{ needs.plan.outputs.source_sha }}
+      allow_cross_promote: true
+      preparation_only: true
+      bump: none
+      run_tests: false
+      source_ci_result: ${{ inputs.shared_ci_result }}
+      deploy_web: false
+      expo_action: ${{ needs.plan.outputs.deploy_ui_expo_action }}
+      desktop_mode: ${{ inputs.shared_desktop_prepared && 'none' || needs.plan.outputs.deploy_ui_desktop_mode }}
+      release_notes_id: ${{ inputs.release_notes_id }}
+      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
+      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
+      ui_ota_complete: ${{ needs.plan.outputs.resume_ui_ota_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == needs.plan.outputs.deploy_ui_expo_action }}
+
   publish_ui_native:
     name: Publish native store builds
     if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_resume_complete != 'true' && !(needs.plan.outputs.resume_ui_native_ios_complete == 'true' && needs.plan.outputs.resume_ui_native_android_complete == 'true') && (needs.plan.outputs.deploy_ui_expo_action == 'native' || needs.plan.outputs.deploy_ui_expo_action == 'native_submit' || needs.plan.outputs.deploy_ui_expo_action == 'full'))) }}
@@ -1016,11 +1051,35 @@ jobs:
       release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
+  finalize_ui:
+    name: Finalize and validate prepared desktop candidates
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && needs.plan.outputs.deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || needs.plan.outputs.publish_cli_binaries_needed != 'true') }}
+    needs: [plan, trusted_decisions, prepare_ui, publish_cli_binaries]
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-tauri.yml
+    secrets: inherit
+    with:
+      environment: ${{ inputs.environment }}
+      source_ref: ${{ needs.plan.outputs.source_sha }}
+      use_prepared: true
+      publish_release: false
+      candidate_cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
+      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
+      release_notes_id: ${{ inputs.release_notes_id }}
+      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
+      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
+
   deploy_ui:
-    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.trusted_decisions.outputs.deploy_ui_requested == 'true' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && (needs.plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true'))) }}
+    if: ${{ (needs.finalize_ui.result == 'success' || (needs.plan.outputs.deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.trusted_decisions.outputs.deploy_ui_requested == 'true' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && (needs.plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true'))) }}
     needs:
       - plan
       - trusted_decisions
+      - prepare_ui
+      - finalize_ui
       - verify_candidates
     permissions:
       packages: write
@@ -1037,6 +1096,8 @@ jobs:
       deploy_web: ${{ needs.plan.outputs.deploy_ui_web == 'true' }}
       expo_action: ${{ (needs.plan.outputs.deploy_ui_expo_action == 'full' || needs.plan.outputs.deploy_ui_expo_action == 'ota') && 'ota' || 'none' }}
       desktop_mode: ${{ needs.plan.outputs.deploy_ui_desktop_mode }}
+      publication_only: ${{ needs.finalize_ui.result == 'success' }}
+      use_prepared: ${{ needs.prepare_ui.result == 'success' }}
       run_tests: false
       source_ci_result: ${{ inputs.shared_ci_result }}
       release_notes_id: ${{ inputs.release_notes_id }}
@@ -1351,14 +1412,12 @@ jobs:
       retry_version: ${{ needs.publish_runner_binaries.outputs.version }}
 
   publish_docker:
-    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_docker_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && ((inputs.validation_profile == 'hotfix' && (needs.plan.outputs.publish_server_runtime_needed == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true'))) && (needs.promote_cli_binaries.result == 'success' || needs.promote_cli_binaries.result == 'skipped') && (needs.promote_server_runtime.result == 'success' || needs.promote_server_runtime.result == 'skipped') && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true'))) }}
+    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_docker_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && ((inputs.validation_profile == 'hotfix' && (needs.plan.outputs.publish_server_runtime_needed == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true'))) && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true'))) }}
     needs:
       - plan
       - trusted_decisions
       - publish_cli_binaries
       - publish_server_runtime
-      - promote_cli_binaries
-      - promote_server_runtime
       - verify_candidates
     permissions:
       contents: read

@@ -1,5 +1,43 @@
 # Release assets E2E (Docker)
 
+## Desktop setup (0.3 development)
+
+`desktop-setup.mjs` runs the bundled `hsetup` from a finalized Linux `.deb` or
+`.AppImage` against fresh systemd machines and a pinned published desktop/CLI
+predecessor. `build-tauri.yml` owns the production desktop gate; release
+verification profiles do not run it a second time. Alpha, dev and preview are
+skipped with a named reason because the automatic upgrade baseline is stable.
+
+```bash
+node scripts/pipeline/run.mjs release-validate --suite desktop-setup --platform linux \
+  --source published-tag --ref cli-v<candidate> --desktop-artifact <desktop.deb>
+```
+
+The host must be x86_64 Linux with Docker. The CLI assets must carry the release
+signature trusted by that bundled hsetup. The private Compose feed serves those
+unchanged assets, and the summary records the desktop hash and immutable CLI
+tag. `--source published-channel --ref stable` pins the channel once for a
+desktop-only release. The upgrade baseline pins `ui-desktop-stable` and reads
+its immutable source's CLI version; unknown predecessor setup contracts stop
+with characterization guidance rather than guessing their inputs.
+
+Current setup sends the app-selected Home and Account, approves hsetup's opaque
+token-only response through the explicit Home endpoint, and records the pairing
+prompt's managed-CLI provenance. The shipped CLI's public
+`machines capabilities detect` Action proves relay reachability and owns Account
+mode, credential and RPC handling. Authenticated daemon health, systemd MainPID,
+CLI version and Machine identity prove the service running after setup/update.
+Only the pinned 0.2 predecessor uses its own public-key pairing handshake and
+the historical encrypted reachability probe. No Account key is invented for
+the current token-only path.
+
+Run the harness directly with `--cli-assets-dir <signed-assets>` for local assets;
+`--upgrade-from-cli-tag` and `--upgrade-from-desktop-tag` select explicit baselines.
+`--keep` retains the suite's containers for diagnosis; otherwise it removes its
+own Compose project. Results and identity are written to the run's `summary.json`.
+
+## Stack and Docker smoke
+
 Repeatable manual end-to-end smoke for validating:
 - `@happier-dev/stack` (`hstack`) can self-host + start a server
 - `@happier-dev/cli` (`happier`) can point at that server and pass `happier server test`

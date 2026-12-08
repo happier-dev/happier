@@ -24,6 +24,17 @@ attestations retain the full suite. This shortcut neither waives child CI nor
 reuses Binary Smoke.
 
 
+## Desktop setup validation (0.3 development)
+
+The production desktop build runs the `desktop-setup` release-validation suite
+on its finalized Linux bundle before publication. The registry owns selection,
+the CLI source and the suite timeout; release verification profiles do not run
+it again. Other channels report a skip because automatic upgrade validation
+uses the published stable predecessor. The suite validates fresh installation
+and predecessor upgrade through the bundled hsetup, with signed CLI assets,
+pairing, a running systemd service and relay-routed Machine reachability.
+See [the harness prerequisites and command](../scripts/release/release-assets-e2e/README.md#desktop-setup-03-development).
+
 ## Release-only source checks
 
 Development CI selects Windows schtasks self-host E2E, native packaged CLI builds

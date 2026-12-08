@@ -3,6 +3,7 @@
 // @ts-check
 
 import { parseArgs } from 'node:util';
+import { resolveDesktopSetupExecution, runDesktopSetupValidation } from './executors/desktop-setup.mjs';
 
 import {
   formatPublicReleaseChannelChoices,
@@ -115,11 +116,14 @@ function resolveSource(kind, ref) {
  *     version?: string;
  *     releaseChannel?: string;
  *     payloadPublicationAdmission?: string;
+ *     desktopArtifact?: string;
  *   };
  * }} context
  */
 function resolveExecution({ suite, repoRoot, platform, source, update, executionOptions = {} }) {
   switch (suite.executorId) {
+    case 'desktop-setup':
+      return resolveDesktopSetupExecution({ repoRoot, platform, source, options: executionOptions });
     case 'installers-smoke':
       return resolveInstallersSmokeExecution({
         platform,
@@ -166,6 +170,7 @@ async function main() {
       product: { type: 'string', default: '' },
       version: { type: 'string', default: '' },
       'release-channel': { type: 'string', default: '' },
+      'desktop-artifact': { type: 'string', default: '' },
       'payload-publication-admission': { type: 'string', default: '' },
       checksums: { type: 'string', default: '' },
       'public-key': { type: 'string', default: '' },
@@ -192,6 +197,7 @@ async function main() {
       values.product,
       values.version,
       values['release-channel'],
+      values['desktop-artifact'],
       values['payload-publication-admission'],
       values.checksums,
       values['public-key'],
@@ -237,6 +243,7 @@ async function main() {
   const artifactProduct = String(values.product ?? '').trim();
   const artifactVersion = String(values.version ?? '').trim();
   const artifactReleaseChannel = String(values['release-channel'] ?? '').trim();
+  const desktopArtifact = String(values['desktop-artifact'] ?? '').trim();
   const payloadPublicationAdmission =
     String(values['payload-publication-admission'] ?? '').trim();
   const hasArtifactTarget = artifactProduct.length > 0 || artifactVersion.length > 0 || artifactReleaseChannel.length > 0;
@@ -247,9 +254,10 @@ async function main() {
   if ((artifactProduct.length > 0 || artifactVersion.length > 0) && suite.id !== 'artifact-verify') {
     fail('--product/--version are supported only for --suite artifact-verify');
   }
-  if (artifactReleaseChannel.length > 0 && suite.id !== 'artifact-verify' && suite.id !== 'installers-smoke') {
-    fail('--release-channel is supported only for --suite artifact-verify or --suite installers-smoke');
+  if (artifactReleaseChannel.length > 0 && !['artifact-verify', 'installers-smoke', 'desktop-setup'].includes(suite.id)) {
+    fail('--release-channel is supported only for --suite artifact-verify, installers-smoke or desktop-setup');
   }
+  if (desktopArtifact && suite.id !== 'desktop-setup') fail('--desktop-artifact is supported only for --suite desktop-setup');
   if (
     payloadPublicationAdmission.length > 0
     && (suite.id !== 'installers-smoke' || !hasUpdateSource)
@@ -315,6 +323,7 @@ async function main() {
     product: artifactProduct || undefined,
     version: artifactVersion || undefined,
     releaseChannel: artifactReleaseChannel || undefined,
+    desktopArtifact: desktopArtifact || undefined,
     payloadPublicationAdmission: payloadPublicationAdmission || undefined,
   };
   const execution = resolveExecution({ suite, repoRoot, platform, source, update, executionOptions });
@@ -355,6 +364,10 @@ async function main() {
   }
 
   if (execution) {
+    if (suite.id === 'desktop-setup') {
+      runDesktopSetupValidation({ repoRoot, platform, source, options: executionOptions, timeBudgetMinutes: suite.timeBudgetMinutes });
+      return;
+    }
     if (suite.id === 'artifact-verify') {
       runArtifactVerifyValidation({ repoRoot, source, options: executionOptions });
       return;

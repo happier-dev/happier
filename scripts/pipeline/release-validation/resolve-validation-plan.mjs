@@ -9,6 +9,10 @@ import { pathToFileURL } from 'node:url';
 import {
   RELEASE_VALIDATION_SUITE_IDS,
   resolveAutomaticReleaseValidationExecution,
+  resolveReleaseValidationSuite,
+  resolveReleaseValidationSuiteApplicability,
+  resolveReleaseValidationSuiteTimeoutMinutes,
+  resolveDesktopSetupCliSource,
   resolveReleaseValidationProfile,
 } from './registry.mjs';
 
@@ -40,6 +44,7 @@ const NON_WAIVABLE_SUITES = new Set(['artifact-verify', 'binary-smoke']);
 function validateSuiteIds(values, label) {
   const ids = [...new Set(values ?? [])];
   for (const id of ids) {
+    if (id === 'desktop-setup') throw new Error('desktop-setup is not run by release verification; it gates the desktop build');
     if (!RELEASE_VALIDATION_SUITE_IDS.includes(id) || !Object.hasOwn(SUITE_OUTPUT_KEYS, id)) {
       throw new Error(`Unknown release validation suite in ${label}: ${id}`);
     }
@@ -83,6 +88,17 @@ function bool(value, label) {
   if (value === true || value === 'true') return true;
   if (value === false || value === 'false' || value === '' || value === undefined) return false;
   throw new Error(`${label} must be true or false`);
+}
+
+/** @param {{ suiteId: string; candidateCliVersion: string; hasDesktopCandidate: boolean; candidateChannel: string }} input */
+export function resolveReleaseValidationSuiteGate(input) {
+  const suite = resolveReleaseValidationSuite(input.suiteId);
+  if (!suite) throw new Error(`Unknown release validation suite: ${input.suiteId}`);
+  const { selected, skipReason } = resolveReleaseValidationSuiteApplicability(suite.id, input);
+  const cli = selected ? resolveDesktopSetupCliSource(input) : null;
+  return { run: String(selected), skip_reason: skipReason ?? '',
+    timeout_minutes: String(resolveReleaseValidationSuiteTimeoutMinutes(suite)),
+    cli_source: cli?.kind ?? '', cli_ref: cli?.ref ?? '' };
 }
 
 /**
@@ -165,6 +181,10 @@ export function resolveReleaseVerificationReuse(input) {
 export async function main(argv = process.argv.slice(2)) {
   const options = {
     profile: { type: 'string', default: '' },
+    suite: { type: 'string', default: '' },
+    'has-desktop-candidate': { type: 'string', default: 'false' },
+    'candidate-cli-version': { type: 'string', default: '' },
+    'candidate-channel': { type: 'string', default: '' },
     'source-binary-smoke-validated': { type: 'string', default: 'false' },
     'has-cli-candidate': { type: 'string', default: 'false' },
     'has-server-candidate': { type: 'string', default: 'false' },
@@ -177,6 +197,22 @@ export async function main(argv = process.argv.slice(2)) {
     'github-output': { type: 'string', default: '' },
   };
   const { values } = parseArgs({ args: argv, options, allowPositionals: false });
+  const suiteId = String(values.suite ?? '').trim();
+  if (suiteId) {
+    if (String(values.profile ?? '').trim()) throw new Error('--suite and --profile are exclusive');
+    const gate = resolveReleaseValidationSuiteGate({ suiteId,
+      candidateCliVersion: String(values['candidate-cli-version'] ?? ''),
+      hasDesktopCandidate: bool(values['has-desktop-candidate'], '--has-desktop-candidate'),
+      candidateChannel: String(values['candidate-channel'] ?? '').trim() });
+    if (gate.run !== 'true') process.stderr.write(`release-validation: skipped ${suiteId} (${gate.skip_reason})\n`);
+    const output = String(values['github-output'] ?? '');
+    if (output) appendFileSync(output, `${Object.entries(gate).map(([key, value]) => `${key}=${value}`).join('\n')}\n`, 'utf8');
+    else process.stdout.write(`${JSON.stringify(gate)}\n`);
+    return gate;
+  }
+  if (bool(values['has-desktop-candidate'], '--has-desktop-candidate') || String(values['candidate-channel'] ?? '').trim() || String(values['candidate-cli-version'] ?? '').trim()) {
+    throw new Error('--has-desktop-candidate, --candidate-channel and --candidate-cli-version apply only to --suite');
+  }
   const csv = (value) => String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
   const result = resolveReleaseValidationPlan({
     profileId: String(values.profile ?? ''),

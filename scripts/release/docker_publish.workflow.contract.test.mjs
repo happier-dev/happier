@@ -113,32 +113,6 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   );
   assert.match(release, /publish_docker:/);
   const dockerJob = YAML.parse(release).jobs.publish_docker;
-  for (const dependency of [
-    'plan', 'verify_candidates', 'publish_cli_binaries',
-    'publish_server_runtime', 'promote_cli_binaries', 'promote_server_runtime',
-  ]) {
-    assert.ok(dockerJob.needs.includes(dependency), 'publish_docker must wait for ' + dependency);
-  }
-  const needs = Object.fromEntries(dockerJob.needs.map((job) => [job, { result: 'success', outputs: {} }]));
-  const canPublish = Function('needs', 'inputs', 'always', `return (${dockerJob.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
-  const publish = () => canPublish(needs, { force_deploy: true }, () => true);
-  assert.equal(publish(), true);
-  for (const [artifact, product] of [['cli_binaries', 'cli'], ['server_runtime', 'server']]) {
-    const verifier = needs.verify_candidates;
-    const verification = `${product}_verified`;
-    const promotion = needs[`promote_${artifact}`];
-    const output = `publish_${artifact}_needed`;
-    needs.plan.outputs[output] = 'true';
-    verifier.outputs[verification] = 'false';
-    assert.equal(publish(), false, `${product} verification is required when publishing its candidate`);
-    verifier.outputs[verification] = 'true';
-    promotion.result = 'failure';
-    assert.equal(publish(), false, `${product} promotion failure blocks Docker publishing`);
-    needs.plan.outputs[output] = 'false';
-    verifier.outputs[verification] = 'false';
-    promotion.result = 'skipped';
-    assert.equal(publish(), true, `Docker can reuse the existing ${product} artifact`);
-  }
   assert.match(
     release,
     /publish_docker:[\s\S]*?\(inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_server == 'true' \|\| needs\.plan\.outputs\.publish_cli == 'true' \|\| needs\.plan\.outputs\.changed_ui == 'true' \|\| needs\.plan\.outputs\.changed_server == 'true' \|\| needs\.plan\.outputs\.changed_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli_stack_shared == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true' \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true' \|\| needs\.plan\.outputs\.changed_sqlite_helper == 'true' \|\| needs\.plan\.outputs\.changed_voice_bridge == 'true'\)/,
@@ -172,12 +146,47 @@ test('publish-docker supports workflow_call and is wired from release workflow',
     /build_dev_box:[^\n]*changed_stack/,
     'dev-box image no longer includes hstack, so stack-only changes should not rebuild it',
   );
+});
 
+test('Docker publishes verified immutable inputs before rolling projection', async () => {
+  const release = await loadWorkflow('release-channel.yml');
+  const dockerJob = YAML.parse(release).jobs.publish_docker;
+  for (const dependency of [
+    'plan', 'verify_candidates', 'publish_cli_binaries',
+    'publish_server_runtime',
+  ]) {
+    assert.ok(dockerJob.needs.includes(dependency), 'publish_docker must wait for ' + dependency);
+  }
+  // REL-SPEED-4-1208 #7: immutable Docker inputs are independent of rolling-tag promotion.
+  for (const id of ['promote_cli_binaries', 'promote_server_runtime']) {
+    assert.ok(!dockerJob.needs.includes(id));
+    assert.ok(!dockerJob.if.includes(`needs.${id}.`));
+  }
+  const needs = Object.fromEntries(dockerJob.needs.map((job) => [job, { result: 'success', outputs: {} }]));
+  const canPublish = Function('needs', 'inputs', 'always', `return (${dockerJob.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
+  const publish = () => canPublish(needs, { force_deploy: true }, () => true);
+  assert.equal(publish(), true);
+  for (const [artifact, product] of [['cli_binaries', 'cli'], ['server_runtime', 'server']]) {
+    const verifier = needs.verify_candidates;
+    const verification = `${product}_verified`;
+    const output = `publish_${artifact}_needed`;
+    needs.plan.outputs[output] = 'true';
+    verifier.outputs[verification] = 'false';
+    assert.equal(publish(), false, `${product} verification is required when publishing its candidate`);
+    verifier.outputs[verification] = 'true';
+    assert.equal(publish(), true, `verified immutable ${product} is ready before rolling promotion`);
+    needs.plan.outputs[output] = 'false';
+    verifier.outputs[verification] = 'false';
+    assert.equal(publish(), true, `Docker can reuse the existing ${product} artifact`);
+  }
+});
+
+test('nightly Docker consumes promoted candidates', async () => {
   const nightly = await loadWorkflow('nightly-dev.yml');
   assert.match(
     nightly,
-    /docker:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, server_runtime, promote_ui_web\][\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/,
-    'nightly dev Docker images should wait until the verified CLI/server/UI candidates are promoted',
+    /docker:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, server_runtime, release_verify\][\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/,
+    'nightly dev Docker images wait for their CLI/server artifact verification',
   );
   assert.match(nightly, /server_version:\s*\${{\s*needs\.server_runtime\.outputs\.version\s*}}/);
   assert.match(nightly, /cli_version:\s*\${{\s*needs\.cli\.outputs\.version\s*}}/);

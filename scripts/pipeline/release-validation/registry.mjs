@@ -9,6 +9,7 @@
  *   supportedUpdateSourceKinds?: readonly string[];
  *   supportedUpdateSourcePairs?: readonly { from: string; to: string }[];
  *   executorId?: string | null;
+ *   timeBudgetMinutes?: number;
  * }} ReleaseValidationSuiteDefinition
  */
 
@@ -24,6 +25,15 @@
 
 /** @type {readonly ReleaseValidationSuiteDefinition[]} */
 export const RELEASE_VALIDATION_SUITES = [
+  {
+    // Gates the finalized desktop bundle in build-tauri, once per release; profiles do not rerun it.
+    id: 'desktop-setup',
+    supportsDirectSource: true,
+    supportsUpdateSources: false,
+    supportedDirectSourceKinds: ['published-tag', 'published-channel', 'local-build'],
+    executorId: 'desktop-setup',
+    timeBudgetMinutes: 10,
+  },
   {
     id: 'installers-smoke',
     supportsDirectSource: true,
@@ -157,6 +167,32 @@ export function resolveReleaseValidationSuite(raw) {
 export function resolveReleaseValidationProfile(raw) {
   const id = String(raw ?? '').trim();
   return RELEASE_VALIDATION_PROFILES.find((profile) => profile.id === id) ?? null;
+}
+
+/** @param {string} suiteId @param {{ hasDesktopCandidate: boolean; candidateChannel: string }} context */
+export function resolveReleaseValidationSuiteApplicability(suiteId, context) {
+  if (suiteId !== 'desktop-setup') throw new Error(`Release validation suite ${suiteId} has no build applicability owner`);
+  const channel = String(context.candidateChannel ?? '').trim() || 'unknown';
+  const skipReason = !context.hasDesktopCandidate ? 'no desktop candidate'
+    : channel !== 'production' ? `no pinned ${channel} predecessor for the upgrade scenario` : null;
+  return { selected: skipReason === null, skipReason };
+}
+
+/** @param {{ candidateChannel: string; candidateCliVersion: string }} params */
+export function resolveDesktopSetupCliSource({ candidateChannel, candidateCliVersion }) {
+  if (candidateChannel !== 'production') throw new Error(`desktop-setup runs only for a production candidate (got ${candidateChannel || 'unknown'})`);
+  const version = String(candidateCliVersion ?? '').trim();
+  if (!version) return { kind: 'published-channel', ref: 'stable' };
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version)) throw new Error(`Invalid candidate CLI version: ${version}`);
+  return { kind: 'published-tag', ref: `cli-v${version}` };
+}
+
+/** @param {ReleaseValidationSuiteDefinition | null} suite */
+export function resolveReleaseValidationSuiteTimeoutMinutes(suite) {
+  const budget = suite?.timeBudgetMinutes;
+  if (typeof budget !== 'number' || !(budget > 0)) throw new Error(`Release validation suite ${suite?.id} has no timeBudgetMinutes`);
+  // Preserve the established desktop suite job boundary; the executor reports its 10-minute budget.
+  return budget * 2;
 }
 
 /**

@@ -71,6 +71,26 @@ on:
           - build_and_publish
   workflow_call:
     inputs:
+      candidate_cli_version:
+        description: "Published CLI candidate for the desktop setup gate"
+        required: false
+        default: ""
+        type: string
+      use_prepared:
+        description: "Consume UI OTA and unsigned desktop candidates prepared in this run"
+        required: false
+        default: false
+        type: boolean
+      preparation_only:
+        description: "Prepare exact UI OTA and unsigned desktop candidates without publication"
+        required: false
+        default: false
+        type: boolean
+      publication_only:
+        description: "Publish desktop assets finalized and setup-validated in this workflow run"
+        required: false
+        default: false
+        type: boolean
       source_ci_result:
         description: Exact-source canonical CI result admitted by the release owner
         required: false
@@ -270,9 +290,17 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
           ALLOW_CROSS_PROMOTE: ${{ inputs.allow_cross_promote }}
           BUMP: ${{ inputs.bump }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          USE_PREPARED: ${{ inputs.use_prepared }}
         run: |
           set -euo pipefail
           src="$SOURCE_REF"
+          if [ "${PREPARATION_ONLY:-false}" = true ] || [ "${USE_PREPARED:-false}" = true ]; then
+            if [[ ! "$src" =~ ^[a-f0-9]{40}$ ]] || [ "$BUMP" != none ] || { [ "${PREPARATION_ONLY:-false}" = true ] && [ "${USE_PREPARED:-false}" = true ]; }; then
+              echo "Same-run UI preparation requires an exact SHA, no version bump, and one phase." >&2
+              exit 1
+            fi
+          fi
           if [ "$src" = auto ]; then
             if [ "$DEPLOY_ENVIRONMENT" = preview ]; then src=preview; else src=main; fi
           fi
@@ -418,6 +446,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install candidate dependencies
+        if: ${{ !inputs.use_prepared }}
         env:
           npm_config_production: "false"
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
@@ -425,15 +454,18 @@ jobs:
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
       - name: Verify generated Mermaid WebView bundle
+        if: ${{ !inputs.use_prepared }}
         run: pnpm --dir apps/ui run verify:mermaid-webview-bundle
       - name: Run app tests
-        if: inputs.run_tests
+        if: ${{ !inputs.use_prepared && (inputs.run_tests) }}
         run: |
           pnpm --dir apps/ui run test:unit
           pnpm --dir apps/ui run test:integration
       - name: Generate release notes manifest
+        if: ${{ !inputs.use_prepared }}
         run: pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
       - name: Build release notes assets
+        if: ${{ !inputs.use_prepared }}
         run: node scripts/pipeline/release/release-notes/build-release-notes-assets.mjs --out-dir "$RUNNER_TEMP/release-notes-assets"
       - name: Project approved release notes from exact candidate
         id: release_notes
@@ -469,6 +501,7 @@ jobs:
               }
             '
       - name: Upload release notes assets
+        if: ${{ !inputs.use_prepared }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ui-release-notes-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
@@ -476,7 +509,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Prepare Android OTA artifact without credentials
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
+        if: ${{ !inputs.use_prepared && (!inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full')) }}
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
@@ -486,7 +519,7 @@ jobs:
             --input-dir "$RUNNER_TEMP/prepared-ota/android" --source-sha "$RELEASE_SHA" \
             --eas-cli-version "$EAS_CLI_VERSION"
       - name: Prepare iOS OTA artifact without credentials
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
+        if: ${{ !inputs.use_prepared && (!inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full')) }}
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
@@ -496,7 +529,7 @@ jobs:
             --input-dir "$RUNNER_TEMP/prepared-ota/ios" --source-sha "$RELEASE_SHA" \
             --eas-cli-version "$EAS_CLI_VERSION"
       - name: Upload prepared OTA artifacts
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
+        if: ${{ !inputs.use_prepared && (!inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full')) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ui-ota-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
@@ -506,7 +539,7 @@ jobs:
           retention-days: 1
 
   publish_hosted:
-    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web) }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web) }}
     needs: [apply_bump, validate_candidate]
     permissions:
       contents: read
@@ -523,7 +556,7 @@ jobs:
       hosted_services: ui
 
   promote:
-    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
+    if: ${{ !inputs.preparation_only && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
     timeout-minutes: 240
     needs:
       - release_actor_guard
@@ -647,7 +680,7 @@ jobs:
 
   mobile_native:
     name: Mobile native (local runner)
-    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
     needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
@@ -666,7 +699,7 @@ jobs:
 
   mobile_apk_release:
     name: Mobile APK release (local runner)
-    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
     needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
@@ -695,6 +728,10 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       source_ref: ${{ needs.apply_bump.outputs.release_sha }}
+      preparation_only: ${{ inputs.preparation_only }}
+      use_prepared: ${{ inputs.use_prepared }}
+      candidate_cli_version: ${{ inputs.candidate_cli_version }}
+      publication_only: ${{ inputs.publication_only }}
       publish_release: ${{ inputs.desktop_mode == 'build_and_publish' }}
       release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
