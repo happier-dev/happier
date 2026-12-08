@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
+import type { ManagedExecutableRef, PluginAgentAcpTransport } from '@happier-dev/protocol';
 
 import {
   resolvePluginExecManagedDependencyForHost,
@@ -24,6 +24,7 @@ type PublicAcpSystemToolGrant = Readonly<{
   launch: Readonly<{
     kind: string;
     executablePath: string;
+    systemToolExecutable?: ManagedExecutableRef;
     args?: readonly string[];
     env?: Readonly<Record<string, string>>;
   }>;
@@ -59,6 +60,7 @@ export type PublicAcpTransportTimeouts = Readonly<{
 
 export type PublicAcpHostLaunch = Readonly<{
   command: string;
+  systemToolExecutable?: ManagedExecutableRef;
   args: readonly string[];
   env: Readonly<Record<string, string>>;
   unsetEnv: readonly string[];
@@ -117,6 +119,7 @@ export function createPublicAcpSystemTools(
         launch: Object.freeze({
           kind: 'binary',
           executablePath: resolved.command,
+          ...(resolved.requiresNativeSystemToolGrant ? { systemToolExecutable: executable } : {}),
           ...(resolved.args ? { args: resolved.args } : {}),
           ...(resolved.env ? { env: resolved.env } : {}),
         }),
@@ -201,6 +204,7 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
     return Object.freeze({
       kind: 'stdio' as const,
       command,
+      ...(resolved.systemToolExecutable ? { systemToolExecutable: resolved.systemToolExecutable } : {}),
       args: Object.freeze([...resolved.args]),
       env: Object.freeze(environment),
       unsetEnv,
@@ -216,6 +220,7 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
   }
   const executableId = readLocalExecutableId(transport.executable, params.pluginId);
   let command: string;
+  let systemToolExecutable: ManagedExecutableRef | undefined;
   let args: readonly string[] | undefined;
   let env: Readonly<Record<string, string>> | undefined;
   let release: (() => void) | undefined;
@@ -232,6 +237,7 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
       throw new Error(`ACP system tool '${executableId}' did not resolve to its exact binary grant`);
     }
     command = grant.launch.executablePath;
+    systemToolExecutable = grant.launch.systemToolExecutable;
     args = grant.launch.args;
     env = grant.launch.env;
   } else {
@@ -268,6 +274,7 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
   return Object.freeze({
     kind: 'stdio' as const,
     command,
+    ...(systemToolExecutable ? { systemToolExecutable } : {}),
     args: Object.freeze([...(args ?? []), ...(transport.args ?? [])]),
     env: Object.freeze(environment),
     unsetEnv: launchEnvironment.unset,

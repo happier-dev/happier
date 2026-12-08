@@ -2805,6 +2805,7 @@ export async function prepareRunnerDaemonPluginServices(
             }
             return {
                 resolutionId: raw.resolutionId,
+                ...(raw.requiresNativeSystemToolGrant === true ? { requiresNativeSystemToolGrant: true as const } : {}),
                 launch: { command: raw.launch.command, args: raw.launch.args, env: raw.launch.env },
                 result: raw.result as Awaited<ReturnType<
                     PluginServices['exec']['systemTools'][
@@ -2896,12 +2897,13 @@ export async function prepareRunnerDaemonPluginServices(
             await dispatch<null>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
                 ...requestBase(), phase: 'admit', agentLaunchKind: kind }, { signal });
         },
-        async authorizeResolvedAgentNativeLaunch(launch, options) {
+        async authorizeResolvedAgentNativeLaunch(launch, options, systemToolResolutionId) {
             assertAvailable('exec');
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, ...tuple } = launch;
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
                 agentLaunchKind: options?.agentLaunchKind ?? 'exec',
+                ...(systemToolResolutionId ? { systemToolResolutionId } : {}),
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
