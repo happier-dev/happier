@@ -66,7 +66,7 @@ export async function openCliMachinePresetsForRequester(
           presetId: id, mode: 'e2ee', projection, ...account,
         });
         return content ? { kind: 'opened', presetId: id, content } : unavailable(id, 'credential_unavailable');
-      }), params.signal);
+      }), params.signal, 'open');
   } catch (error) {
     params.signal?.throwIfAborted();
     if (!(error instanceof ManagedMachineControllerError) || error.code !== 'credential_unavailable') throw error;

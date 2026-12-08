@@ -1,6 +1,20 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import {
+  getActiveAccountSettingsSnapshotLifetimeToken,
+  resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManagedDefaults';
+import { prepareSessionMemoryInheritance, prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionProjectSessionDefaultsAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -410,4 +424,313 @@ it('carries the native Session issuer’s inherited Project permission into sign
   } finally {
     await channel.close();
   }
+});
+
+describe('W42-F Session Creation Critical-Path Hill-Climb Cost Contracts', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+    resetActiveAccountSettingsSnapshotForTests();
+  });
+
+  it('overlaps resolveAvailableAccountSettings with readProjectPlacement in commitDaemonLaunchSession (peakOverlap = 2)', async () => {
+    await runWithServerHttpBaseUrl('https://commit-overlap-w42f.test', async () => {
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'u-commit' })).toString('base64url')}.signature`, encryption: null };
+      let inFlight = 0;
+      let peakOverlap = 0;
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((r) => { releaseGate = r; });
+
+      vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v2/account/settings') {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+          inFlight -= 1;
+          return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } } as never;
+        }
+        if (path === '/v1/account/encryption/currentness') {
+          return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } } as never;
+        }
+        return { status: 200, data: {} } as never;
+      });
+
+      const readProjectPlacement = async () => {
+        inFlight += 1;
+        peakOverlap = Math.max(peakOverlap, inFlight);
+        if (inFlight >= 2) releaseGate();
+        await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+        inFlight -= 1;
+        return { projectKey: 'proj-1', workspaceId: 'ws-1' };
+      };
+
+      const rawSession = {
+        id: 'sess-w42f',
+        seq: 0,
+        encryptionMode: 'plain' as const,
+        metadata: JSON.stringify({ path: '/repo', host: 'localhost' }),
+        metadataVersion: 1,
+        agentState: null,
+        agentStateVersion: 0,
+        dataEncryptionKey: null,
+      };
+      const committed = await commitDaemonLaunchSession({
+        api: {
+          getOrCreateSession: async () => ({
+            id: 'sess-w42f',
+            metadata: { path: '/repo', host: 'localhost' },
+            sessionCreationOutcome: { disposition: 'created', sessionId: 'sess-w42f' },
+            launchWitness: {
+              rawSession,
+              accountEncryptionMode: 'plain',
+              openedBirth: false,
+            },
+          }) as never,
+        },
+        credentials,
+        directory: '/repo',
+        options: { directory: '/repo' } as never,
+        readProjectPlacement,
+      });
+      expect(committed.ok).toBe(true);
+      expect(peakOverlap).toBe(2);
+    });
+  });
+
+  it('overlaps loadManagedSessionDefaultsContextV1 with bootstrapAccountSettingsContext in prepareSessionSpawnInput (peakOverlap = 2)', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'u-prep' })).toString('base64url')}.signature`, encryption: null, credentialProvenance: 'stored_session' as const };
+    let inFlight = 0;
+    let peakOverlap = 0;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((r) => { releaseGate = r; });
+
+    vi.spyOn(axios, 'request').mockImplementation(async () => {
+      inFlight += 1;
+      peakOverlap = Math.max(peakOverlap, inFlight);
+      if (inFlight >= 2) releaseGate();
+      await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+      inFlight -= 1;
+      return { status: 200, data: { homeDefaults: null } } as never;
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/account/settings') {
+        inFlight += 1;
+        peakOverlap = Math.max(peakOverlap, inFlight);
+        if (inFlight >= 2) releaseGate();
+        await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+        inFlight -= 1;
+        return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } } as never;
+      }
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } } as never;
+      }
+      return { status: 200, data: { snapshots: [] } } as never;
+    });
+
+    const prepare = createPrepareSessionSpawnInput(
+      {
+        credentials,
+        token: credentials.token,
+        mode: 'plain',
+        sessionId: '',
+        ctx: null,
+        serverId: 'home',
+        serverIdentityId: 'home',
+        serverHttpBaseUrl: 'https://prep-overlap-w42f.test',
+      },
+      { serverId: 'home', serverHttpBaseUrl: 'https://prep-overlap-w42f.test' },
+      { spawnConnectedServicesList: async () => { throw new Error('unexpected'); } },
+    );
+    const result = await prepare(
+      {
+        executionTarget: { serverId: 'home', machineId: 'm1' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        directory: { kind: 'path', path: '/repo' },
+      },
+      { surface: 'cli', authority: 'present_user' },
+    );
+    expect(result.input.executionTarget).toEqual({ serverId: 'home', machineId: 'm1' });
+    expect(peakOverlap).toBe(2);
+  });
+
+  it('overlaps readPurposeCatalog with loadManagedSessionDefaultsContextV1 in resolveSessionSpawnManagedDefaults (peakOverlap = 2)', async () => {
+    let inFlight = 0;
+    let peakOverlap = 0;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((r) => { releaseGate = r; });
+
+    const resolved = await resolveSessionSpawnManagedDefaults(
+      {
+        executionTarget: { serverId: 'home', machineId: 'm1' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      },
+      {
+        agentId: 'codex',
+        accountSettings: {},
+        organizationPolicy: { status: 'absent' },
+        readPurposeCatalog: async () => {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+          inFlight -= 1;
+          return { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } } as never;
+        },
+        readHome: async () => {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+          inFlight -= 1;
+          return { homeDefaults: null };
+        },
+        readSource: async () => ({ ok: false, error: 'not_found' }),
+      },
+    );
+    expect(resolved.connectedServices.v).toBe(2);
+    expect(peakOverlap).toBe(2);
+  });
+
+  it('overlaps account prompt-library demand with project prompt-stack resolution in prepareSessionPromptStackInputs (peakOverlap = 2)', async () => {
+    await runWithServerHttpBaseUrl('https://prompt-overlap-w42f.test', async () => {
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'u-prompt' })).toString('base64url')}.signature`, encryption: null };
+      const scopeKey = resolveAccountSettingsScopeKey(credentials);
+      setActiveAccountSettingsSnapshot({
+        scopeKey,
+        source: 'network',
+        settings: accountSettingsParse({}),
+        rawSettings: {},
+        settingsVersion: 1,
+        loadedAtMs: 1,
+        settingsSecretsReadKeys: [],
+      });
+      const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+
+      let inFlight = 0;
+      let peakOverlap = 0;
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((r) => { releaseGate = r; });
+
+      vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') {
+          return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } } as never;
+        }
+        if (path === '/v1/account/entity-rows/prompt-library') {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+          inFlight -= 1;
+          return {
+            status: 200,
+            data: {
+              status: 'listed',
+              rows: PromptLibraryCatalogKeyV1Schema.options.map((key) => ({
+                key,
+                revision: 1,
+                content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+              })),
+            },
+          } as never;
+        }
+        return { status: 200, data: {} } as never;
+      });
+
+      const projectPreparation = {
+        resolve: async () => {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+          inFlight -= 1;
+          return { entries: [], projectKey: null, skillMigration: { status: 'ready' as const } };
+        },
+        assertCurrent: async () => undefined,
+      };
+
+      const prepared = await prepareSessionPromptStackInputs({
+        credentials,
+        metadata: {},
+        machineId: 'm1',
+        directory: '/repo',
+        accountContext: { scopeKey, lifetimeToken, settings: null },
+        projectPreparation,
+      });
+      expect(prepared.projectEntries).toEqual([]);
+      expect(peakOverlap).toBe(2);
+    });
+  });
+
+  it('batches 10 attached memory doc header reads into 1 single batch HTTP request in prepareSessionMemoryInheritance', async () => {
+    vi.stubEnv('HAPPIER_SERVER_URL', 'https://mem-inherit-w42f.test');
+    vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://mem-inherit-w42f.test');
+    reloadConfiguration();
+    const serverId = configuration.activeServerId;
+    await runWithServerHttpBaseUrl('https://mem-inherit-w42f.test', async () => {
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'u-mem' })).toString('base64url')}.signature`, encryption: null };
+      let artifactHeaderHttpCalls = 0;
+
+      vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption' || path === '/v1/account/encryption/mode') {
+          return { status: 200, data: { mode: 'plain', updatedAt: 1 } } as never;
+        }
+        if (path === '/v1/account/encryption/currentness') {
+          return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } } as never;
+        }
+        return { status: 200, data: {} } as never;
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/artifacts/read') {
+          artifactHeaderHttpCalls += 1;
+          const ids = ((body as { artifactIds?: string[] })?.artifactIds ?? []);
+          return {
+            status: 200,
+            data: {
+              projection: 'headers',
+              items: ids.map((id) => ({
+                artifactId: id,
+                ok: true,
+                artifact: {
+                  id,
+                  ownerAccountId: 'u-mem',
+                  access: 'owner',
+                  encryptionMode: 'plain',
+                  header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: id }),
+                  headerVersion: 1,
+                  bodyVersion: 1,
+                  publicAudience: 'none',
+                  dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                  seq: 1,
+                  createdAt: 1,
+                  updatedAt: 1,
+                },
+              })),
+            },
+          } as never;
+        }
+        return { status: 200, data: {} } as never;
+      });
+
+      const entries = Array.from({ length: 10 }, (_, idx) => ({
+        id: `mem-${idx}`,
+        ref: { kind: 'doc', artifactId: `art-${idx}` },
+        placement: 'system_append',
+        enabled: true,
+      }));
+      const inherited = await prepareSessionMemoryInheritance({
+        credentials,
+        serverId,
+        metadata: { work: { v: 1, promptStack: entries } },
+      });
+      expect(inherited.promptStack.map((e) => e.id)).toEqual(entries.map((e) => e.id));
+      expect(artifactHeaderHttpCalls).toBe(1);
+    });
+  });
 });

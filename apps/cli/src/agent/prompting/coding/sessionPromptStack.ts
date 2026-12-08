@@ -20,6 +20,9 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { logger } from '@/ui/logger';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 
+const StoredSessionPromptStackV1Schema = createStoredReadSchema(SessionPromptStackV1Schema);
+const StoredSessionDisabledInheritedEntryIdsV1Schema = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
+
 /** Birth copies Session memory attachments, not document bodies or the lead's instructions/identity.
  * Account/Profile/Project context continues to resolve through the worker's own composition. */
 export async function prepareSessionMemoryInheritance(input: Readonly<{
@@ -31,8 +34,9 @@ export async function prepareSessionMemoryInheritance(input: Readonly<{
   input.signal?.throwIfAborted();
   const memoryEnabled = readSessionMemoryEnabledV1(input.metadata);
   const work = migrateRetainedSessionWorkContextV1(input.metadata?.work);
-  const entries = createStoredReadSchema(SessionPromptStackV1Schema).parse(work.promptStack ?? [])
-    .filter(entry => entry.ref.kind === 'doc' && entry.id !== 'session.instructions');
+  const entries = (Array.isArray(work.promptStack) && work.promptStack.length > 0
+    ? StoredSessionPromptStackV1Schema.parse(work.promptStack)
+    : []).filter(entry => entry.ref.kind === 'doc' && entry.id !== 'session.instructions');
   if (entries.length === 0) return { memoryEnabled, promptStack: [] };
   // Birth inheritance must read with its Session owner's material, never the
   // ambient Account selected by the generic prompt-library reader.
@@ -40,12 +44,20 @@ export async function prepareSessionMemoryInheritance(input: Readonly<{
   return withCliPromptLibraryArtifactReader(async reader => {
     const scope = await reader.readScope();
     if (!scope) throw Object.assign(new Error('context_source_unavailable'), { code: 'context_source_unavailable' });
-    const promptStack: PromptStackEntryV1[] = [];
-    for (const entry of entries) {
-      const ref = { ...entry.ref, serverId: entry.ref.serverId ?? scope.serverId };
+    const scopedEntries = entries.map(entry => ({ entry, ref: { ...entry.ref, serverId: entry.ref.serverId ?? scope.serverId } }));
+    const distinctServerIds = [...new Set(scopedEntries.map(({ ref }) => ref.serverId))];
+    const sameHomeByServerId = new Map(await Promise.all(
+      distinctServerIds.map(async sid => [sid, await isServerProfileHomeIdentity(scope.serverId, sid)] as const),
+    ));
+    for (const { ref } of scopedEntries) {
       // Birth inheritance is same-Home/Account only. Never select saved credentials for another Home.
-      if (!await isServerProfileHomeIdentity(scope.serverId, ref.serverId)) throw new PromptStackPreparationError('unavailable', ref);
-      const artifact = await reader.readArtifactHeader(ref);
+      if (!sameHomeByServerId.get(ref.serverId)) throw new PromptStackPreparationError('unavailable', ref);
+    }
+    const artifacts = await reader.readArtifactHeaders(scopedEntries.map(({ ref }) => ref));
+    const promptStack: PromptStackEntryV1[] = [];
+    for (let index = 0; index < scopedEntries.length; index += 1) {
+      const { entry, ref } = scopedEntries[index]!;
+      const artifact = artifacts[index] ?? null;
       if (!artifact) throw new PromptStackPreparationError('unavailable', ref);
       assertPromptStackArtifactHeaderV1(ref, artifact.header, { layer: 'session', entryId: entry.id, memoryEnabled });
       if (artifact.header?.kind === 'memory_doc.v1') promptStack.push({ ...entry, ref });
@@ -159,6 +171,20 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
       serverId, accountId, ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(projectKey ? { projectKey } : {}), ...(profileId ? { profileId } : {}),
     } : null;
+    const projectInput = {
+      metadata, signal: input.signal, machineId: input.machineId, directory: input.directory, serverId,
+      operationContext: input.operationContext, admittedProjectKey: input.admittedProjectKey,
+    };
+    const projectResolutionPromise = input.projectEntries === undefined && input.credentials
+      ? (input.projectPreparation
+        ? input.projectPreparation.resolve({ metadata, machineId: input.machineId, directory: input.directory })
+        : resolveSessionProjectPromptStack({
+          credentials: input.credentials, ...projectInput,
+        })).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }),
+        )
+      : null;
     let currentAccount = readCurrentAccount();
     if (accountContext.scopeKey && currentAccount && input.credentials) {
       logger.infoFile('[prompts] Account prompt source demand', {
@@ -185,8 +211,10 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     }
     const settings = currentAccount?.settings ?? accountContext.settings;
     const work = migrateRetainedSessionWorkContextV1(metadata?.work);
-    const sessionEntries = createStoredReadSchema(SessionPromptStackV1Schema).parse(work.promptStack ?? []);
-    const disabledInheritedEntryIds = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema).parse(work.disabledInheritedEntryIds ?? []);
+    const sessionEntries = Array.isArray(work.promptStack) && work.promptStack.length > 0
+      ? StoredSessionPromptStackV1Schema.parse(work.promptStack) : [];
+    const disabledInheritedEntryIds = Array.isArray(work.disabledInheritedEntryIds) && work.disabledInheritedEntryIds.length > 0
+      ? StoredSessionDisabledInheritedEntryIdsV1Schema.parse(work.disabledInheritedEntryIds) : [];
     const sourceSelection = { surface: 'coding' as const, profileId };
     const accountSources = accountContext.scopeKey ? input.operationContext && currentAccount
       ? readAccountPromptStackSources(currentAccount, sourceSelection) : readActiveAccountPromptStackSources({
@@ -205,17 +233,12 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
       return unavailable(accountSources.reason, accountInventory?.status === 'ready' ? 'profile_prompt_inventory' : 'account_prompt_inventory');
     }
     if (!input.credentials && (workspaceId !== undefined || projectId !== undefined)) return unavailable(undefined, 'project_association');
-    const projectInput = {
-      metadata, signal: input.signal, machineId: input.machineId, directory: input.directory, serverId,
-      operationContext: input.operationContext, admittedProjectKey: input.admittedProjectKey,
-    };
-    const projectResolution = input.projectEntries === undefined && input.credentials
-      ? await (input.projectPreparation
-        ? input.projectPreparation.resolve({ metadata, machineId: input.machineId, directory: input.directory })
-        : resolveSessionProjectPromptStack({
-          credentials: input.credentials, ...projectInput,
-        }))
-      : null;
+    let projectResolution = null;
+    if (projectResolutionPromise) {
+      const settledProject = await projectResolutionPromise;
+      if (!settledProject.ok) throw settledProject.error;
+      projectResolution = settledProject.value;
+    }
     const projectEntries: readonly PromptStackEntryV1[] = input.projectEntries ?? projectResolution?.entries ?? [];
     const workspaceRef = projectResolution?.workspaceRef ?? null;
     const projectDesignPrompt = input.includeProjectDesign && input.projectDesignPrompt === undefined

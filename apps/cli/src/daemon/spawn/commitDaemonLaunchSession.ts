@@ -121,10 +121,18 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     ? SessionCreationTagV1Schema.parse(options.sessionCreationTag)
     : randomUUID();
   const mintedIdentity = resolveConnectedServiceMaterializationIdentityForSpawn({ options });
-  const accountSettings = input.accountSettings ?? await resolveAvailableAccountSettings({
-    credentials: input.credentials, publication: 'invocation', signal: options.projectSetupOperation?.signal,
-  });
-  const project = await input.readProjectPlacement?.();
+  const [accountSettingsResult, projectResult] = await Promise.allSettled([
+    input.accountSettings !== undefined
+      ? Promise.resolve(input.accountSettings)
+      : resolveAvailableAccountSettings({
+          credentials: input.credentials, publication: 'invocation', signal: options.projectSetupOperation?.signal,
+        }),
+    input.readProjectPlacement ? input.readProjectPlacement() : Promise.resolve(undefined),
+  ]);
+  if (accountSettingsResult.status === 'rejected') throw accountSettingsResult.reason;
+  if (projectResult.status === 'rejected') throw projectResult.reason;
+  const accountSettings = accountSettingsResult.value;
+  const project = projectResult.value;
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
     created = await input.api.getOrCreateSession({

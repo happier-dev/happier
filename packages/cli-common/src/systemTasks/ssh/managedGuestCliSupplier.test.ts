@@ -167,8 +167,8 @@ describe('managed guest CLI source supplier', () => {
         expect((await stat(join(installRoot, 'current'))).mode & 0o777).toBe(0o755);
         expect((await readdir(installRoot)).sort()).toEqual(['current', 'current.version', 'versions']);
         if (transport === 'native') {
-          // Four text calls for delivery and three for promotion (including retention).
-          expect(nativeInstallCommands).toBe(7);
+          // Two text calls for delivery (staging dir + direct chmod/mv) and three for promotion (including retention).
+          expect(nativeInstallCommands).toBe(5);
         }
       } else {
         await expect(install).rejects.toMatchObject({ code: 'remote_command_failed' });

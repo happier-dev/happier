@@ -15,6 +15,8 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { openCliMachinePresetsForRequester } from './presetRequesterOpening';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 const tokenFor = (sub: string) =>
   `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -170,5 +172,106 @@ describe('openCliMachinePresetsForRequester', () => {
     })).resolves.toEqual([
       { kind: 'unavailable', presetId: preset.id, code: 'team_preset_key_pending' },
     ]);
+  });
+});
+
+describe('W42-F read-only preset opening currentness cost contract', () => {
+  it('reuses live Account currentness observation during read-only openCliMachinePresetsForRequester (0 extra /currentness HTTP GETs)', async () => {
+    const localApp = fastify();
+    const restoreLocal = installAxiosFastifyAdapter({ app: localApp, origin: 'http://preset-open-w42f.test' });
+    const key = new Uint8Array(32).fill(71);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
+    const token = tokenFor('owner-w42f');
+    const sealed = sealManagedMachinePresetContentV1({
+      presetId: 'own-preset',
+      mode: 'e2ee',
+      content: {
+        v: 1,
+        name: 'Private',
+        launch: {
+          provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
+          schemaVersion: 1,
+          name: 'gpu',
+          choices: {},
+        },
+      },
+      recipientCensus: [
+        SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+          account: { kind: 'account', accountId: 'owner-w42f', firstName: 'o', lastName: null, username: 'o', avatarUrl: null },
+          readiness: {
+            status: 'available',
+            contentPublicKey: encodeBase64(publicKey, 'base64'),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
+          },
+          envelopeStatus: 'missing',
+        }),
+      ],
+      randomBytes: (len) => new Uint8Array(len).fill(65),
+    });
+    const preset = ManagedMachinePresetV1Schema.parse({
+      id: 'own-preset',
+      homeId: 'srv_preset',
+      revision: 1,
+      owner: { kind: 'account', accountId: 'owner-w42f' },
+      contentEncryptionMode: 'e2ee',
+      content: sealed.content,
+      recipients: sealed.recipients,
+      controller: { machineId: 'host-a', installationId: 'installation-a' },
+    });
+
+    let currentnessGets = 0;
+    localApp.get('/v1/account/encryption/currentness', async () => {
+      currentnessGets += 1;
+      return AccountEncryptionCurrentnessResponseSchema.parse({
+        mode: 'e2ee',
+        version: 1,
+        settingsVersion: 1,
+        signingKeyFingerprint: null,
+        updatedAt: 1,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      });
+    });
+
+    const socketHarness = await createRequesterCurrentnessSocketHarness();
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: 'owner-w42f',
+      token,
+      serverBaseUrl: 'http://preset-open-w42f.test',
+    });
+    try {
+      await observation.read();
+      await socketHarness.settleTransport();
+      const baselineGets = currentnessGets;
+      expect(baselineGets).toBe(1);
+
+      const context = {
+        surface: 'mcp',
+        externalActionExecutionAuthorization: { v: 1, token },
+      } as unknown as ActionExecutorContext;
+      const credentials = { token, encryption: { type: 'dataKey' as const, machineKey: key, publicKey } };
+
+      const opened1 = await openCliMachinePresetsForRequester({
+        presets: [preset],
+        context,
+        token,
+        credentials,
+        serverUrl: 'http://preset-open-w42f.test',
+      });
+      const opened2 = await openCliMachinePresetsForRequester({
+        presets: [preset],
+        context,
+        token,
+        credentials,
+        serverUrl: 'http://preset-open-w42f.test',
+      });
+      expect(opened1).toMatchObject([{ kind: 'opened', presetId: 'own-preset' }]);
+      expect(opened2).toMatchObject([{ kind: 'opened', presetId: 'own-preset' }]);
+      expect(currentnessGets - baselineGets).toBe(0);
+    } finally {
+      await observation.dispose();
+      await socketHarness.close();
+      restoreLocal();
+      await localApp.close();
+    }
   });
 });

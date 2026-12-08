@@ -285,8 +285,8 @@ export function createManagedPresetHydrator(input: Readonly<{
     async function withE2eeAccountKey<T>(read: (account: Readonly<{
         accountId: string;
         accountKey: Uint8Array;
-    }>) => T | Promise<T>, signal?: AbortSignal): Promise<T> {
-        return await withVerifiedAccount('e2ee', 'seal', signal, async account => {
+    }>) => T | Promise<T>, signal?: AbortSignal, purpose: 'open' | 'seal' = 'seal'): Promise<T> {
+        return await withVerifiedAccount('e2ee', purpose, signal, async account => {
             if (!account.accountKey) throw new ManagedMachineControllerError('credential_unavailable');
             return await read({ accountId: account.accountId, accountKey: account.accountKey });
         });

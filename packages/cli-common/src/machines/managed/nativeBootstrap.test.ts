@@ -1,4 +1,11 @@
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { deliverManagedNativeArchive } from './nativeFileDelivery.js';
 import type { JsonValue } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -299,4 +306,153 @@ describe('Session holder bootstrap in a managed guest', () => {
             expect((await g.io.exec({ command: `"${repaired.holderPath}"` })).stdout).toBe('holder\n');
         } finally { await g.dispose(); }
     });
+});
+
+const execFileAsyncW42f = promisify(execFile);
+
+async function runPosixW42f(command: string, env: NodeJS.ProcessEnv = process.env) {
+  try {
+    const out = await execFileAsyncW42f('/bin/sh', ['-c', command], { env });
+    return { status: 0, stdout: out.stdout, stderr: out.stderr };
+  } catch (error: unknown) {
+    const err = error as { code?: number; stdout?: string; stderr?: string };
+    return { status: typeof err.code === 'number' ? err.code : 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
+  }
+}
+
+describe('W42-F native file delivery & bootstrap hill-climb cost contracts', () => {
+  it('delivers a single-chunk native archive in <=1 exec RTT with exact bytes and mode 0600', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w42f-native-1chunk-'));
+    try {
+      const payload = Buffer.from('hello-sandbox-cli-archive-'.repeat(512));
+      const guestPath = join(dir, 'payload.tar.gz');
+      let execCount = 0;
+      let putFileCount = 0;
+      async function* chunks() {
+        yield payload.subarray(0, 1024);
+        yield payload.subarray(1024);
+      }
+      await deliverManagedNativeArchive(
+        { chunks: chunks(), guestPath, resource: { id: 'vm-1' }, totalBytes: payload.byteLength },
+        {
+          exec: async ({ command }) => {
+            execCount += 1;
+            return await runPosixW42f(command);
+          },
+          putFile: async ({ path, bytes }) => {
+            putFileCount += 1;
+            await writeFile(path, bytes);
+          },
+        },
+      );
+      expect(putFileCount).toBe(1);
+      expect(execCount).toBeLessThanOrEqual(1);
+      expect(await readFile(guestPath)).toEqual(payload);
+      expect((await stat(guestPath)).mode & 0o777).toBe(0o600);
+      expect(await readdir(dir)).toEqual(['payload.tar.gz']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pipelines a 12-chunk native archive with bounded parallel putFile (peak >= 4, <= 6) and <= 4 exec RTTs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w42f-native-12chunk-'));
+    try {
+      const guestPath = join(dir, 'payload.tar.gz');
+      const overhead = Buffer.byteLength(JSON.stringify({ resource: { pad: '' }, guestPath: `${guestPath}.chunk.99`, bytesBase64: '' }));
+      const padLen = Math.max(0, MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 - overhead - 4_000);
+      const resource = { pad: 'p'.repeat(padLen) };
+      const payload = Buffer.alloc(36_000);
+      for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 31 + 7) & 0xff;
+
+      let execCount = 0;
+      let putCount = 0;
+      let inFlightPuts = 0;
+      let peakPutConcurrency = 0;
+      async function* chunks() {
+        for (let off = 0; off < payload.length; off += 1_500) {
+          yield payload.subarray(off, Math.min(payload.length, off + 1_500));
+        }
+      }
+      await deliverManagedNativeArchive(
+        { chunks: chunks(), guestPath, resource, totalBytes: payload.byteLength },
+        {
+          exec: async ({ command }) => {
+            execCount += 1;
+            return await runPosixW42f(command);
+          },
+          putFile: async ({ path, bytes }) => {
+            putCount += 1;
+            inFlightPuts += 1;
+            peakPutConcurrency = Math.max(peakPutConcurrency, inFlightPuts);
+            await new Promise((r) => setTimeout(r, 15));
+            try {
+              await writeFile(path, bytes);
+            } finally {
+              inFlightPuts -= 1;
+            }
+          },
+        },
+      );
+      expect(putCount).toBeGreaterThanOrEqual(10);
+      expect(peakPutConcurrency).toBeGreaterThanOrEqual(4);
+      expect(peakPutConcurrency).toBeLessThanOrEqual(6);
+      expect(execCount).toBeLessThanOrEqual(4);
+      expect(await readFile(guestPath)).toEqual(payload);
+      expect((await stat(guestPath)).mode & 0o777).toBe(0o600);
+      expect(await readdir(dir)).toEqual(['payload.tar.gz']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('overlaps local holder artifact resolution with remote guest inspection in ensureManagedGuestSessionHolder', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'w42f-holder-overlap-'));
+    try {
+      const mkArtifact = (s: string) => ({
+        bytes: new TextEncoder().encode(s),
+        sha256: createHash('sha256').update(s).digest('hex'),
+      });
+      const artifacts = {
+        holder: mkArtifact('#!/bin/sh\necho holder\n'),
+        helper: mkArtifact('#!/bin/sh\necho helper\n'),
+      };
+      let inFlight = 0;
+      let peakOverlap = 0;
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((r) => { releaseGate = r; });
+
+      const placed = await ensureManagedGuestSessionHolder({
+        version: '0.3.0-w42f',
+        platform: { os: 'linux', arch: 'x64', home },
+        resolveArtifacts: async () => {
+          inFlight += 1;
+          peakOverlap = Math.max(peakOverlap, inFlight);
+          if (inFlight >= 2) releaseGate();
+          await Promise.race([gate, new Promise((r) => setTimeout(r, 30))]);
+          inFlight -= 1;
+          return artifacts;
+        },
+        io: {
+          putFile: async ({ path, bytes }) => {
+            await writeFile(path, bytes);
+          },
+          exec: async ({ command }) => {
+            if (command.includes('sha256_files')) {
+              inFlight += 1;
+              peakOverlap = Math.max(peakOverlap, inFlight);
+              if (inFlight >= 2) releaseGate();
+              await Promise.race([gate, new Promise((r) => setTimeout(r, 30))]);
+              inFlight -= 1;
+            }
+            return await runPosixW42f(command, { ...process.env, HOME: home });
+          },
+        },
+      });
+      expect(placed.holderPath).toContain('happier-session-holder');
+      expect(peakOverlap).toBe(2);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });

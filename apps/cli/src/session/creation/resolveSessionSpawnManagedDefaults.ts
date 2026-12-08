@@ -167,37 +167,45 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     ...explicitPurposes,
     ...(policy?.locked ? policy.values.connectedServicesByAgentTargetKey?.[targetKey] ?? [] : []),
   ].map(entry => qualifiedPurposeKey(entry.purpose)));
-  const purposeCatalog = params.purposeCatalog?.status !== 'ready'
+  const needsPurposeCatalog = params.purposeCatalog?.status !== 'ready'
     && declarations.some(entry => !settledPurposes.has(qualifiedPurposeKey(entry.purpose)))
-    && params.readPurposeCatalog
-    ? await params.readPurposeCatalog() : params.purposeCatalog;
+    && Boolean(params.readPurposeCatalog);
+  const needsCapturedDefaults = !params.capturedContext && readSessionSpawnConfigurationSource(input) !== 'retained';
+  const [purposeCatalogResult, capturedResult] = await Promise.allSettled([
+    needsPurposeCatalog ? params.readPurposeCatalog!() : Promise.resolve(params.purposeCatalog),
+    needsCapturedDefaults
+      ? loadManagedSessionDefaultsContextV1({ ...input.projectContext,
+          primaryTeamId: input.primaryTeamId, sharedTeamIds: [...sharedTeamIds], policyDefaults: policy,
+        }, {
+          ...(params.readPersonalDefaults ? { readPersonalDefaults: params.readPersonalDefaults } : {}),
+          readSource: source => params.readSource!(source),
+          ...(params.readTeam ? { readTeam: async (teamId: string) => {
+            const raw = await params.readTeam!(teamId);
+            const failure = ActionExecuteFailureSchema.safeParse(raw);
+            return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
+          } } : {}),
+          ...(params.readHome ? { readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernanceResult(await params.readHome!())) } : {}),
+        })
+      : Promise.resolve({
+          context: params.capturedContext ?? buildManagedSessionDefaultsContext({}),
+          unavailableDefaults: params.unavailableDefaults,
+        }),
+  ]);
+  if (purposeCatalogResult.status === 'rejected') throw purposeCatalogResult.reason;
+  if (capturedResult.status === 'rejected') throw capturedResult.reason;
+  const purposeCatalog = purposeCatalogResult.value;
+  const captured = capturedResult.value;
   const accountSettings = params.accountSettings;
   const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
     ? accountSettings as Readonly<Record<string, unknown>> : {};
   const memberDefaults = readSessionSpawnMemberDefaults(input.agentTarget, {
     agentId: params.agentId, accountSettings: settings, purposeCatalog,
   });
-  const captured = params.capturedContext ? { context: params.capturedContext, unavailableDefaults: params.unavailableDefaults }
-    : readSessionSpawnConfigurationSource(input) === 'retained'
-      ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: params.unavailableDefaults }
-      : await loadManagedSessionDefaultsContextV1({ ...input.projectContext,
-    primaryTeamId: input.primaryTeamId, sharedTeamIds: [...sharedTeamIds], memberDefaults, policyDefaults: policy,
-    creationMachineApprovalProfileId: tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
-      ?.machineApprovalProfiles?.[input.executionTarget.machineId],
-  }, {
-    ...(params.readPersonalDefaults ? { readPersonalDefaults: params.readPersonalDefaults } : {}),
-    readSource: source => params.readSource!(source),
-    ...(params.readTeam ? { readTeam: async (teamId: string) => {
-      const raw = await params.readTeam!(teamId);
-      const failure = ActionExecuteFailureSchema.safeParse(raw);
-      return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
-    } } : {}),
-    ...(params.readHome ? { readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernanceResult(await params.readHome!())) } : {}),
-  });
+  const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
+    ?.machineApprovalProfiles?.[input.executionTarget.machineId];
   const capturedContext = captured.context;
   const completedContext = buildManagedSessionDefaultsContext({ context: capturedContext, memberDefaults, policy,
-    creationMachineApprovalProfileId: tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
-      ?.machineApprovalProfiles?.[input.executionTarget.machineId] });
+    creationMachineApprovalProfileId });
   const explicitPermission = input.permissionMode ?? input.configuration?.permissionIntent.value ?? undefined;
   const explicitModel = readSessionSpawnModelChoice(input, input.agentTarget);
   const authoredPlacement = params.authoredChoices?.sessionPlacement

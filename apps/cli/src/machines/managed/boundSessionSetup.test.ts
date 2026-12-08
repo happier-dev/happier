@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -167,4 +167,174 @@ it('retains the bound Setup refusal when publishing the failed state also fails'
         },
     })).rejects.toMatchObject({ code: 'machine_setup_app_preparation_unavailable' });
     expect(reports).toEqual([{ state: 'running' }, { state: 'failed', code: 'machine_setup_app_preparation_unavailable' }]);
+});
+
+describe('W42-F bound session setup hill-climb cost contracts', () => {
+  it('overlaps bound setup recipe check with Home saved-secret materialization (peakOverlap = 2)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'w42f-bound-overlap-'));
+    onTestFinished(async () => {
+      vi.restoreAllMocks();
+      await rm(home, { recursive: true, force: true });
+    });
+    const token = 'requester-token-w42f';
+    const resourceId = 'setup-secret-w42f';
+    const ref = `happier:shared-secret:v1:${resourceId}`;
+    const context = createInvocationSavedSecretOperationContextV1({
+      credentials: { token, encryption: null },
+      snapshot: {
+        source: 'network',
+        settings: AccountSettingsSchema.parse({}),
+        settingsVersion: 1,
+        loadedAtMs: 1,
+        settingsSecretsReadKeys: [],
+        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      },
+      serverHttpBaseUrl: 'https://requester-home.example',
+      isCurrent: async () => true,
+    });
+    const material = {
+      resourceId,
+      encryptionMode: 'plain',
+      recipientEnvelope: null,
+      entry: {
+        ref,
+        source: 'shared_resource',
+        relationship: 'recipient',
+        name: 'Script key',
+        kind: 'token',
+        ownerAccountId: 'requester',
+        revision: 3,
+        materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
+      },
+      storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId,
+        mode: 'plain',
+        content: { v: 1, name: 'Script key', kind: 'token', value: 'ephemeral-w42f-secret' },
+      }),
+    };
+
+    let inFlight = 0;
+    let peakOverlap = 0;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((r) => { releaseGate = r; });
+
+    vi.spyOn(axios, 'get').mockImplementation(async () => {
+      inFlight += 1;
+      peakOverlap = Math.max(peakOverlap, inFlight);
+      if (inFlight >= 2) releaseGate();
+      await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+      inFlight -= 1;
+      return { status: 200, data: { resources: [material] } } as never;
+    });
+
+    const recipe = MachineRecipeV1Schema.parse({
+      id: 'tool',
+      revision: '1',
+      title: 'Guest tool',
+      inputSchema: { type: 'object', properties: { tool: { type: 'string' } }, required: ['tool'], additionalProperties: false },
+      steps: [{
+        id: 'install',
+        kind: 'command',
+        executable: 'guest-install',
+        args: [{ kind: 'input', path: 'tool' }],
+        check: { executable: 'guest-check', args: [{ kind: 'input', path: 'tool' }], unsatisfiedExitCodes: [1] },
+      }],
+    });
+    const installed = new Set<string>();
+    const signal = new AbortController().signal;
+    await runBoundSessionSetup({
+      machine,
+      sessionId: 'committed-session',
+      requesterAccountId: 'requester',
+      setup: {
+        items: [{ kind: 'setupRecipe', selection: { ref: { pluginId: 'guest.tools', recipeId: 'tool', revision: '1' }, inputs: { tool: 'demo' } } }],
+        scripts: [{ body: 'test "$SETUP_KEY" = ephemeral-w42f-secret' }],
+        secretRefs: { v: 1 as const, bindings: { SETUP_KEY: { ref, revision: 3 } } },
+      },
+      binaryPath: '/guest/happier',
+      platform: { os: 'linux', arch: 'x64', home },
+      recipes: [{ pluginId: 'guest.tools', definition: recipe }],
+      savedSecrets: { credentials: context.credentials, serverHttpBaseUrl: context.serverHttpBaseUrl, operationContext: context },
+      signal,
+      operation: { actionRequestId: 'w42f-op', signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
+      report: async () => undefined,
+      transport: {
+        putFile: async () => { throw new Error('No putFile expected'); },
+        exec: async (request) => {
+          if (request.input && request.input.includes('"mode":"check"')) {
+            inFlight += 1;
+            peakOverlap = Math.max(peakOverlap, inFlight);
+            if (inFlight >= 2) releaseGate();
+            await Promise.race([gate, new Promise((r) => setTimeout(r, 40))]);
+            inFlight -= 1;
+          }
+          if (request.command.includes('/guest/happier')) {
+            const stdin = new PassThrough();
+            const stdout = new PassThrough();
+            let output = '';
+            stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); request.onStdoutChunk?.(chunk.toString()); });
+            stdin.end(request.input);
+            const status = await runMachineSetupEffectInternal(['--operation-id=w42f-op'], {
+              stdin,
+              stdout,
+              signal: request.signal,
+              readUid: () => 0,
+              platform: 'linux',
+              runNative: async (cmd) => {
+                const t = cmd.args[0]!;
+                if (cmd.executable === 'guest-check') return { code: installed.has(t) ? 0 : 1, stdout: '', stderr: '' };
+                installed.add(t);
+                return { code: 0, stdout: '', stderr: '' };
+              },
+            });
+            return { status, stdout: output, stderr: '' };
+          }
+          const child = promisify(execFile)('/bin/sh', ['-c', request.command], { signal: request.signal, env: { HOME: home } });
+          child.child.stdin?.on('error', () => {});
+          child.child.stdin?.end(request.input);
+          const result = await child;
+          return { status: 0, stdout: result.stdout, stderr: result.stderr };
+        },
+      },
+    });
+    context.withdrawCatalog();
+    expect(peakOverlap).toBe(2);
+  });
+
+  it('probes native toolchain path and version in 1 combined remote exec RTT instead of 2', async () => {
+    const signal = new AbortController().signal;
+    let resolvedMiseExecs = 0;
+    await runBoundSessionSetup({
+      machine,
+      sessionId: 'committed-session',
+      requesterAccountId: 'owner',
+      setup: {
+        toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"\n' },
+      } as never,
+      binaryPath: '/guest/happier',
+      platform: { os: 'linux', arch: 'x64', home: '/guest/home' },
+      recipes: [],
+      signal,
+      operation: { actionRequestId: 'w42f-tool', signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
+      report: async () => undefined,
+      transport: {
+        putFile: async () => undefined,
+        exec: async (request) => {
+          if (request.command.includes('command -v') || (request.input ?? '').includes('--version')) {
+            resolvedMiseExecs += 1;
+            if (request.command.includes('command -v') && request.command.includes('--version')) {
+              return { status: 0, stdout: '/usr/local/bin/mise\n2026.10.4 linux-x64 (2026-10-04)\n', stderr: '' };
+            }
+            if (request.command.includes('command -v')) {
+              return { status: 0, stdout: '/usr/local/bin/mise\n', stderr: '' };
+            }
+            return { status: 0, stdout: '2026.10.4 linux-x64 (2026-10-04)\n', stderr: '' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      },
+    });
+    expect(resolvedMiseExecs).toBe(1);
+  });
 });

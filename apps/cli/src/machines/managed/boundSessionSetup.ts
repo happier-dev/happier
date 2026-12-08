@@ -56,29 +56,51 @@ export async function runBoundSessionSetup(input: Readonly<{
         const binaryPath = needsInterpreter && input.ensureRecipeInterpreter ? await input.ensureRecipeInterpreter() : input.binaryPath;
         const target = createBoundMachineSetupTarget({ transport: input.transport, administrator: true,
             effectCli: { binaryPath, operationId } });
-        const recipePlans = await prepareBoundMachineSetupRecipePlans({ transport: input.transport, binaryPath,
-            basis, sources: [input.setup], executionSources: execution.sources, recipes: input.recipes, signal });
+        const [recipePlansResult, secretsResult] = await Promise.allSettled([
+            prepareBoundMachineSetupRecipePlans({ transport: input.transport, binaryPath,
+                basis, sources: [input.setup], executionSources: execution.sources, recipes: input.recipes, signal }),
+            input.savedSecrets
+                ? prepareMachineSetupSecretEnvironment({ ...input.savedSecrets,
+                    sources: execution.sources, signal, isCurrent: async () => !signal.aborted })
+                : Promise.resolve(undefined),
+        ]);
+        if (secretsResult.status === 'fulfilled') secrets = secretsResult.value;
+        if (recipePlansResult.status === 'rejected') throw recipePlansResult.reason;
+        if (secretsResult.status === 'rejected') throw secretsResult.reason;
+        const recipePlans = recipePlansResult.value;
         const observed = observeMachineSetupInitialPresence(sources, recipePlans);
         sourceFacts[origin] = { ...observed[origin], ...sourceFacts[origin] };
-        if (input.savedSecrets) secrets = await prepareMachineSetupSecretEnvironment({ ...input.savedSecrets,
-            sources: execution.sources, signal, isCurrent: async () => !signal.aborted });
         operation.operationOwnerUpdate.update({ progress: { phase: 'setup', label: 'Running setup' } });
         const result = await applyBoundMachineSetup({ homeId: machine.homeId, controllerMachineId: machine.controller.machineId,
             requesterAccountId: input.requesterAccountId, userHomeDirectory: platform.home, setup: input.setup, recipePlans,
             sourceChange: { currentSources: sources, sources, currentExclusions: [], currentSourceFacts: input.sourceFacts, mode: 'recovery' },
             target, basis, operation, signal, hostEnvironment: { HOME: platform.home }, platform: platform.os,
             ...(secrets?.environment ? { secretEnvironment: secrets.environment } : {}),
-            environmentIo: { run: target.run, resolveTool: async (tool, toolSignal) => {
-                const adapter = findBuiltinNativeToolchainAdapterV1(tool, platform.os);
-                if (!adapter || adapter.architecture !== platform.arch) return null;
-                const resolved = await input.transport.exec({ command: `command -v ${safeBashSingleQuote(adapter.executable)}`, signal: toolSignal });
-                const executablePath = resolved.stdout.trim();
-                if (resolved.status !== 0 || !executablePath.startsWith('/') || executablePath.includes('\n')) return null;
-                const version = await target.run({ command: executablePath, args: adapter.versionArgs,
-                    cwd: platform.home, env: { HOME: platform.home }, signal: toolSignal });
-                const value = version.exitCode === 0 ? new RegExp(adapter.versionPattern).exec(version.stdout)?.[1] : undefined;
-                return value ? { executablePath, args: [], version: value } : null;
-            } },
+            environmentIo: (() => {
+                const resolvedTools = new Map<string, Promise<Readonly<{ executablePath: string; args: readonly string[]; version: string }> | null>>();
+                return { run: target.run, resolveTool: (tool: string, toolSignal?: AbortSignal) => {
+                    const adapter = findBuiltinNativeToolchainAdapterV1(tool, platform.os);
+                    if (!adapter || adapter.architecture !== platform.arch) return Promise.resolve(null);
+                    const cached = resolvedTools.get(tool);
+                    if (cached) return cached;
+                    const probe = (async () => {
+                        const exe = safeBashSingleQuote(adapter.executable);
+                        const versionArgs = adapter.versionArgs.map(safeBashSingleQuote).join(' ');
+                        const command = `p=$(command -v ${exe}) || exit 1; printf '%s\n' "$p"; cd ${safeBashSingleQuote(platform.home)} && HOME=${safeBashSingleQuote(platform.home)} "$p"${versionArgs ? ` ${versionArgs}` : ''} </dev/null`;
+                        const probed = await input.transport.exec({ command, signal: toolSignal });
+                        if (probed.status !== 0) return null;
+                        const newlineIndex = probed.stdout.indexOf('\n');
+                        const executablePath = (newlineIndex >= 0 ? probed.stdout.slice(0, newlineIndex) : probed.stdout).trim();
+                        if (!executablePath.startsWith('/') || executablePath.includes('\n')) return null;
+                        const versionStdout = newlineIndex >= 0 ? probed.stdout.slice(newlineIndex + 1) : '';
+                        const value = new RegExp(adapter.versionPattern).exec(versionStdout)?.[1];
+                        return value ? { executablePath, args: [] as readonly string[], version: value } : null;
+                    })();
+                    resolvedTools.set(tool, probe);
+                    void probe.catch(() => { if (resolvedTools.get(tool) === probe) resolvedTools.delete(tool); });
+                    return probe;
+                } };
+            })(),
             onScriptCompleted: index => { completedScripts.add(index); },
             onSetupApplied: (plans, result) => {
                 if (!result.initialPresence) return;

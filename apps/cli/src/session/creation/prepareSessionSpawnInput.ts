@@ -91,6 +91,17 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ...(context.signal ? { signal: context.signal } : {}) });
     const retained = readSessionSpawnConfigurationSource(input,
       isAgentCaller(context) ? context.defaultSessionId : undefined) !== 'defaults';
+    const couldUsePool = couldUseMultiProviderPoolOnSessionSpawnV2(input);
+    const needsPrivateMemberSnapshot = !(retained && !couldUsePool) && canReadPrivateSessionDefaults(custody.credentials, context);
+    const memberSnapshotPromise = needsPrivateMemberSnapshot && !custody.operation
+      ? runWithServerHttpBaseUrl(requesterServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
+        credentials: custody.credentials, mode: 'blocking', publication: 'invocation',
+        deps: { applySideEffects: () => undefined }, ...(context.signal ? { signal: context.signal } : {}),
+      })).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      )
+      : null;
     const captured = retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
       : await loadManagedSessionDefaultsContextV1({ ...input.projectContext,
       primaryTeamId: input.primaryTeamId,
@@ -138,13 +149,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!machineId) return unavailable('machine_target_unavailable');
       executionTarget = { serverId: home.serverId, machineId };
     }
-    const couldUsePool = couldUseMultiProviderPoolOnSessionSpawnV2(input);
-    const memberSnapshot = retained && !couldUsePool || !canReadPrivateSessionDefaults(custody.credentials, context) ? null
-      : custody.operation ? custody.operation.readSnapshot()
-      : await runWithServerHttpBaseUrl(requesterServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
-        credentials: custody.credentials, mode: 'blocking', publication: 'invocation',
-        deps: { applySideEffects: () => undefined }, ...(context.signal ? { signal: context.signal } : {}),
-      }));
+    let memberSnapshot = !needsPrivateMemberSnapshot ? null
+      : custody.operation ? custody.operation.readSnapshot() : null;
+    if (memberSnapshotPromise) {
+      const settled = await memberSnapshotPromise;
+      if (!settled.ok) throw settled.error;
+      memberSnapshot = settled.value;
+    }
     if ((!retained || couldUsePool) && custody.operation && !memberSnapshot) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false });
     }

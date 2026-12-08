@@ -14,6 +14,9 @@ import type {
 } from '../flows/enrollMachineFlow.js';
 
 const DEFAULT_DAEMON_READY_POLL_MS = 500;
+// Fast progressive ramp (100 + 150 + 250 = 500ms) detects ready daemons up to 5x faster
+// while aligning steady-state polling with the 500ms cadence.
+const DEFAULT_DAEMON_READY_POLL_SCHEDULE_MS = [100, 150, 250, DEFAULT_DAEMON_READY_POLL_MS] as const;
 
 /** One readiness observation for setup and service actions; cancellation owns standalone lifetime. */
 export async function waitForMachineOnline<T extends EnrollMachineDaemonStatus>(opts: Readonly<{
@@ -24,13 +27,13 @@ export async function waitForMachineOnline<T extends EnrollMachineDaemonStatus>(
   requireServiceInstalled?: boolean;
   readLogHint?: () => Promise<string | null>;
 }>): Promise<T> {
-  const pollMs = readPositiveIntEnv(
+  const configuredPollMs = readOptionalPositiveIntEnv(
     'HAPPIER_BOOTSTRAP_SETUP_THIS_COMPUTER_SERVICE_READY_POLL_MS',
-    DEFAULT_DAEMON_READY_POLL_MS,
     { min: 50, max: 5_000 },
   );
   const deadline = opts.timeoutMs == null ? null : Date.now() + opts.timeoutMs;
   let sawRunning = false;
+  let pollAttempt = 0;
   while (true) {
     opts.signal?.throwIfAborted();
     const latest = await opts.readStatus({ signal: opts.signal,
@@ -51,7 +54,10 @@ export async function waitForMachineOnline<T extends EnrollMachineDaemonStatus>(
       );
     }
     sawRunning ||= latest.daemonRunning;
-    await waitForDelay(pollMs, opts.signal);
+    const delayMs = configuredPollMs
+      ?? DEFAULT_DAEMON_READY_POLL_SCHEDULE_MS[Math.min(pollAttempt, DEFAULT_DAEMON_READY_POLL_SCHEDULE_MS.length - 1)]!;
+    pollAttempt += 1;
+    await waitForDelay(delayMs, opts.signal);
   }
 }
 
@@ -354,17 +360,17 @@ function readMachineRegistrationState(value: unknown): 'no-local-id' | 'local-on
     : undefined;
 }
 
-function readPositiveIntEnv(
+function readOptionalPositiveIntEnv(
   envVarName: string,
-  fallback: number,
   bounds: Readonly<{ min: number; max: number }>,
-): number {
+): number | null {
   const raw = String(process.env[envVarName] ?? '').trim();
-  const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
-  const value = Number.isInteger(parsed) ? parsed : fallback;
-  if (value < bounds.min) return bounds.min;
-  if (value > bounds.max) return bounds.max;
-  return value;
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed)) return null;
+  if (parsed < bounds.min) return bounds.min;
+  if (parsed > bounds.max) return bounds.max;
+  return parsed;
 }
 
 async function waitForDelay(delayMs: number, signal?: AbortSignal): Promise<void> {

@@ -393,3 +393,35 @@ const RELEASED_0_2_SERVER_SET_REPLY = {
     },
   },
 };
+
+describe('W42-F progressive daemon-ready poll ramp', () => {
+  it('probes daemon readiness on a progressive [100, 150, 250, 500]ms ramp before settling at 100ms instead of 500ms', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let settled = false;
+    const executor = createEnrollMachineFlowExecutorFromHappierJsonExecutor({
+      executor: {
+        runHappierText: async () => ({ status: 0, stdout: '', stderr: '' }),
+        runHappierJson: async () => {
+          reads += 1;
+          if (reads === 1) {
+            return { service: { installed: true }, daemon: { running: false, healthy: false }, auth: { needsAuth: false } };
+          }
+          return { service: { installed: true }, daemon: { running: true, healthy: true }, auth: { needsAuth: false } };
+        },
+      },
+    });
+    const pending = executor.waitForReadyDaemon!({ timeoutMs: 2_000, requireMachineControlReady: true }).then((value) => {
+      settled = true;
+      return value;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(settled).toBe(true);
+      expect(reads).toBe(2);
+      await expect(pending).resolves.toMatchObject({ serviceInstalled: true, daemonRunning: true, daemonHealthy: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -297,7 +297,6 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
         }
     }
     const platform = (previous ? undefined : input.platform) ?? await probeManagedNativeGuestPlatform(input.io.exec, input.signal, 'session-holder');
-    const artifacts = await input.resolveArtifacts(platform);
     const q = safeBashSingleQuote;
     const directory = `${platform.home}/.happier/holder/${input.version}`;
     const socketDirectory = `${platform.home}/.happier/holder/run`;
@@ -307,10 +306,17 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
     const stampCommand = input.retainVerification && platform.os === 'linux' ? guestHolderStampCommand(placement) : undefined;
     // Setup errors remain fatal. Digest inspection may return some rows and
     // fail for missing files, so only its exit status is ignored.
-    const inspection = await run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && {
+    const [artifactsResult, inspectionResult] = await Promise.allSettled([
+        input.resolveArtifacts(platform),
+        run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && {
         ${stampCommand ? `${stampCommand};` : ''}
         (${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null) || :;
-    }`);
+    }`),
+    ]);
+    if (artifactsResult.status === 'rejected') throw artifactsResult.reason;
+    if (inspectionResult.status === 'rejected') throw inspectionResult.reason;
+    const artifacts = artifactsResult.value;
+    const inspection = inspectionResult.value;
     let stamp = stampCommand ? readGuestHolderStamp(inspection, platform.home) : undefined;
     const present = new Map(Array.from(inspection.matchAll(/^([\da-f]{64})\s+([^\s]+)$/gmu), ([, digest, name]) => [name, digest]));
     const files = Object.keys(SESSION_HOLDER_FILES) as (keyof typeof SESSION_HOLDER_FILES)[];
