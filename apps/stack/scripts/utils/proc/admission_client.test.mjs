@@ -134,6 +134,53 @@ test('admitted callbacks preserve their result and failure, and refusal never ru
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
   });
 
+test('compile-bearing gate preparation admits its nested coherence phase with one reservation',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 128 * 1024 * 1024, totalMemoryKiB: 128 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
+      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '1' },
+      repoDir: fixture.root };
+    await admissionClient.runAdmittedTask(options, async env => {
+      const slot = env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
+      assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        requireInherited: true, env }, async nestedEnv => {
+        assert.equal(nestedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, slot);
+        assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 1);
+        return 'compiled';
+      }), 'compiled');
+    });
+    assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
+  });
+
+test('non-compiling gate preparation holds no coherence lease and cannot admit a nested compiler',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 128 * 1024 * 1024, totalMemoryKiB: 128 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
+      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '' },
+      repoDir: fixture.root };
+    await admissionClient.runAdmittedTask(options, async env => {
+      await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        requireInherited: true, env }, async () => assert.fail('unadmitted compiler ran')),
+      { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
+      // A separate cold coherence admission must remain possible while the light gate runs.
+      assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        noWait: true }, async () => 'lease available'), 'lease available');
+    });
+    await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+      requireInherited: true }, async () => assert.fail('unadmitted compiler ran')),
+    { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
+  });
+
 test('a Node payload in the jobs slice skips the launcher reentry while retaining process custody',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

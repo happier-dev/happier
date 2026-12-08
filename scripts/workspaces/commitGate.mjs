@@ -544,6 +544,7 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
       ? { ...previous, head: treeOf(previous.head), tree: treeOf(previous.tree) } : undefined;
     request = { head: headTree, packet: { base: treeOf(packet.base), tree: treeOf(packet.tree) },
       message, previous: exactPrevious, offQueue, generatedOutputs, submitted, writerPriority,
+      compileBearing: touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...packet })),
       captureDisjointInputs: Boolean(reportDisjointInputs) };
   }
   let outcome;
@@ -769,7 +770,10 @@ async function prepareAdmittedPacket(request, reportDisjointInputs) {
       `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
       '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs', '--exec-admitted',
       '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
-    ], { cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
+    ], { cwd: repo, env: { ...process.env,
+      HAPPIER_COMMIT_GATE_COMPILE: request.packet
+        && touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...request.packet })) ? '1' : '',
+      HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
       stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true });
     let outcome;
     const output = createInterface({ input: child.stdout });

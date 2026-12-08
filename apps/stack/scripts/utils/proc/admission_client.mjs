@@ -197,7 +197,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // Acquire the host-global coherence lease jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
-  const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+  const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+    || (className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_COMPILE === '1');
   const coherenceLocks = coherence ? [{ path: resolve(root, 'commit-type-coherence.lock') }] : [];
   locks = [...coherenceLocks, ...locks];
   const cancellation = new AbortController();
