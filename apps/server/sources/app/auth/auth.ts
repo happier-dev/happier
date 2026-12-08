@@ -2176,6 +2176,8 @@ class AuthModule {
             where: { accountId: userId, contentRootUpgradeV1: { not: DbNull } },
             data: { contentRootUpgradeV1: DbNull },
         });
+        // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
+        await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;
     }
 

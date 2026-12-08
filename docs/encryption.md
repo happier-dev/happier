@@ -3328,8 +3328,9 @@ held until their requester-child reader is verified on the carrying cut.
 The write switch depends on the full eligible reader set. An offline reader
 without a key can hold it open even when the automatic cohort is empty.
 One Account-fenced owner evaluates completion after enrollment, durable
-acknowledgement, withdrawal of a Machine or sign-in, or reversible replacement
-of an eligible reader. Undo keeps the Account policy committed. The replacement
+acknowledgement, withdrawal of a Machine or sign-in (one device, the legacy
+sign-in group, or every sign-in at once), or reversible replacement of an
+eligible reader. Undo keeps the Account policy committed. The replacement
 transaction takes the Account admission fence before changing the reader set.
 Its write activation
 stays disabled in this development slice. The Account write rollout requires

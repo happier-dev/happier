@@ -168,7 +168,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             .toEqual([403, 403, 403]);
     });
 
-    it.each(["acknowledgement", "revocation", "replacement"] as const)(
+    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement"] as const)(
         "disposes the exact admitted capsule on %s and refuses a replay after withdrawal",
         async outcome => {
             const recoverySecret = randomBytes(32);
@@ -273,6 +273,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const readSwitch = async () => (await db.account.findUniqueOrThrow({
                 where: { id: accountId }, select: { accountScopedWriteV2At: true },
             })).accountScopedWriteV2At;
+            if (outcome === "signOutEverywhere") {
+                // Withdrawing every sign-in withdraws the last blocking reader, like revoke-one and legacy sign-out.
+                await auth.signOutEverywhere(accountId);
+                expect(await readSwitch()).toEqual(expect.any(Date));
+                expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
+                return;
+            }
             if (outcome === "revocation") {
                 const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
                     headers: { authorization: `Bearer ${holder}` } });
