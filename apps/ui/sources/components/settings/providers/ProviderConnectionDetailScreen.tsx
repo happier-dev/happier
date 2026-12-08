@@ -38,7 +38,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { MachineScopedSection } from '@/components/settings/machines/MachineScopedSection';
-import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { ProviderExternalLinkItem } from '@/components/settings/providers/ProviderExternalLinkItem';
 import { ProviderHeaderActions, ProviderProbeResult, ProviderSavedSecretControl } from '@/components/settings/providers/ProviderPageParts';
@@ -931,16 +931,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         }), 'enable:account');
     }, [invalidateProbe, mutation, props.connectionId]);
 
-    const openWebsite = React.useCallback(async (url: string) => {
-        let opened = false;
-        try {
-            opened = await openExternalUrl(url);
-        } catch {
-            opened = false;
-        }
-        if (!opened) await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
-    }, []);
-
     // Share is a header button where the page draws its own actions, and a row of the one menu where the
     // phone's navigation bar holds them (the fold cannot run a button that needs its own hook).
     const shareOffer = connection?.teamCredentialSourceOffer;
@@ -1087,13 +1077,13 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             id: 'website',
             testID: 'provider-connection-menu-website',
             title: t('settingsProviders.links.providerWebsite'),
-            onSelect: () => openWebsite(websiteUrl),
+            onSelect: () => openExternalUrlWithFeedback(websiteUrl),
         }] : []),
         ...(providerMenu && keyUrl && keySaved ? [{
             id: 'getApiKey',
             testID: 'provider-connection-menu-get-api-key',
             title: t('settingsProviders.links.getApiKey'),
-            onSelect: () => openWebsite(keyUrl),
+            onSelect: () => openExternalUrlWithFeedback(keyUrl),
         }] : []),
         ...(providerMenu && customEditable ? [{
             id: 'edit',

@@ -1461,7 +1461,8 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(findMenuAction(screen, 'plugin')).toBeUndefined();
     });
 
-    it('opens a website-only projected Provider destination without mutating connection state', async () => {
+    it.each(['allowed', 'off'] as const)('honors %s when opening a website-only projected Provider destination', async (policy) => {
+        await account.home.setActionPolicy(account.serverId, 'links.openExternal', 'ui', policy);
         state.connection = connection({
             websiteUrl: 'https://provider.example.test',
             probeCapability: 'catalog',
@@ -1475,10 +1476,20 @@ describe('ProviderConnectionDetailScreen', () => {
 
         expect(findMenuAction(screen, 'website')).toBeDefined();
         expect(titles).not.toContain('settingsProviders.links.getApiKey');
-        await pressAndFlush(findMenuAction(screen, 'website'));
+        const website = findMenuAction(screen, 'website');
+        await act(async () => { await website?.props.onPress(); });
 
-        expect(openUrl).toHaveBeenCalledWith('https://provider.example.test');
+        if (policy === 'off') {
+            expect(openUrl).not.toHaveBeenCalled();
+            expect(alert.mock.calls).toEqual([
+                [expect.any(String), 'actionConfirmations.turnedOffMessage', expect.any(Array)],
+            ]);
+        } else {
+            expect(openUrl.mock.calls).toEqual([['https://provider.example.test']]);
+            expect(alert).not.toHaveBeenCalled();
+        }
         expect(run).not.toHaveBeenCalled();
+        expect(accountCatalogWrites()).toHaveLength(0);
         expect(state.connection).toBe(initialConnection);
         expect(findTestRow(screen)?.props.subtitle)
             .toBe(testStatusBefore);
@@ -1641,11 +1652,17 @@ describe('ProviderConnectionDetailScreen', () => {
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
 
-        await pressAndFlush(findMenuAction(screen, 'website'));
+        const website = findMenuAction(screen, 'website');
+        await act(async () => { await website?.props.onPress(); });
 
-        expect(alert).toHaveBeenCalledWith('common.error', 'settingsProviders.links.failedToOpen');
+        expect(alert.mock.calls).toEqual([
+            ['common.error', 'connectedServices.oauthPaste.alerts.failedToOpenUrl', expect.arrayContaining([
+                expect.objectContaining({ text: 'approvals.technicalDetails' }),
+            ])],
+        ]);
         expect(findComposite(screen, 'provider-connection-header', 'title')?.props.title).toBe('Acme');
         expect(run).not.toHaveBeenCalled();
+        expect(accountCatalogWrites()).toHaveLength(0);
     });
 
     it('omits contribution links for unavailable sources and custom connections without metadata', async () => {

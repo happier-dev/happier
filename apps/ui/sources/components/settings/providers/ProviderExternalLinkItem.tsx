@@ -4,9 +4,8 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Item } from '@/components/ui/lists/Item';
-import { Modal } from '@/modal';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { t } from '@/text';
-import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 type ProviderExternalLinkKind = 'providerWebsite' | 'getApiKey';
 
@@ -36,17 +35,7 @@ export function ProviderExternalLink(props: Readonly<{
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const label = props.label ?? t(`settingsProviders.links.${props.kind}`);
-    const open = React.useCallback(async () => {
-        let opened = false;
-        try {
-            opened = await openExternalUrl(props.url);
-        } catch {
-            opened = false;
-        }
-        if (!opened) {
-            await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
-        }
-    }, [props.url]);
+    const open = React.useCallback(() => openExternalUrlWithFeedback(props.url), [props.url]);
     return (
         <HappierLink
             label={label}

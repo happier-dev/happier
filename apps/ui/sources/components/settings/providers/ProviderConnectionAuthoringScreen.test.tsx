@@ -512,7 +512,8 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(routerReplace).not.toHaveBeenCalled();
     });
 
-    it('opens the projected API-key destination without mutating the Provider draft', async () => {
+    it.each(['allowed', 'off'] as const)('honors %s when opening the projected API-key destination from the Provider draft', async (policy) => {
+        await account.home.setActionPolicy(account.serverId, 'links.openExternal', 'ui', policy);
         state.credential = { required: true, keyUrl: 'https://keys.example.test' };
         describeProviderConnections.mockResolvedValueOnce({
             status: 'success', connections: [], available: [], discoveryCandidates: [], localInstallations: [],
@@ -543,8 +544,17 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await Promise.resolve();
         });
 
-        expect(openUrl).toHaveBeenCalledWith('https://keys.example.test');
+        if (policy === 'off') {
+            expect(openUrl).not.toHaveBeenCalled();
+            expect(modalAlert.mock.calls).toEqual([
+                [expect.any(String), 'actionConfirmations.turnedOffMessage', expect.any(Array)],
+            ]);
+        } else {
+            expect(openUrl.mock.calls).toEqual([['https://keys.example.test']]);
+            expect(modalAlert).not.toHaveBeenCalled();
+        }
         expect(run).not.toHaveBeenCalled();
+        expect(stored.writes).toBe(0);
     });
 
     it('inspects a foreign daemon but never offers Account A Saved Secrets with colliding ids', async () => {
