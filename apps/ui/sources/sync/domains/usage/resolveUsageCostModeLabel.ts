@@ -57,6 +57,14 @@ export function usageCostBasisChipRepeatsSelector(kind: string, appCalls: boolea
     return selectorKind !== null && usageCostBasisChipLabel(kind, appCalls) === usageCostBasisLabel(selectorKind, appCalls);
 }
 
+/**
+ * The page's basis selector (`selectorKind`, null where none shows) already names this money's whole basis: an amount
+ * in that basis is bare, because the selector says it once for the view (design clarity 1203 #9).
+ */
+export function usageCostBasisRepeatsSelector(kind: string, selectorKind: string | null): boolean {
+    return selectorKind !== null && usageCostBasisLabel(kind, false) === usageCostBasisLabel(selectorKind, false);
+}
+
 export function resolveUsageCostModeLabel(input: Readonly<{
     availableCostModes: readonly UsageCostMode[];
     mode: UsageCostMode;

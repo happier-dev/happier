@@ -17,7 +17,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { useUsageWork } from './useUsageWork';
 import { resolveUsagePageInitialFilters } from '../usageRouteParams';
 import { resolveUsageWidgetPageInitialQuery } from '../usageWidgetPageContext';
-import { UsageAgentMark, usagePeriodPhrase } from './usageBodyKit';
+import { UsageAgentMark, UsagePageCaptionHost, usagePeriodPhrase } from './usageBodyKit';
 import { usageCostKindPhrase } from '../usageCostPresentation';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -3205,5 +3205,28 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(screen.findAllHostsByTestId('value.autopsy.cost.basis')).toHaveLength(1);
     const timeline = screen.findAllByType(UsageWorkSectionTitle).find(node => node.props.children === t('usage.board.work.costOverTime'));
     expect(timeline?.props.caption).toBe(`USD · ${t('usage.board.work.costElapsedCaption')}`);
+  });
+
+  it('leaves Work money bare where the page basis selector already names its basis; off the page it keeps the basis (309 Cost-lens observation)', async () => {
+    const workQuery = normalizeUsageQuery({ ...query, metric: 'cost', costBasis: 'api_equivalent' });
+    const row = contribution('a', 's1', 't1');
+    const measured = { ...row, cost: { ...row.cost, apiEquivalentUsd: 7 } };
+    const linked = allocateFixtureWork({ contributions: [measured], evidence: [evidence('s1', 't1', 2493)] });
+    const accounting = { ...slice.accounting!, totals: { eventCount: 1, tokens: measured.tokens, cost: measured.cost }, contributions: [measured],
+      breakdowns: { project: [{ key: 'p1', label: 'Workspace', eventCount: 1, tokens: measured.tokens, cost: measured.cost }] } };
+    const costSlice = withFixtureWorkAccounting({ ...slice, work: linked, accounting, requestedQuery: workQuery, shownQuery: workQuery,
+      workSummary: projectUsageWorkSummary(linked.outcomes, true, { work: linked, contributions: fixtureContributions(linked) }) });
+    const ledger = <UsageProjectLedgerWidget {...props} query={workQuery} slice={costSlice} id="usage_project_ledger" testID="ledger" />;
+    const phrase = t('usage.board.page.kindApiEquivalent');
+    const offPage = await renderScreen(ledger);
+    try { expect(offPage.getTextContent()).toContain(`$7.00 ${phrase}`); } finally { await offPage.unmount(); }
+    const onPage = await renderScreen(<UsagePageCaptionHost period={workQuery.period} metric="cost" basisSaid={false} costBasisKind="api_equivalent">
+      {ledger}
+    </UsagePageCaptionHost>);
+    try {
+      const text = onPage.getTextContent();
+      expect(text).toContain('$7.00');
+      expect(text).not.toContain(phrase);
+    } finally { await onPage.unmount(); }
   });
 });

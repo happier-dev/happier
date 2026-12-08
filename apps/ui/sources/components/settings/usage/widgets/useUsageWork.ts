@@ -18,9 +18,10 @@ import {
   type UsageWorkMoneyBasis,
   type UsageWorkSessionIdentity,
 } from './usageWorkPresentation';
-import { useUsageAnalyticsView, useUsageProjectAnchorOf, useUsageProjectNames, usageMachinePlace, useUsageSessionRows } from './usageBodyKit';
+import { useUsageAnalyticsView, useUsagePageCostBasisKind, useUsageProjectAnchorOf, useUsageProjectNames, usageMachinePlace, useUsageSessionRows } from './usageBodyKit';
 import { buildUsageRouteParams } from '../usageRouteParams';
 import { usageCostKindPhrase } from '../usageCostPresentation';
+import { usageCostBasisRepeatsSelector } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 function countLabels(labels: readonly string[]): Map<string, number> {
@@ -68,14 +69,17 @@ export function useUsageWork(
     cachedInput.byKey.set(key, built);
     return built;
   }, [work, contributions, query.metric, query.costBasis, namesKey, namedProjectKeys, anchorOf]);
+  // Money in the basis the page's selector names is bare; the selector says that basis once (clarity 1203 #9).
+  const selectorKind = useUsagePageCostBasisKind();
   const format = React.useCallback(
     (value: number | null, moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
       // An unknown amount is unpriced money, or a token count not measured: never "no API price" for tokens.
       value === null ? t(query.metric === 'cost' ? 'usage.board.recap.money_unpriced' : 'usage.board.page.notMeasuredYet') : query.metric === 'cost'
-        ? moneyBasis ? `${formatUsageCost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
+        ? moneyBasis ? usageCostBasisRepeatsSelector(moneyBasis.kind, selectorKind) ? formatUsageCost(value, moneyBasis.currency)
+          : `${formatUsageCost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
           : t('usage.board.recap.money_unpriced')
         : formatTokenCount(value),
-    [summary?.moneyBasis, query.metric],
+    [summary?.moneyBasis, query.metric, selectorKind],
   );
   const cell = React.useCallback((value: number | null, moneyBasis: UsageWorkMoneyBasis | null) =>
     query.metric !== 'cost' || moneyBasis !== null && summary?.moneyBasis?.kind === moneyBasis.kind

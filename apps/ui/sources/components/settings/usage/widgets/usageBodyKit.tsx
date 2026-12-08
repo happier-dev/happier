@@ -186,6 +186,11 @@ export function UsagePageCaptionHost(props: Readonly<{
   return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
 }
 
+/** The cost basis the Usage page's basis selector names; null off the page or where no selector shows. */
+export function useUsagePageCostBasisKind(): string | null {
+  return React.useContext(UsagePageCaptionFactsContext)?.costBasisKind ?? null;
+}
+
 export function useUsagePageLayoutId(): string | null {
   return React.useContext(UsagePageCaptionFactsContext)?.layoutId ?? null;
 }
