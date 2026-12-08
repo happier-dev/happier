@@ -404,9 +404,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}-${{ steps.candidate.outputs.candidate_sha }}
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}
           restore-keys: |
-            android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}-
+            android-native-v1-${{ runner.os }}-
       - name: EAS build (pipeline)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -503,12 +503,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Enable Corepack (Yarn)
-        uses: ./.github/actions/enable-corepack-yarn
       - name: Install release verifier dependencies
-        env:
-          HAPPIER_INSTALL_SCOPE: release-runtime
-        uses: ./.github/actions/install-yarn-dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download built APK candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

@@ -123,9 +123,9 @@ test('APK build stays on candidate bytes while trusted workflow control owns sig
   assert.match(publishStep?.run ?? '', /--target-sha "\$AUTHORIZED_SHA"/);
   assert.match(publishStep?.run ?? '', /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
 
-  const install = publish.steps.find((step) => step.uses === './.github/actions/install-yarn-dependencies');
-  assert.equal(install?.env?.HAPPIER_INSTALL_SCOPE, 'release-runtime');
-  assert.ok(publish.steps.find((step) => step.uses === './.github/actions/enable-corepack-yarn'));
+  const install = publish.steps.findIndex((step) => step.uses === './.github/actions/install-signing-dependencies');
+  assert.ok(install >= 0 && install < publish.steps.indexOf(publishStep));
+  assert.equal(publish.steps.some(step => step.uses === './.github/actions/install-yarn-dependencies'), false);
 });
 
 test('immutable APK recovery installs the release verifier runtime before promotion', () => {
@@ -156,7 +156,9 @@ test('local native builds reuse independent Android caches and honor fingerprint
   assert.ok(cache);
   for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
   assert.match(cache.with.key, /android-native-v1-/);
-  assert.doesNotMatch(cache.with.key, /modules-v1/);
+  assert.doesNotMatch(cache.with.key, /modules-v1|candidate_sha/);
+  assert.ok(cache.with.key.includes("hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**')"));
+  assert.equal(cache.with['restore-keys'].trim(), 'android-native-v1-${{ runner.os }}-');
   const toolchain = workflow.jobs.build_android.steps.find(step => step.name === 'Select hosted Android toolchain and compiler cache');
   assert.match(toolchain.run, /command -v ccache/);
   for (const variable of ['CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER']) assert.ok(toolchain.run.includes(`${variable}=$ccache_executable`));

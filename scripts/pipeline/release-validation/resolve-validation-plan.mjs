@@ -219,7 +219,10 @@ export async function main(argv = process.argv.slice(2)) {
     includeSuiteIds: csv(values['include-suites']),
     waiveSuiteIds: csv(values['waive-suites']),
   });
+  // Artifact verification already runs in verify_candidate; only tests.yml suites need a call.
+  const anySuiteSelected = OUTPUT_KEYS.some((key) => key !== 'run_artifact_verify' && result[key] === 'true');
   const lines = [
+    `any_suite_selected=${anySuiteSelected}`,
     ...OUTPUT_KEYS.map((key) => `${key}=${result[key]}`),
     `waived_suite_ids=${result.waivedSuiteIds.join(',')}`,
     `skipped_suites=${result.skippedSuites.join('; ')}`,

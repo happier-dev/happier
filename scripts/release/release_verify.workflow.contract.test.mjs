@@ -242,3 +242,34 @@ test('release-verify proves a deployed server loaded the exact candidate revisio
   assert.match(step.run, /test -n "\$SERVER_API_VERSION_URL"/);
   assert.match(step.run, /verify-loaded-release-revision\.mjs/);
 });
+
+
+test('release verification skips an empty suite call and rejects unexpected skips or failures', async () => {
+  const { evaluate } = await import('./releaseConditionsTestkit.mjs');
+  const { main } = await import('../pipeline/release-validation/resolve-validation-plan.mjs');
+  const { mkdtemp, readFile: read, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-verify.yml'), 'utf8'));
+  const dir = await mkdtemp(join(tmpdir(), 'empty-verification-'));
+  try {
+    for (const [extra, expected] of [[[], 'false'], [['--include-suites', 'installers-smoke'], 'true']]) {
+      const output = join(dir, expected);
+      await main(['--profile', 'integrated', '--has-cli-candidate', 'true', '--source-binary-smoke-validated', 'true', '--github-output', output, ...extra]);
+      assert.match(await read(output, 'utf8'), new RegExp(`^any_suite_selected=${expected}$`, 'm'));
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+  assert.equal(workflow.jobs.resolve_validation_profile.outputs.any_suite_selected, '${{ steps.profile.outputs.any_suite_selected }}');
+  for (const selected of ['true', 'false', '']) {
+    for (const result of ['success', 'failure', 'skipped', 'cancelled']) {
+      const needs = {
+        verify_candidate: { result: 'success', outputs: {} },
+        resolve_validation_profile: { result: 'success', outputs: { any_suite_selected: selected } },
+        verify: { result, outputs: {} },
+      };
+      assert.equal(evaluate(workflow.jobs.verify.if, {}, needs), selected === 'true');
+      assert.equal(evaluate(workflow.jobs.product_results.if, {}, needs), result === 'success' || (result === 'skipped' && selected === 'false'));
+      needs.resolve_validation_profile.result = 'failure';
+      assert.equal(evaluate(workflow.jobs.product_results.if, {}, needs), false);
+    }
+  }
+});
