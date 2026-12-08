@@ -13,8 +13,8 @@ import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 
-import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
-export { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
+import { ApprovalProfileIdV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
+export { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
 const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
 export type ApprovalProfileMergeModeV1 = 'full' | 'tighten-only';
 
@@ -75,12 +75,6 @@ export function resolveInheritedApprovalProfileIdV1(
 ): string | null {
   return requestedId === undefined ? inheritedId ?? null : requestedId;
 }
-
-export const ApprovalProfileResolutionV1Schema = lazyZodSchema(() => z.strictObject({
-  status: z.enum(['available', 'missing']),
-  requestedId: ApprovalProfileIdV1Schema,
-}));
-export type ApprovalProfileResolutionV1 = Readonly<z.infer<typeof ApprovalProfileResolutionV1Schema>>;
 
 /** The opened Artifact catalog row; access is decided by the Artifact transport. */
 export type ReadableApprovalProfileV1 = Readonly<{
