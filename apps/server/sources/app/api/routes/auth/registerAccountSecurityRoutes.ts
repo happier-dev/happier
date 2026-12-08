@@ -29,7 +29,7 @@ import { PasswordHashOverloadedError } from "@/app/auth/password/passwordHashAdm
 import { linkIdentityInTx, ProviderAlreadyLinkedError, unlinkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
 import { countActiveHomeOwnersInTx } from "@/app/home/governance/homeCapabilities";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
-import { db, isPrismaUniqueConstraintError } from "@/storage/db";
+import { db, getDbProviderFromEnv, isPrismaUniqueConstraintError } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
@@ -161,6 +161,10 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}), ...proofPolicy });
     });
 
+    const accountRelationLoad = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
+        ? {}
+        : { relationLoadStrategy: "join" as const };
+
     app.post(NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, { attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.reset.submit") }, schema: { body: PlainPasswordResetSubmitRequestV1Schema, response: { 200: PlainPasswordResetSubmitResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
@@ -174,10 +178,19 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 const operation = await readNativeAuthOneTimeOperation(tx, { purpose: "reset_plain_password", token: request.body.token });
                 if (operation?.purpose !== "reset_plain_password") return "invalid" as const;
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, operation.accountId, "exclusive");
-                const account = await tx.account.findUnique({ where: { id: operation.accountId }, select: { status: true, encryptionMode: true } });
+                const account = await tx.account.findUnique({
+                    ...accountRelationLoad,
+                    where: { id: operation.accountId },
+                    select: {
+                        status: true,
+                        encryptionMode: true,
+                        AccountIdentity: { where: { provider: "email" }, select: { id: true, providerUserId: true } },
+                        AccountPasswordCredential: { select: { revision: true, credential: true } },
+                    },
+                });
                 if (!account) return "invalid" as const;
-                const identity = await tx.accountIdentity.findUnique({ where: { accountId_provider: { accountId: operation.accountId, provider: "email" } }, select: { id: true, providerUserId: true } });
-                const current = await tx.accountPasswordCredential.findUnique({ where: { accountId: operation.accountId }, select: { revision: true, credential: true } });
+                const [identity] = account.AccountIdentity;
+                const current = account.AccountPasswordCredential;
                 if (account.encryptionMode !== "plain" || !identity || identity.providerUserId !== operation.expectedNativeIdentity
                     || identity.id !== operation.nativeIdentityId
                     || !current || current.revision !== operation.credentialRevision
@@ -289,15 +302,25 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (!normalized) return reply.code(400).send({ error: "invalid_request" });
         const outcome = await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, request.userId, "exclusive");
-            const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true } });
+            const account = await tx.account.findUnique({
+                ...accountRelationLoad,
+                where: { id: request.userId },
+                select: {
+                    status: true,
+                    encryptionMode: true,
+                    publicKey: true,
+                    AccountPasswordCredential: { select: { accountId: true } },
+                    AccountIdentity: { where: { provider: "email" }, select: { id: true } },
+                    AccountEmail: { where: { normalizedEmail: normalized.normalizedEmail }, select: { accountId: true } },
+                },
+            });
             if (!account || account.status !== "active" || account.encryptionMode !== body.kind) return "inconsistent" as const;
             if (body.kind === "e2ee"
                 && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                     accountId: request.userId, publicKey: account.publicKey, envelope: body.targetCredential.envelope,
                 })) return "inconsistent" as const;
-            if (await tx.accountPasswordCredential.findUnique({ where: { accountId: request.userId } })) return "conflict" as const;
-            if (await tx.accountIdentity.findUnique({ where: { accountId_provider: { accountId: request.userId, provider: "email" } } })) return "conflict" as const;
-            const mailbox = await tx.accountEmail.findUnique({ where: { accountId_normalizedEmail: { accountId: request.userId, normalizedEmail: normalized.normalizedEmail } }, select: { accountId: true } });
+            if (account.AccountPasswordCredential || account.AccountIdentity.length > 0) return "conflict" as const;
+            const [mailbox] = account.AccountEmail;
             let mailboxOperation: Awaited<ReturnType<typeof readNativeAuthOneTimeOperation>> = null;
             if (!mailbox) {
                 if (!body.verificationToken) return "reauthentication" as const;

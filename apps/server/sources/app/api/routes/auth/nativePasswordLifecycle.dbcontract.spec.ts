@@ -36,6 +36,7 @@ import { registerAccountSecurityRoutes } from "./registerAccountSecurityRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createEnvPatcher } from "@/testkit/env";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 
@@ -130,7 +131,7 @@ describe("native password public-owner provider contract", () => {
     const createdTeamIds = new Set<string>();
     const issuedProofKeys = new Set<string>();
     let connected = false;
-    const env = createEnvPatcher(["HANDY_MASTER_SECRET", "HAPPIER_DB_TX_MAX_RETRIES"]);
+    const env = createEnvPatcher(["HANDY_MASTER_SECRET", "HAPPIER_DB_TX_MAX_RETRIES", "HAPPIER_SQL_TELEMETRY", "HAPPIER_SQL_TELEMETRY_FINGERPRINTS"]);
 
     beforeAll(async () => {
         if (!databaseUrl) return;
@@ -145,6 +146,8 @@ describe("native password public-owner provider contract", () => {
         process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
         process.env.HAPPIER_SERVER_IDENTITY_ID = `srv_native-auth-${provider}-contract`;
         env.set("HANDY_MASTER_SECRET", process.env.HANDY_MASTER_SECRET ?? "native-password-lifecycle-db-contract");
+        env.set("HAPPIER_SQL_TELEMETRY", "1");
+        env.set("HAPPIER_SQL_TELEMETRY_FINGERPRINTS", "1");
         if (provider === "mysql") await initDbMysql();
         else initDbPostgres();
         await db.$connect();
@@ -172,6 +175,52 @@ describe("native password public-owner provider contract", () => {
         if (connected) await shutdownDbClient();
         env.restore();
     });
+
+    providerIt("decides password reset and enrollment from one locked Account snapshot each", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        createdAccountIds.add(account.id);
+        const email = `${randomUUID()}@password-snapshot.example.test`;
+        const password = "password mutation snapshot fixture";
+        const credential = { v: 1, kind: "plain_password_hash",
+            hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } as const;
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = createApp();
+        await app.ready();
+        const routeSelects = (measured: Awaited<ReturnType<typeof captureSqlTelemetry>>) =>
+            measured.summary?.sqlFingerprints?.filter((statement) =>
+                statement.verb === "SELECT" && statement.callSite?.startsWith("app/api/routes/auth/registerAccountSecurityRoutes.ts:"))
+                .reduce((count, statement) => count + statement.count, 0);
+        try {
+            const enroll = await captureSqlTelemetry(() => app.inject({
+                method: "POST", url: "/v1/account/password/enroll",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, kind: "plain", email, targetCredential: credential,
+                    reauthentication: { provider: "mtls", pending: randomUUID(), proof: randomUUID() } },
+            }));
+            expect(enroll.result.statusCode, enroll.result.body).toBe(403);
+            expect(enroll.result.json()).toEqual({ error: "reauthentication_required" });
+            // Account fence and the joined Account snapshot.
+            expect.soft(routeSelects(enroll)).toBe(2);
+
+            const identity = await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: email, profile: {} } });
+            await db.accountPasswordCredential.create({ data: { accountId: account.id, revision: 2, credential } });
+            const resetProof = await inTx(tx => issueNativeAuthOneTimeOperationInTx(tx, {
+                v: 1, purpose: "reset_plain_password", accountId: account.id, credentialRevision: 1,
+                nativeIdentityId: identity.id, expectedNativeIdentity: email,
+            }));
+            issuedProofKeys.add(createNativeAuthOneTimeOperationKeyV1("reset_plain_password", resetProof.rawBearer));
+            const reset = await captureSqlTelemetry(() => app.inject({
+                method: "POST", url: "/v1/auth/password/reset/submit",
+                payload: { v: 1, token: resetProof.rawBearer, password },
+            }));
+            expect(reset.result.statusCode, reset.result.body).toBe(400);
+            expect(reset.result.json()).toEqual({ error: "invalid_reset" });
+            // Bearer lookup, Account fence, and the joined Account snapshot.
+            expect(routeSelects(reset)).toBe(3);
+        } finally {
+            await app.close();
+        }
+    }, 120_000);
 
     providerIt("provisions, logs in, changes a full-length sign-in address, and preserves normalization uniqueness", async () => {
         const runKey = randomUUID().replace(/-/gu, "").slice(0, 16);
