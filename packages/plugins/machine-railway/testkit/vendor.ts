@@ -10,12 +10,12 @@ export function railwayVendor() {
   const sockets: { url: string; protocols: string[]; closed: boolean }[] = [];
   const writes: { path: string; parentMode: number }[] = [];
   let present = false, foreignPresent = true, failure = false, loseCreate = false, status = 'RUNNING', badFile = false, timedOut = false;
-  let creates = 0, sandboxId = 'sandbox-one', loseCheckpoint = false, deferCheckpointDelete = false, checkpointMismatch = false, deferGuestDelete = false;
+  let creates = 0, sandboxId = 'sandbox-one', idleTimeoutMinutes = 5, loseCheckpoint = false, deferCheckpointDelete = false, checkpointMismatch = false, deferGuestDelete = false;
   const checkpoints = new Map<string, { id: string; key: string; environmentId: string; createdAt: string }>([
     ['shared-recipe-hash', { id: 'foreign-checkpoint', key: 'shared-recipe-hash', environmentId: 'environment-one', createdAt: '2026-11-01T00:00:00Z' }],
   ]);
   let abortFile: (() => void) | undefined;
-  const dto = () => ({ id: sandboxId, environmentId: 'environment-one', status: present ? status : 'DESTROYED', idleTimeoutMinutes: 0, region: 'us-west2', networkIsolation: 'ISOLATED', domains: [], createdAt: '2026-11-01T00:00:00Z' });
+  const dto = () => ({ id: sandboxId, environmentId: 'environment-one', status: present ? status : 'DESTROYED', idleTimeoutMinutes, region: 'us-west2', networkIsolation: 'ISOLATED', domains: [], createdAt: '2026-11-01T00:00:00Z' });
   const request: typeof fetch = async (_url, init) => {
     init?.signal?.throwIfAborted();
     const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
@@ -32,7 +32,7 @@ export function railwayVendor() {
       if (!deferCheckpointDelete) for (const [key, checkpoint] of checkpoints) if (checkpoint.id === variables.id) checkpoints.delete(key);
       data = { sandboxCheckpointDelete: true };
     } else if (query.includes('sandboxCheckpoints(')) data = { sandboxCheckpoints: [...checkpoints.values()] };
-    else if (query.includes('sandboxCreate(')) { creates++; sandboxId = creates === 1 ? 'sandbox-one' : 'sandbox-' + creates; present = true; data = { sandboxCreate: dto() }; if (loseCreate) throw new Error('lost create'); }
+    else if (query.includes('sandboxCreate(')) { creates++; sandboxId = creates === 1 ? 'sandbox-one' : 'sandbox-' + creates; const input = variables.input as { idleTimeoutMinutes?: number } | undefined; if (typeof input?.idleTimeoutMinutes === 'number') idleTimeoutMinutes = input.idleTimeoutMinutes; present = true; data = { sandboxCreate: dto() }; if (loseCreate) throw new Error('lost create'); }
     else if (query.includes('sandboxDestroy(')) {
       if (variables.id === 'sandbox-foreign') { foreignPresent = false; data = { sandboxDestroy: { ...dto(), id: 'sandbox-foreign', status: 'DESTROYED' } }; }
       else if (variables.id === sandboxId) { if (deferGuestDelete) status = 'DESTROYING'; else present = false; data = { sandboxDestroy: dto() }; }

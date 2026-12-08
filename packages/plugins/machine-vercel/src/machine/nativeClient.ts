@@ -278,14 +278,15 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
   async function execute(native: Native, argv: readonly string[], input?: Uint8Array, timeoutMs?: number | null,
     options?: Readonly<{ captureLogs?: boolean }>) {
     if (!argv.length) fail('invalid_request');
+    const hasInput = input !== undefined && input.length > 0;
     const started = await http(sessionPath(native.session.id) + '/cmd', 'POST', { command: argv[0], args: argv.slice(1),
-      wait: false, attachStdin: input !== undefined, ...(timeoutMs == null ? {} : { timeout: timeoutMs }) });
+      wait: false, attachStdin: hasInput, ...(timeoutMs == null ? {} : { timeout: timeoutMs }) });
     if (started.kind !== 'ok') fail(started.kind === 'absent' ? 'vercel_command_absent' : started.code, started.nativeCause);
     const initial = commandResponse.safeParse(started.value);
     if (!initial.success || initial.data.command.sessionId !== native.session.id) fail('vercel_invalid_response');
     const command = initial.data.command;
     const path = sessionPath(native.session.id) + '/cmd/' + encodeURIComponent(command.id);
-    if (input !== undefined) {
+    if (hasInput) {
       // REST's stdin body budget is 1 MB. Derive each raw fragment from its
       // actual JSON overhead, so the host's larger file fragments stay valid.
       let offset = 0;
@@ -343,7 +344,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       return { kind: 'process-configured' };
     }
     const result = await execute(native, parsed.argv,
-      parsed.inputBase64 === undefined ? undefined : decodeBase64(parsed.inputBase64), parsed.timeoutMs);
+      parsed.inputBase64 ? decodeBase64(parsed.inputBase64) : undefined, parsed.timeoutMs);
     return { termination: { observed: { kind: 'exit', exitCode: result.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: encodeBase64(new TextEncoder().encode(result.stdout)), stderrBase64: encodeBase64(new TextEncoder().encode(result.stderr)),
       stdoutTruncated: false, stderrTruncated: false };

@@ -3,12 +3,14 @@ import { decodeBase64, encodeBase64, defineProtocolArray, defineProtocolLiteral,
 import { projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, RailwayLaunchSchema, RailwayOperationSchema, RailwayResourceSchema, ROLE_SCHEMAS, reference, type RailwayLaunch, type RailwayOperation, type RailwayResource } from './schemas.js';
 import { readRailwayFile, writeRailwayFile } from './files.js';
-import { createRailwayGraphqlClient, RailwayNativeError as NativeError, railwayErrorCode as code } from '@happier-dev/railway-api';
+import { createRailwayGraphqlClient, RailwayNativeError as NativeError, railwayErrorCode as code, readRailwayAccountOrWorkspace } from '@happier-dev/railway-api';
 
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
 const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
-const nativeSchema = defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: defineProtocolNumber() }, open);
+const optionalIdleTimeout = defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]).optional();
+const nativeSchema = defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: optionalIdleTimeout }, open);
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 const checkpointSchema = defineProtocolObject({ id: text, key: text, environmentId: text, createdAt: text }, open);
 const outputSchema = defineProtocolObject({ exitCode: defineProtocolNumber({ integer: true }), stdout: defineProtocolString(), stderr: defineProtocolString(),
   truncated: boolean, timedOut: boolean }, open);
@@ -38,15 +40,18 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
   }
   function acquired(native: Native, managedId: string): Acquisition {
     const operation = { kind: 'acquire', environmentId: native.environmentId, sandboxId: native.id, managedId } as const;
-    if (native.status === 'RUNNING' && native.idleTimeoutMinutes === 0) return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, environmentId: native.environmentId, managedId }), origin: 'created' as const } };
+    if (native.status === 'RUNNING') return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, environmentId: native.environmentId, managedId }), origin: 'created' as const } };
     if (native.status === 'CREATING') return pending(operation);
     if (native.status === 'DESTROYED') return { kind: 'rejected', code: 'provider_unavailable' };
     return unknown(native.id, native.status === 'FAILED' ? 'railway_sandbox_failed' : native.status === 'DESTROYING' ? 'railway_sandbox_destroying' : 'railway_sandbox_unavailable');
   }
   async function check(): Promise<MachineProvisionerCheckResultV1> {
     try {
-      const data = await graphql('query{me{id}}', {});
-      const user = defineProtocolObject({ id: text }, open).safeParse(data.me);
+      const scope = await readRailwayAccountOrWorkspace(graphql, 'query{me{id}}');
+      if (scope.kind === 'workspace') {
+        return scope.workspaces.length > 0 ? { available: true } : { available: false, code: 'credential_unavailable' };
+      }
+      const user = defineProtocolObject({ id: text }, open).safeParse(scope.data.me);
       return user.success ? { available: true } : { available: false, code: 'credential_unavailable' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: code(error) })); }
   }
@@ -54,12 +59,16 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     const launch = RailwayLaunchSchema.safeParse(input);
     if (!launch.success || !managedId.trim()) return { kind: 'rejected', code: 'invalid_request' };
     try {
-      const data = await graphql(createQuery, { input: { environmentId: launch.data.environmentId, idleTimeoutMinutes: 0,
+      const idleTimeoutMinutes = launch.data.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES;
+      const data = await graphql(createQuery, { input: { environmentId: launch.data.environmentId, idleTimeoutMinutes,
         ...(launch.data.checkpoint === undefined ? {} : { template: { name: launch.data.checkpoint } }) } });
       const allocated = identity(data.sandboxCreate, launch.data);
       onAllocated?.({ sandboxId: allocated.id, environmentId: allocated.environmentId, managedId });
       return acquired(allocated, managedId);
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
+      if (error instanceof NativeError && error.code === 'railway_invalid_request' && error.nativeErrorCode === 'BAD_USER_INPUT') {
+        return { kind: 'rejected', code: 'invalid_request' };
+      }
       if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status)) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
       // Railway has no create idempotency key or correlation lookup: never replay an uncertain paid create.
       return unknown(managedId);
@@ -83,7 +92,7 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
       const native = await read(resource);
       if (native === null || native.status === 'DESTROYED') return observeMachineProvisionerNativeRead(observedAt, { kind: 'absent' });
       return { observedAt, availability: 'present', power: native.status === 'RUNNING' ? 'running' : 'unknown',
-        storage: native.status === 'RUNNING' && native.idleTimeoutMinutes === 0 ? 'retained' : 'unknown', billing: BILLING };
+        storage: native.status === 'RUNNING' ? 'retained' : 'unknown', billing: BILLING };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: code(error) })); }
   }
   function timeoutSeconds(timeoutMs?: number | null) {

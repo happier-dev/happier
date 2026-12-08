@@ -1,9 +1,13 @@
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, prepareMachineProvisionerStoredSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString({ minLength: 1, pattern: '\\S' });
-export const RailwayLaunchSchema = defineProtocolObject({ environmentId: text, checkpoint: text.optional() }, closed);
+export const RailwayLaunchSchema = defineProtocolObject({
+  environmentId: text,
+  checkpoint: text.optional(),
+  idleTimeoutMinutes: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
+}, closed);
 export const RailwayOptionsSchema = defineProtocolObject({ environmentId: text.optional() }, closed);
 export const RailwayResourceSchema = defineProtocolObject({ sandboxId: text, environmentId: text, managedId: text }, closed);
 export const RailwayOperationSchema = defineProtocolUnion([

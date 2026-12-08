@@ -480,6 +480,24 @@ describe('Vercel retained REST resource', () => {
       .toEqual([{ data: 'AP+A', offset: 0, close: true }]);
   });
 
+  it.each(['', undefined] as const)('omits attachStdin and skips /stdin when exec receives %j inputBase64', async inputBase64 => {
+    const { client, calls } = fixture((url, init) => {
+      if (url.pathname.endsWith('/stdin')) return json({ error: { code: 'not_found' } }, 404);
+      if (url.pathname.endsWith('/cmd') || url.pathname.endsWith('/cmd/cmd_one')) {
+        return json({ command: { ...command, exitCode: init?.method === 'POST' ? null : 0 } });
+      }
+      if (url.pathname.endsWith('/logs')) return new Response(JSON.stringify({ stream: 'stdout', data: 'ok\n' }));
+      return json({ sandbox: named(), session });
+    });
+    expect(await client.exec({ resource, argv: ['sh', '-c', 'echo ok'], ...(inputBase64 === undefined ? {} : { inputBase64 }) })).toEqual({
+      termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+      stdoutBase64: 'b2sK', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false,
+    });
+    const cmdStart = calls.find(call => call.url.pathname.endsWith('/cmd'));
+    expect(JSON.parse(String(cmdStart?.init?.body))).toMatchObject({ attachStdin: false });
+    expect(calls.filter(call => call.url.pathname.endsWith('/stdin'))).toHaveLength(0);
+  });
+
   it.each([
     { billing: { plan: 'pro' }, status: 'supported' },
     { billing: { plan: 'enterprise' }, status: 'supported' },

@@ -54,7 +54,7 @@ describe('Railway documented network contracts', () => {
   it('retains the filesystem without idle deletion, starts the daemon from a private file and destroys exactly that identity', async () => {
     const v = railwayVendor();
     try { const client = createRailwayNativeClient(v.request); const resource = await bound(client);
-      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 0 });
+      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
       expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'running', storage: 'retained' });
       mkdirSync(join(v.home, '.happier')); chmodSync(join(v.home, '.happier'), 0o755);
       const privateWrites = v.writes.length;
@@ -100,5 +100,72 @@ describe('Railway documented network contracts', () => {
       expect(await createRailwayNativeClient(v.request, during.signal).putFile({ resource, guestPath: join(v.home, 'aborted-write'), bytesBase64: 'AA==' })).toMatchObject({ kind: 'unknown' });
       expect(v.sockets.every(socket => socket.closed)).toBe(true);
     } finally { v.cleanup(); }
+  });
+  it('uses a positive default idleTimeoutMinutes, respects configured idleTimeoutMinutes, and reports RUNNING sandboxes as retained', async () => {
+    const v = railwayVendor();
+    try {
+      const client = createRailwayNativeClient(v.request);
+      const resource = await bound(client);
+      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
+      expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'running', storage: 'retained' });
+      const custom = await client.acquire({ environmentId: 'environment-one', idleTimeoutMinutes: 0 }, 'managed-two');
+      expect(custom.kind).toBe('bound');
+      const creates = v.calls.filter(call => call.query.includes('sandboxCreate('));
+      expect(creates[1]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 0 });
+    } finally { v.cleanup(); }
+  });
+  it('classifies HTTP 200 GraphQL BAD_USER_INPUT on sandboxCreate as a rejected invalid_request instead of unknown', async () => {
+    const request: typeof fetch = async () => Response.json({
+      errors: [{ message: 'idleTimeoutMinutes <= 0 is not available on your plan', extensions: { code: 'BAD_USER_INPUT' } }],
+      data: null,
+    });
+    const client = createRailwayNativeClient(request);
+    const result = await client.acquire(launch, 'managed-bad-input');
+    expect(result).toEqual({ kind: 'rejected', code: 'invalid_request' });
+    expect(JSON.stringify(result)).not.toContain('not available on your plan');
+  });
+  it('accepts a valid Railway workspace token in check() using the shared account/workspace probe', async () => {
+    const queries: string[] = [];
+    const request: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { query: string };
+      queries.push(body.query);
+      if (body.query.includes('me{')) {
+        return Response.json({ errors: [{ message: 'Not Authorized', extensions: { code: 'INTERNAL_SERVER_ERROR' } }], data: null });
+      }
+      if (body.query.includes('apiToken')) {
+        return Response.json({ data: { apiToken: { workspaces: [{ id: 'ws-one', name: 'QA Workspace' }] } } });
+      }
+      throw new Error('Unexpected query: ' + body.query);
+    };
+    const client = createRailwayNativeClient(request);
+    expect(await client.check()).toEqual({ available: true });
+    expect(queries).toHaveLength(2);
+  });
+  it('treats post-destroy sandbox readback with null or omitted idleTimeoutMinutes as absent so cleanup confirms', async () => {
+    let phase: 'destroying' | 'destroyed-null' | 'destroyed-omitted' = 'destroying';
+    const resource = { sandboxId: 'sandbox-one', environmentId: 'environment-one', managedId: 'managed-one' };
+    const request: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { query: string };
+      if (body.query.includes('sandboxDestroy(')) {
+        return Response.json({ data: { sandboxDestroy: { id: resource.sandboxId, environmentId: resource.environmentId, status: 'DESTROYING', idleTimeoutMinutes: 5 } } });
+      }
+      if (body.query.includes('sandbox(')) {
+        if (phase === 'destroyed-null') {
+          return Response.json({ data: { sandbox: { id: resource.sandboxId, environmentId: resource.environmentId, status: 'DESTROYED', idleTimeoutMinutes: null } } });
+        }
+        return Response.json({ data: { sandbox: { id: resource.sandboxId, environmentId: resource.environmentId, status: 'DESTROYED' } } });
+      }
+      throw new Error('Unexpected query: ' + body.query);
+    };
+    const client = createRailwayNativeClient(request);
+    const destroyed = await client.destroy({ resource });
+    expect(destroyed.kind).toBe('accepted');
+    if (destroyed.kind !== 'accepted') throw new Error('Expected accepted');
+    phase = 'destroyed-null';
+    expect(await client.inspect(resource)).toMatchObject({ availability: 'absent' });
+    expect(await client.cleanup(destroyed.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
+    phase = 'destroyed-omitted';
+    expect(await client.inspect(resource)).toMatchObject({ availability: 'absent' });
+    expect(await client.cleanup(destroyed.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
   });
 });

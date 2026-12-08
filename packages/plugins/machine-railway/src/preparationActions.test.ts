@@ -49,7 +49,7 @@ describe('Railway preparation through public Actions', () => {
       expect(acquired).toMatchObject({ kind: 'bound' });
       const creates = vendor.calls.filter(call => call.query.includes('sandboxCreate('));
       expect(creates).toHaveLength(2);
-      expect(creates[0]?.variables).toEqual({ input: { environmentId: launch.environmentId, idleTimeoutMinutes: 0 } });
+      expect(creates[0]?.variables).toEqual({ input: { environmentId: launch.environmentId, idleTimeoutMinutes: 5 } });
       expect(creates[1]?.variables).toMatchObject({ input: { template: { name: artifact.value.launch.checkpoint } } });
       expect(MachineProvisionerPreparationDestroyResultV1Schema.parse(await kit.invokeAction('prepare-destroy', { artifact }, { surface: 'plugin' }))).toEqual({ kind: 'confirmed' });
       expect(vendor.calls.find(call => call.query.includes('sandboxCheckpointDelete('))?.variables).toEqual({ environmentId: launch.environmentId, id: 'checkpoint-one' });

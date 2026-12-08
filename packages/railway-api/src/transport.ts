@@ -32,7 +32,8 @@ function readGraphqlFailure(errors: unknown, status: number, hasData: boolean): 
     }
     const extensions = 'extensions' in error ? error.extensions : undefined;
     if (extensions && typeof extensions === 'object' && 'code' in extensions && typeof extensions.code === 'string'
-      && /^(?:INTERNAL_SERVER_ERROR|PROJECT_LIMIT_REACHED|ENVIRONMENT_LIMIT_REACHED|ALREADY_EXISTS|CONFLICT|FORBIDDEN|UNAUTHENTICATED)$/.test(extensions.code)) {
+      && /^(?:BAD_USER_INPUT|INTERNAL_SERVER_ERROR|PROJECT_LIMIT_REACHED|ENVIRONMENT_LIMIT_REACHED|ALREADY_EXISTS|CONFLICT|FORBIDDEN|UNAUTHENTICATED)$/.test(extensions.code)) {
+      if (!hasData && entries.length === 1 && extensions.code === 'BAD_USER_INPUT') code = 'railway_invalid_request';
       return new NativeError(code, status, extensions.code);
     }
   }
