@@ -669,6 +669,34 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    const repair = drivesSessionMcp && process.env.HAPPIER_E2E_FAKE_CLAUDE_REPAIR
+      ? JSON.parse(process.env.HAPPIER_E2E_FAKE_CLAUDE_REPAIR) : null;
+    if (repair && submittedPrompt?.includes(repair.prompt)) {
+      const relative = path.relative(process.cwd(), repair.path);
+      if (!relative || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {
+        throw new Error('Configured repair must name a file in the fixture checkout');
+      }
+      let content = await fs.promises.readFile(repair.path, 'utf8');
+      for (const { from, to } of repair.replacements) {
+        if (!content.includes(from)) throw new Error('Configured repair did not match the fixture source');
+        content = content.replaceAll(from, to);
+      }
+      const input = { file_path: repair.path, content };
+      const toolId = randomUUID();
+      emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolId, name: 'Write', input }]));
+      const request = createCanUseToolControlRequest('Write', input);
+      request.request.tool_use_id = toolId;
+      const answer = stdinReader.awaitControlResponse(request.request_id);
+      emitSdk(request);
+      const response = await answer;
+      const allowed = response?.response?.behavior === 'allow';
+      if (allowed) await fs.promises.writeFile(repair.path, content, 'utf8');
+      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolId,
+        content: allowed ? 'Fixture source updated' : 'File write refused', is_error: !allowed }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     // Fake only Claude's SDK transport: the real daemon owns recovery and Pending.
     if (scenario === 'usage-limit-once') {
       const previousEvents = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';

@@ -47,6 +47,7 @@ export async function startSessionMcpAgent(params: Readonly<{
   directory: string;
   daemonState: Pick<DaemonState, 'httpPort' | 'controlToken'>;
   executeAsPerson: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
+  repair?: Readonly<{ prompt: string; path: string; replacements: ReadonlyArray<Readonly<{ from: string; to: string }>> }>;
 }>) {
   const vendor = await createIsolatedFakeClaudeControlShim({
     testDir: params.testDir, invocationId: randomUUID(), scenario: 'session-mcp-tool',
@@ -56,7 +57,11 @@ export async function startSessionMcpAgent(params: Readonly<{
     port: params.daemonState.httpPort, controlToken: params.daemonState.controlToken,
     path: '/spawn-session', body: {
       directory: params.directory, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      terminal: { mode: 'plain' }, environmentVariables: { HAPPIER_CLAUDE_PATH: vendor.executablePath },
+      terminal: { mode: 'plain' },
+      environmentVariables: {
+        HAPPIER_CLAUDE_PATH: vendor.executablePath,
+        ...(params.repair && { HAPPIER_E2E_FAKE_CLAUDE_REPAIR: JSON.stringify(params.repair) }),
+      },
     },
   });
   const sessionId = spawned.data.sessionId;

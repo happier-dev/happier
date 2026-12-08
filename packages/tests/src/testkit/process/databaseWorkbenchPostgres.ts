@@ -59,8 +59,9 @@ export async function prepareDatabaseWorkbenchPostgresService(root: string) {
     async ready() {
       await waitFor(async () => {
         // TCP plus the init sentinel excludes PostgreSQL's temporary initialization server.
-        await execute('docker', ['exec', plan.name, 'psql', '-h', '127.0.0.1', '-U', plan.env.POSTGRES_USER,
-          '-d', database, '-c', 'SELECT id FROM sentinel'], { env });
+        await execute('docker', ['exec', plan.name, 'pg_isready', '-h', '127.0.0.1', '-U', plan.env.POSTGRES_USER,
+          '-d', database], { env });
+        await containerSql(plan.name, env, plan.env.POSTGRES_USER, database, 'SELECT id FROM sentinel');
         return true;
       }, { context: 'Happier-started U0 PostgreSQL sentinel' });
     },

@@ -1,12 +1,9 @@
-import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
-import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseWriteStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
@@ -16,29 +13,18 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ApprovalQueueListResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1,
   ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import {
-  DeploymentEnvironmentCreateIntentInputV1Schema,
-  DeploymentEnvironmentCreateResultV1Schema,
   DeploymentEnvironmentGetResultV1Schema,
   DeploymentReceiptGetResultV1Schema,
-  DeploymentReceiptResultV1Schema,
-  DeploymentBindingsSetResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import {
-  sealSavedSecretResourceRecipientEnvelopeV1,
-  sealSavedSecretResourceStoredContentV1,
-} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -49,9 +35,9 @@ import { settleReviewedSessionMcpAction, startSessionMcpAgent } from '../../src/
 import { waitFor } from '../../src/testkit/timing';
 import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { trackDatabaseWorkbenchDeployments } from '../../src/testkit/databaseWorkbenchDeployments';
+import { provisionDatabaseWorkbenchEnvironment } from '../../src/testkit/databaseWorkbenchEnvironment';
 import { repoRootDir } from '../../src/testkit/paths';
 
-const run = promisify(execFile);
 
 // TS.P3.F3-own-server-editors (D15): CLI executor → server + PostgreSQL → enrolled daemon →
 // native catalog PostgreSQL deployment. G1 control P3-F3-known-good-editor-write: an editor's
@@ -103,278 +89,14 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
       },
     });
     step('enrolled');
-    const installation = MachineInstallationIdentityV1Schema.parse(
-      JSON.parse(
-        await readFile(
-          join(machine.homeDir, 'installation-identity.json'),
-          'utf8',
-        ),
-      ),
+    const { reviewed, asPerson, onMachine, address, initial, targetLinkId, deployed, target,
+      admin, password, bind, update, writeRole } = await provisionDatabaseWorkbenchEnvironment(
+      fixture, owner, machine, deployments, 'F3 editors',
     );
-    const onMachine = (actionId: ActionId) => ({
-      externalActionTarget: {
-        kind: 'machine' as const,
-        machineId: machine.target.machineId,
-      },
-      presentUserConfirmation: { actionId },
-    });
-    async function reviewed(
-      actionId: ActionId,
-      input: unknown,
-      machineTarget = false,
-    ) {
-      const result = await owner.executeReviewed(
-        actionId,
-        input,
-        machineTarget
-          ? onMachine(actionId)
-          : { presentUserConfirmation: { actionId } },
-      );
-      if (!result.ok) {
-        const cause = result.failureCause;
-        if (cause) console.info('F3 setup Action failure', {
-          phase: cause.phase, errorCode: cause.errorCode,
-          nativeErrorCode: 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined,
-          nativeErrorReason: 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
-        });
-        throw new Error(`F3 setup ${actionId} refused (${result.errorCode})`);
-      }
-      return result.result;
-    }
-    async function asPerson(actionId: ActionId, input: unknown) {
-      const result = await owner.executeAsPerson(actionId, input);
-      if (!result.ok)
-        throw new Error(`F3 setup ${actionId} refused (${result.errorCode})`);
-      return result.result;
-    }
-    const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
-      .parse(await asPerson('registries.sources.list', { kind: 'app' }))
-      .sources.find(
-        (source) =>
-          'packageContent' in source &&
-          source.origin.pluginId === 'happier.deployment.templates',
-      );
-    if (!catalog)
-      throw new Error('F3 setup daemon omitted the shipped app catalog');
-    const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[
-      'registries.items.read'
-    ].parse(
-      await asPerson('registries.items.read', {
-        kind: 'app',
-        sourceId: catalog.id,
-        itemId: 'postgresql',
-      }),
-    ).item;
-    if (
-      item.payload.kind !== 'app' ||
-      item.payload.state !== 'ready' ||
-      !item.summary.version
-    )
-      throw new Error('F3 setup PostgreSQL app is unavailable');
-    const created = DeploymentEnvironmentCreateResultV1Schema.parse(
-      await reviewed(
-        'deployments.environments.create',
-        DeploymentEnvironmentCreateIntentInputV1Schema.parse({
-          serverId: fixture.serverId,
-          name: 'F3 editors',
-          requestKey: randomUUID(),
-          newProject: {
-            name: 'F3 editors',
-            requestKey: randomUUID(),
-            owner: {
-              kind: 'account',
-              accountId: readAccountIdFromToken(owner.credentials.token),
-            },
-          },
-          definition: {
-            from: 'catalogApp',
-            templateRef: {
-              sourceId: catalog.id,
-              itemId: 'postgresql',
-              version: item.summary.version,
-              ref: item.payload.ref,
-            },
-          },
-          protection: 'nonProduction',
-          purpose: 'standard',
-          deployerMode: 'managers',
-          controllerMachineId: machine.target.machineId,
-          buildMachineId: machine.target.machineId,
-          firstTargetLink: {
-            machines: [
-              {
-                machineId: machine.target.machineId,
-                installationId: installation.installationId,
-              },
-            ],
-          },
-        }),
-        true,
-      ),
-    );
-    if (!created.ok)
-      throw new Error(
-        `F3 setup Environment creation failed (${created.error})`,
-      );
-    const address = {
-      serverId: fixture.serverId,
-      environmentId: created.environmentId,
-    };
-    async function environment() {
-      const read = DeploymentEnvironmentGetResultV1Schema.parse(
-        await reviewed('deployments.environments.get', address),
-      );
-      if (!read.ok)
-        throw new Error(`F3 Environment read failed (${read.error})`);
-      return read.environment;
-    }
-    step('environment created');
-    const initial = await environment();
-    const targetLinkId = initial.runtimeTargetLinkId;
-    if (!targetLinkId)
-      throw new Error('F3 setup Environment omitted its runtime target');
-    const recordedProject = await deployments.recordInitialDeploy(owner, { environmentId: address.environmentId, targetLinkId });
-    const deployed = DeploymentReceiptResultV1Schema.parse(
-      await reviewed('deployments.deploy', { ...address, targetLinkId }, true),
-    );
-    if (!deployed.ok || !('deploymentId' in deployed))
-      throw new Error('F3 setup native deployment did not settle');
-    step('deployed');
-    const record = DeploymentReceiptGetResultV1Schema.parse(
-      await reviewed('deployments.receipts.get', {
-        ...address,
-        deploymentId: deployed.deploymentId,
-      }),
-    );
-    if (!record.ok)
-      throw new Error(`F3 setup receipt read failed (${record.error})`);
-    const artifact = await runWithServerHttpBaseUrl(
-      fixture.server.baseUrl,
-      () =>
-        createCredentialedAccountArtifactStore(owner.credentials).read(
-          record.deployment.contentArtifactId,
-        ),
-    );
-    if (!artifact || typeof artifact.body !== 'string')
-      throw new Error('F3 setup receipt content is unavailable');
-    const project = DeploymentContentV1Schema.parse(JSON.parse(artifact.body))
-      .ownServer?.approvedInputBasis.physicalProjectName;
-    if (!project)
-      throw new Error('F3 setup receipt omitted its native project');
-    expect(project).toBe(recordedProject);
-    const container = (
-      await run('docker', [
-        'ps',
-        '--quiet',
-        '--filter',
-        `label=com.docker.compose.project=${project}`,
-        '--filter',
-        'label=com.docker.compose.service=database',
-      ])
-    ).stdout.trim();
-    if (!container || /\s/u.test(container))
-      throw new Error('F3 setup must identify exactly one database container');
-    const admin = (sql: string) =>
-      run('docker', [
-        'exec',
-        container,
-        'psql',
-        '-X',
-        '-A',
-        '-t',
-        '-v',
-        'ON_ERROR_STOP=1',
-        '-U',
-        'happier',
-        '-d',
-        'app',
-        '-c',
-        sql,
-      ]);
     await admin(
       "CREATE TABLE dbw_f3 (id integer PRIMARY KEY, note text); INSERT INTO dbw_f3 VALUES (1, 'before'), (2, 'before')",
     );
-
-    step('table seeded');
-    async function password(name: string) {
-      const resourceId = randomUUID();
-      const resourceDataKey = Uint8Array.from(randomBytes(32));
-      try {
-        await reviewed('secrets.shared.create', {
-          resourceId,
-          displayName: name,
-          kind: 'password',
-          encryptionMode: 'e2ee',
-          storedContent: sealSavedSecretResourceStoredContentV1({
-            resourceId,
-            mode: 'e2ee',
-            resourceDataKey,
-            randomBytes,
-            content: { v: 1, name, kind: 'password', value: randomUUID() },
-          }),
-          keyEnvelopes: [
-            {
-              recipientAccountId: readAccountIdFromToken(
-                owner.credentials.token,
-              ),
-              ...sealSavedSecretResourceRecipientEnvelopeV1({
-                resourceDataKey,
-                recipientContentPublicKey:
-                  owner.credentials.encryption.publicKey,
-                randomBytes,
-              }),
-            },
-          ],
-        });
-      } finally {
-        resourceDataKey.fill(0);
-      }
-      return {
-        kind: 'secret' as const,
-        ref: formatSharedSavedSecretRefV1(resourceId),
-        resourceRevision: 1,
-      };
-    }
-    async function bind(set: unknown[], remove: unknown[] = []) {
-      const result = DeploymentBindingsSetResultV1Schema.parse(
-        await reviewed(
-          'deployments.bindings.set',
-          {
-            ...address,
-            expectedRevision: (await environment()).revision,
-            set,
-            remove,
-          },
-          true,
-        ),
-      );
-      if (!result.ok)
-        throw new Error(`F3 bindings.set failed (${result.error})`);
-    }
-    async function update(patch: unknown) {
-      const current = await environment();
-      await reviewed('deployments.environments.update', {
-        ...address,
-        expectedRevision: current.revision,
-        contentArtifactId: current.contentArtifactId,
-        contentHeaderVersion: current.contentHeaderVersion,
-        contentBodyVersion: current.contentBodyVersion,
-        patch,
-      });
-    }
-    const writeRole = {
-      purpose: 'dataRole',
-      service: 'database',
-      role: 'write',
-    };
-    const target = {
-      kind: 'deployment_service' as const,
-      environment: { ...address, projectSourceId: initial.projectSourceId },
-      deploymentId: deployed.deploymentId,
-      targetLinkId,
-      serviceId: 'database',
-      database: 'app',
-    };
+    step('deployed and table seeded');
     // The signed Person settles any Ask from the terminal automation requester.
     const invoke = (actionId: DatabaseActionIdV1, input: unknown) =>
       owner.executeReviewed(

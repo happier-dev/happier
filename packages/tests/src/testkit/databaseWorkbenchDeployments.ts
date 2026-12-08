@@ -25,7 +25,17 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
   const root = process.env[DBW_COMPOSE_CLEANUP_DIR] ?? testDir;
   const cleanups: Array<() => Promise<void>> = [];
 
+  async function cleanup() {
+    const errors: unknown[] = [];
+    for (const dispose of cleanups.splice(0).reverse()) {
+      try { await dispose(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'DBW deployment cleanup failures');
+  }
+
   return {
+    cleanup,
     async recordInitialDeploy(account: Account, placement: { environmentId: string; targetLinkId: string }) {
       const target = { serverId: fixture.serverId, ...placement, reason: 'manual' };
       const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost(fixture.serverId, placement.environmentId);
@@ -79,8 +89,8 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
       } catch (error) {
         errors.push(error);
       } finally {
-        for (const cleanup of [...cleanups.reverse(), () => fixture.stop()]) {
-          try { await cleanup(); } catch (error) { errors.push(error); }
+        for (const dispose of [cleanup, () => fixture.stop()]) {
+          try { await dispose(); } catch (error) { errors.push(error); }
         }
       }
       if (errors.length === 1) throw errors[0];

@@ -23,6 +23,7 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
   page: Page;
   testDir: string;
   storageScope: string;
+  launchPostgres?: boolean;
 }>) {
   const { page, testDir, storageScope } = params;
   const repoRoot = repoRootDir();
@@ -91,7 +92,7 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
     }
     // Retained test logs can live inside the source checkout. A Project's
     // workspace must not inherit that checkout's Git metadata.
-    await send({ kind: 'start', testDir, workspaceDir: join(pipeDir, 'workspace') });
+    await send({ kind: 'start', testDir, workspaceDir: join(pipeDir, 'workspace'), launchPostgres: params.launchPostgres });
     const { options } = await receive('pair');
     ui = await startUiWeb({ testDir: join(testDir, 'ui'), skipWorkspacePrebuild: true, env: {
       ...uiEnv, HAPPIER_E2E_UI_WEB_MODE: 'metro',
@@ -106,9 +107,31 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
     await page.goto(new URL(`${link.pathname}${link.search}${link.hash}`, ui.baseUrl).href, { waitUntil: 'domcontentloaded' });
     await approveTerminalConnect({ page });
     await send({ kind: 'approved' });
-    const { scope, runtime } = await receive('ready');
+    const { scope, runtime, postgresService } = await receive('ready');
     let connectedDatabase: Readonly<{ label: string; subPath: string }> | undefined;
-    return { ui, runtime, stop,
+    return { ui, runtime, stop, postgresService,
+      async openProjectServices() {
+        const services = new URL(`/projects/${encodeURIComponent(scope.workspace.workspaceId)}/services`, ui.baseUrl);
+        services.searchParams.set('serverId', scope.workspace.serverId);
+        services.searchParams.set('happier_hmr', '0');
+        await gotoDomContentLoadedWithRetries(page, services.href);
+      },
+      async waitForWorktreePostgres() {
+        await send({ kind: 'worktree-ready' });
+        await receive('worktree-ready');
+      },
+      async worktreeSql(input: string) {
+        await send({ kind: 'worktree-sql', input });
+        return (await receive('sql')).output;
+      },
+      async captureAndOpenDeployment() {
+        await send({ kind: 'ship-capture-and-deployment' });
+        const { address, view, subPath } = await receive('ship-deployment');
+        const url = new URL(`/deployments/${encodeURIComponent(address.projectSourceId)}`, ui.baseUrl);
+        url.search = new URLSearchParams({ serverId: scope.workspace.serverId, deploymentEnvironment: address.environmentId,
+          deploymentPlugin: runtime.plugin.id, deploymentPluginPage: view, deploymentPluginPath: subPath, happier_hmr: '0' }).toString();
+        await gotoDomContentLoadedWithRetries(page, url.href);
+      },
       async openDatabase(label: string) {
         if (connectedDatabase?.label !== label) {
           throw new Error('DBW browser fixture needs to connect this database before opening it');

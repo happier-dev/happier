@@ -135,6 +135,7 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
   testDir: string;
   postgresTls?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['postgresTls'];
   workspaceDir?: string;
+  prepareWorkspace?: (workspaceDir: string) => Promise<string | undefined>;
   workbenchModuleImportJournal?: string;
   completeTerminalConnect?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['completeTerminalConnect'];
   serverEnv?: EnvOverrides;
@@ -164,18 +165,21 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
     const pluginFixture = await installDatabaseWorkbenchPluginFixture({ testDir: params.testDir,
       daemonPort: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken,
       moduleImportJournal: params.workbenchModuleImportJournal });
+    const worktreeDatabaseUrl = await params.prepareWorkspace?.(machine.workspaceDir);
     const envPath = '.env.local';
     const envBindings = {
-      DATABASE_URL: fixture.postgres.selectedDatabaseUrl,
+      DATABASE_URL: worktreeDatabaseUrl ?? fixture.postgres.selectedDatabaseUrl,
       NEIGHBOR_DATABASE_URL: fixture.postgres.neighborDatabaseUrl,
       NO_EXTENSION_DATABASE_URL: fixture.postgres.noExtensionDatabaseUrl,
     };
     const projectSetupDir = join(machine.workspaceDir, '.happier');
     await mkdir(projectSetupDir, { recursive: true });
-    await writeFile(join(projectSetupDir, 'project.json'), JSON.stringify({
-      version: 1,
-      environmentVariables: Object.keys(envBindings).map(name => ({ name, kind: 'config' })),
-    }));
+    if (!worktreeDatabaseUrl) {
+      await writeFile(join(projectSetupDir, 'project.json'), JSON.stringify({
+        version: 1,
+        environmentVariables: Object.keys(envBindings).map(name => ({ name, kind: 'config' })),
+      }));
+    }
     await writeFile(join(machine.workspaceDir, envPath),
       Object.entries(envBindings).map(([name, url]) => `${name}=${url}\n`).join(''), { mode: 0o600 });
     const opened = await owner.executeReviewed('projects.open', {
