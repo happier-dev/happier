@@ -16,9 +16,8 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 /**
  * The one reader of `GET /v1/provider-offers` (C3): the Connect sheet's "No account yet?" block and
- * Plans › How Happier is funded. Demand-driven: a mounted consumer reads once, a second consumer
- * mounted meanwhile shares the read, and reopening shows the last answer for this Account at once
- * while the fresh read runs. Nothing polls.
+ * Plans › How Happier is funded. The first mounted consumer opens demand and later consumers share
+ * its answer. Reopening after demand ends shows the last answer while the fresh read runs.
  */
 
 export type ProviderOffersEntry = Readonly<{
@@ -38,6 +37,7 @@ const LOADING: ProviderOffersEntry = Object.freeze({
 
 let entries = new WeakMap<ActiveServerAccountScopeLifetime, ProviderOffersEntry>();
 let inFlight = new WeakMap<ActiveServerAccountScopeLifetime, Promise<void>>();
+let demand = new WeakMap<ActiveServerAccountScopeLifetime, number>();
 const listeners = new Set<() => void>();
 
 export function readProviderOfferPlatformMode(): ProviderOfferPlatformModeV1 {
@@ -102,6 +102,17 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+function retain(account: ActiveServerAccountScopeLifetime): () => void {
+  const previous = demand.get(account) ?? 0;
+  demand.set(account, previous + 1);
+  if (previous === 0 || entries.get(account)?.status === 'error') void load(account);
+  return () => {
+    const remaining = (demand.get(account) ?? 1) - 1;
+    if (remaining > 0) demand.set(account, remaining);
+    else demand.delete(account);
+  };
+}
+
 /**
  * Reads this Account's offers while `enabled` (the caller's Cloud plans decision) and the consumer is
  * mounted. Off returns `off` and reads nothing.
@@ -110,10 +121,7 @@ export function useProviderOffers(
   enabled: boolean,
 ): Readonly<ProviderOffersEntry & { retry: () => void }> {
   const account = useActiveServerAccountScopeLifetime(enabled);
-  React.useEffect(() => {
-    if (account === null) return;
-    void load(account);
-  }, [account]);
+  React.useEffect(() => (account === null ? undefined : retain(account)), [account]);
   const read = React.useCallback(
     () => (account === null ? OFF : (entries.get(account) ?? LOADING)),
     [account],
@@ -130,5 +138,6 @@ export function useProviderOffers(
 export function resetProviderOffersResourceForTests(): void {
   entries = new WeakMap();
   inFlight = new WeakMap();
+  demand = new WeakMap();
   listeners.clear();
 }

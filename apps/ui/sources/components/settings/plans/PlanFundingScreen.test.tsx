@@ -146,7 +146,7 @@ describe('PlanFundingScreen', () => {
     expect(screen.findAllHostsByTestId('plan-funding-offers')).toHaveLength(0);
   });
 
-  it('keeps unchanged offer reads quiet and still reads current offers when another consumer opens', async () => {
+  it('shares a settled offer read across mounted consumers and keeps unchanged refreshes quiet', async () => {
     const railway = offer('happier.machine.railway', 'railway', 'referral_credit');
     offers = () => Response.json({ offers: [railway] });
     let renders = 0;
@@ -155,6 +155,10 @@ describe('PlanFundingScreen', () => {
       return useProviderOffers(true);
     });
     await vi.waitFor(() => expect(first.getCurrent().offers).toEqual([railway]));
+    const second = await renderHook(() => useProviderOffers(true));
+    await flush();
+    expect(second.getCurrent().offers).toEqual([railway]);
+    expect(offerReads).toBe(1);
     const settledRenders = renders;
 
     await act(async () => first.getCurrent().retry());
@@ -164,9 +168,10 @@ describe('PlanFundingScreen', () => {
 
     const changed = { ...railway, userBenefit: 'New benefit' };
     offers = () => Response.json({ offers: [changed] });
+    await first.unmount();
+    await second.unmount();
     const reopened = await renderHook(() => useProviderOffers(true));
     await vi.waitFor(() => expect(reopened.getCurrent().offers).toEqual([changed]));
-    expect(first.getCurrent().offers).toEqual([changed]);
     expect(offerReads).toBe(3);
 
     const restoredOffers = Promise.withResolvers<Response>();
@@ -174,11 +179,11 @@ describe('PlanFundingScreen', () => {
     try {
       await act(async () => retireActiveServerAccountScopeLifetime());
       await vi.waitFor(() => expect(offerReads).toBe(4));
-      expect(first.getCurrent()).toMatchObject({ status: 'loading', offers: [] });
+      expect(reopened.getCurrent()).toMatchObject({ status: 'loading', offers: [] });
     } finally {
       await act(async () => restoredOffers.resolve(Response.json({ offers: [] })));
     }
-    await vi.waitFor(() => expect(first.getCurrent()).toMatchObject({ status: 'ready', offers: [] }));
+    await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ status: 'ready', offers: [] }));
   });
 
   it('does not advertise Team or Supporter prices absent from a live Home projection', async () => {
