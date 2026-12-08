@@ -11,6 +11,7 @@ import { formatAutomationScheduleLabel } from '@/components/automations/list/aut
 import { t } from '@/text';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -42,7 +43,7 @@ function environmentDetail() {
 }
 
 describe('Backup destination setup fields', () => {
-    it('records a specific first Vault Terms opt-in before configuring Vault backups', async () => {
+    it('passes first-use consent to the Vault configuration Action', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
         const otherServerId = await homes.addHome({ serverUrl: 'https://self-hosted.example' });
         const path = '/v1/account/legal/terms-acceptance';
@@ -66,9 +67,11 @@ describe('Backup destination setup fields', () => {
             onChanged={() => {}} onClose={() => {}} testID="setup" />);
         await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
         await screen.pressByTestIdAsync('setup.save');
-        expect(configure).toHaveBeenCalledOnce();
+        expect(configure).toHaveBeenCalledWith(expect.objectContaining({
+            termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+        }));
         expect(homes.requests.map(request => request.path).filter(value => value.includes(path))).toEqual([
-            `${path}?context=backup_vault`, path,
+            `${path}?context=backup_vault`,
         ]);
         expect(homes.requests.some(request => request.serverId === otherServerId && request.path.includes(path))).toBe(false);
     });

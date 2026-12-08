@@ -189,23 +189,16 @@ describe('Backup Vault B2 admission', () => {
             expect(missingTerms.json()).toEqual({ error: 'terms_acceptance_required' });
             expect(fetchImpl).not.toHaveBeenCalled();
             const scopedHeaders = { 'x-test-user-id': accountId, 'x-test-auth-token-kind': 'api_token' };
-            const forged = await app.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
-                headers: scopedHeaders, payload: { context: 'backup_vault',
+            const forged = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: scopedHeaders, payload: { requestedBytes: 5 * GB,
                     termsAcceptance: { version: '2026-12-06' } } });
             expect(forged.statusCode).toBe(403);
+            expect(forged.json()).toEqual({ error: 'present_user_required' });
             expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);
             expect(fetchImpl).not.toHaveBeenCalled();
-            const inline = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB,
                     termsAcceptance: { version: '2026-12-06' } } });
-            expect(inline.statusCode).toBe(400);
-            expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);
-            const consent = await app.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
-                headers: { 'x-test-user-id': accountId },
-                payload: { context: 'backup_vault', termsAcceptance: { version: '2026-12-06' } } });
-            expect(consent.statusCode).toBe(200);
-            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
-                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB } });
             expect(response.statusCode).toBe(200);
             expect(await db.accountLegalAcceptance.findMany({ where: { accountId } })).toEqual([
                 expect.objectContaining({ termsVersion: '2026-12-06', context: 'backup_vault', acceptedAt: expect.any(Date) }),

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { DeploymentBackupConfigurationV1, DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
 import { addDeploymentBackupRepositoryKeyV1, testDeploymentBackupDestinationV1 } from '@happier-dev/deployments';
 import { configuration } from '@/configuration';
@@ -16,8 +17,8 @@ export type DeploymentBackupConfigurationNativeInputForHost = Readonly<{
     environment: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
     configuration: DeploymentBackupConfigurationV1;
     context: ActionExecutorContext;
-}> & (Readonly<{ intent: 'test' | 'save' | 'initializeAndSave'; previousEnvironment?: never }>
-    | Readonly<{ intent: 'rekeyAndSave'; previousEnvironment: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>> }>);
+}> & (Readonly<{ intent: 'test' | 'save' | 'initializeAndSave'; previousEnvironment?: never; termsAcceptance?: HostedTermsAcceptance }>
+    | Readonly<{ intent: 'rekeyAndSave'; previousEnvironment: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>; termsAcceptance?: never }>);
 
 export type DeploymentBackupConfigurationNativeHost = Readonly<{
     serverId: string;

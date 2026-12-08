@@ -58,7 +58,7 @@ import { formatAutomationScheduleLabel } from '@/components/automations/list/aut
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
-import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
+import { ensureHostedTermsOptIn, prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { tLoose } from '@/text';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { MachineSetupV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -664,10 +664,13 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const submit = React.useCallback((intent: BackupConfigurePreparation['intent']) => {
     if (!configuration || !configure || busy || configured) return;
     void change.press(async () => {
-      if (isBackupVaultDestinationRefV1({ pluginId: destination.pluginId, localId: destination.definition.id })
-        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+      const termsAcceptance = isBackupVaultDestinationRefV1(configuration.destinationRef)
+        ? await prepareHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))
+        : undefined;
+      if (termsAcceptance === null) return { ok: true };
       let next: DeploymentBackupConfigureResultV1;
       try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
+        ...(termsAcceptance ? { termsAcceptance } : {}),
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
           backupRetention: configuration.retention, ...(props.defaults?.values.backupSchedule !== undefined
             ? { backupSchedule: props.defaults.values.backupSchedule } : {}) } });

@@ -8,6 +8,7 @@ import { DeploymentBackupAnotherMachineSetupV1Schema, DeploymentBackupReceiverSe
 import { EnvironmentBackupDestinationBindingInputV1Schema } from './storedAppInputV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { StoragePathCapacityV1Schema } from '../storage/storageV1.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 
 export const DEPLOYMENT_BACKUP_CONFIGURE_INTENT_OPTIONS_V1 = [
   { value: 'test', label: 'Test destination' }, { value: 'save', label: 'Save existing repository' },
@@ -23,6 +24,7 @@ const choices = lazyZodSchema(() => z.pick(DeploymentCreationDefaultsV1Schema, {
   backupDestination: true, backupRetention: true, backupSchedule: true,
 }));
 const preparation = () => ({ ...header(), configuration: candidate, explicit: z.optional(choices),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   backupBindings: z.optional(z.array(EnvironmentBackupDestinationBindingInputV1Schema)),
   destinationSetup: z.optional(DeploymentBackupAnotherMachineSetupV1Schema) });
 

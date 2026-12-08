@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { readBackupVaultAccessForHost } from './vaultAccess';
 
 const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
@@ -24,6 +25,20 @@ it('accepts operator-managed self-hosted storage without a byte quota', async ()
     fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ ...valid, storageBytes: null })) });
   expect(access.storageBytes).toBeNull();
   expect(access.config.prefix).toBe(`accounts/${accountId}/vault`);
+});
+
+it('uses the requester’s Vault consent at credential admission and preserves the Home refusal', async () => {
+  const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, request) => {
+    const body = JSON.parse(String(request?.body));
+    if (body.termsAcceptance?.version !== termsAcceptance.version) {
+      return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+    }
+    return Response.json({ error: 'present_user_required' }, { status: 403 });
+  });
+  await expect(readBackupVaultAccessForHost({ accountId, token: 'requester-token',
+    serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 1, termsAcceptance, fetchImpl }))
+    .rejects.toThrow('present_user_required');
 });
 
 it('refuses another Account prefix or a failed Home admission', async () => {

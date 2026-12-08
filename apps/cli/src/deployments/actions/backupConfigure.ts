@@ -134,7 +134,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 nativeEffectAttempted = input.intent === 'initializeAndSave';
                 const native = await host.executeNative({ environment: { ...candidateEnvironment, content: { ...candidateEnvironment.content,
                     bindings: candidateEnvironment.content.bindings.filter(isSettledEnvironmentSecretBindingV1) } }, configuration: prepared.configuration,
-                    intent: input.intent, context }, lease.registry);
+                    intent: input.intent, termsAcceptance: input.termsAcceptance, context }, lease.registry);
                 const nativeReview = { ...review, ...(native.capacity ? { capacity: native.capacity } : {}) };
                 if (input.intent === 'test' || native.test.kind !== 'reachable') return { kind: 'tested', test: native.test,
                     ...settledSetup, ...(Object.keys(nativeReview).length ? { review: nativeReview } : {}) };

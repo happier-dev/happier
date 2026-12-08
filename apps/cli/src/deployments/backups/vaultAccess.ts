@@ -1,10 +1,11 @@
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 const RefusalSchema = z.object({ error: z.enum([
   'vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable',
-  'terms_acceptance_required',
+  'terms_acceptance_required', 'present_user_required',
 ]) });
 
 const ResponseSchema = z.strictObject({
@@ -17,13 +18,14 @@ const ResponseSchema = z.strictObject({
 /** Acquire B2 access for this admitted requester, then let the existing S3 destination open it. */
 export async function readBackupVaultAccessForHost(input: Readonly<{
   accountId: string; token: string; serverHttpBaseUrl: string; requestedBytes: number;
+  termsAcceptance?: HostedTermsAcceptance;
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
   if (!isAccountIdForStorageKey(input.accountId)) throw new Error('backup_vault_scope_invalid');
   const url = new URL('/v1/account/backup-vault/credentials', input.serverHttpBaseUrl);
   const response = await (input.fetchImpl ?? fetch)(url.href, { method: 'POST', redirect: 'error',
     headers: { authorization: `Bearer ${input.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ requestedBytes: input.requestedBytes }), signal: input.signal });
+    body: JSON.stringify({ requestedBytes: input.requestedBytes, termsAcceptance: input.termsAcceptance }), signal: input.signal });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const refusal = RefusalSchema.safeParse(body);

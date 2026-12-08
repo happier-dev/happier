@@ -25,6 +25,7 @@ import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/con
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
@@ -84,6 +85,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     vaultHost?: VaultHost;
     createVaultPassword?: boolean;
     materializeVaultPassword?: boolean;
+    termsAcceptance?: HostedTermsAcceptance;
 }>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
     repositoryPassword: string; accessKeyId: string; secretAccessKey: string; readOnly?: true;
 }> }>> {
@@ -98,7 +100,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     const custody = requester ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
         keyFile: cliConfiguration.deviceLocalSecretKeyFile }) : undefined;
     const openVault = requester ? (requestedBytes: number) =>
-        readBackupVaultAccessForHost({ ...requester, requestedBytes, signal: input.signal }) : undefined;
+        readBackupVaultAccessForHost({ ...requester, requestedBytes, termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined;
     const admittedPassword = requester && custody && openVault && input.createVaultPassword
         ? await custody.readForRepository(requester.accountId, async () => (await openVault(0)).usageBytes > 0)
         : undefined;
@@ -166,6 +168,7 @@ type BackupDestinationPreparation = Readonly<{
     isCurrent(): boolean;
     vaultHost?: VaultHost;
     createVaultPassword?: boolean;
+    termsAcceptance?: HostedTermsAcceptance;
 }>;
 
 async function captureBackupDestination(input: BackupDestinationPreparation) {
@@ -246,6 +249,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             if (!registry) return refuse('backup_required');
             const captured = await captureBackupDestination({ registry, configuration: input.configuration,
                 vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
+                termsAcceptance: input.termsAcceptance,
                 context: input.context, signal, isCurrent: () => !signal.aborted,
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
                     installationId: identity.installationId, installationXWingSeed: privateSeed,

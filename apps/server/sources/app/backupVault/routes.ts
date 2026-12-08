@@ -1,15 +1,18 @@
 import type { Fastify } from '@/app/api/types';
 import { z } from 'zod/mini';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
-import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
+import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 
 const RequestSchema = z.strictObject({
     requestedBytes: z.number().check(z.int(), z.minimum(0)),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 });
 
 export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }>): void {
@@ -37,9 +40,14 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
         if (!entitlement || (entitlement.readOnly && request.body.requestedBytes > 0)) {
             return reply.code(403).send({ error: 'vault_entitlement_required' });
         }
+        if (request.body.termsAcceptance && requiresHappierCloudTerms(deps.env)
+            && !isPresentUserAuthTokenKind(request.authTokenKind)) {
+            return requirePresentUser(request, reply);
+        }
         try {
             await inTx(tx => acceptHostedTermsOptInInTx(tx, {
-                accountId: request.userId, context: 'backup_vault', env: deps.env,
+                accountId: request.userId, context: 'backup_vault',
+                acceptance: request.body.termsAcceptance, env: deps.env,
             }));
         } catch (error) {
             if (error instanceof HostedTermsOptInRequiredError) {
