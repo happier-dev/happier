@@ -129,12 +129,17 @@ describe('happier machine list', () => {
   });
 
   it.each([
-    [[], 'not_authenticated'],
-    [['--bogus'], 'invalid_arguments'],
-  ])('reports expected errors for args %j', async (args, code) => {
+    [[], 'not_authenticated', 1],
+    [['--bogus'], 'invalid_arguments', 1],
+    [['--server', 'Company', '--server-url', 'https://company.example.test'], 'invalid_arguments', 1],
+    [['--server', 'Company', '--local-server-url', 'http://127.0.0.1:1234'], 'invalid_arguments', 1],
+    [['--webapp-url', 'https://company.example.test'], 'invalid_arguments', 1],
+    [['--local-server-url', 'http://127.0.0.1:1234'], 'invalid_arguments', 1],
+    [['--server', 'Missing Profile'], 'unknown_error', 2],
+  ])('reports a structured error for args %j', async (args, code, exitCode) => {
     await expect(runMachineList(...args)).resolves.toMatchObject({
       payload: { v: 1, ok: false, kind: 'machine_list', error: { code } },
-      exitCode: 1,
+      exitCode,
     });
   });
 });
