@@ -37,7 +37,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { fetchCloudNextSupporterNumber, postSupporterCode, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, fetchCloudNextSupporterNumber, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
@@ -821,7 +821,10 @@ function SupporterCodeCopyRow() {
     }, [status]);
     const copy = React.useCallback(async () => {
         // The clipboard write starts in the press itself (WebKit), and takes the code once the server answers.
-        const copied = await writeResolvedClipboardTextFromUi(() => postSupporterCode().catch(() => undefined), setClipboardStringSafe);
+        const copied = await writeResolvedClipboardTextFromUi(
+            () => fetchAccountSupporter().then(({ record }) => record?.code).catch(() => undefined),
+            setClipboardStringSafe,
+        );
         setStatus(copied ? 'copied' : 'failed');
     }, []);
     return (

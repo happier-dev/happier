@@ -7,7 +7,6 @@ import {
 import { TEAM_BILLING_CHECKOUT_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
 import {
     AccountSupporterResponseV1Schema,
-    SupporterCodeV1Schema,
     SupporterLookupResponseV1Schema,
     type AccountSupporterPutRequestV1,
     type AccountSupporterResponseV1,
@@ -215,14 +214,6 @@ export async function postSupporterGooglePass(card: SupporterWalletCard): Promis
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return z.object({ saveUrl: z.url({ protocol: /^https$/, hostname: /^pay\.google\.com$/ }) }).parse(await response.json()).saveUrl;
-}
-
-/** The Account's own supporter code (`POST /v1/supporter/code`), to carry its Supporter pack to another server. */
-export async function postSupporterCode(): Promise<string> {
-    const path = '/v1/supporter/code';
-    const response = await serverFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    return z.object({ code: SupporterCodeV1Schema }).parse(await response.json()).code;
 }
 
 /**

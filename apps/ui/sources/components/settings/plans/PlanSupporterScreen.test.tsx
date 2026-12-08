@@ -526,15 +526,15 @@ describe('PlanSupporterScreen', () => {
 
     it('lets a Cloud supporter copy their supporter code on the web, and never offers it on iOS or Android', async () => {
         const code = 'ab12'.repeat(8);
-        const codePosts: string[] = [];
         const copied: string[] = [];
         // The browser clipboard is the boundary; the screen and the clipboard owner stay real.
         installBrowserClipboardBoundary(async (value) => { copied.push(value); });
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
-            if (url.endsWith('/v1/supporter/code') && init?.method === 'POST') {
-                codePosts.push(url);
-                return Response.json({ code });
+            if (url.endsWith('/v1/account/supporter') && init?.method === 'GET') {
+                return Response.json({
+                    record: { code, number: 7, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null },
+                });
             }
             if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
@@ -547,7 +547,6 @@ describe('PlanSupporterScreen', () => {
         await flush();
         await web.pressByTestIdAsync('plan-supporter-copy-code');
         await flush();
-        expect(codePosts).toHaveLength(1);
         expect(copied).toEqual([code]);
         expect(texts(web.root as never)).toContain('Copied');
 

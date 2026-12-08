@@ -85,4 +85,4 @@ Developers and software engineers
 No
 
 ### In-App Purchases
-No
+Yes
