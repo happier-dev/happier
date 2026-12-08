@@ -10,7 +10,7 @@ import type {
   ProviderCliRuntimeSpec,
 } from '@happier-dev/agents';
 import { getProviderCliRuntimeSpec } from '@happier-dev/agents';
-import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime';
+import { fetchGitHubLatestRelease, readGitHubReleaseAssets } from '@happier-dev/release-runtime';
 import {
   ArchiveExpandedByteLimitError,
   DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
@@ -711,7 +711,7 @@ async function resolveManagedBinaryAsset(params: Readonly<{
   deps: InstallProviderCliDeps;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ name: string; url: string; digest: string | null }>> {
+}>): Promise<Readonly<{ name: string; url: string; digest: unknown }>> {
   const release = await (params.deps.fetchGitHubLatestRelease ?? fetchGitHubLatestRelease)({
     githubRepo: params.managedInstall.githubRepo,
     userAgent: 'happier-cli',
@@ -719,7 +719,7 @@ async function resolveManagedBinaryAsset(params: Readonly<{
     signal: params.signal,
   });
 
-  const assets = normalizeGitHubReleaseAssets(release);
+  const assets = readGitHubReleaseAssets(release);
   const declaredAssetName = params.managedInstall.assetNameByPlatform
     ? params.managedInstall.assetNameByPlatform[params.platform][resolveManagedAssetArch(process.arch)]
     : null;
@@ -737,37 +737,8 @@ async function resolveManagedBinaryAsset(params: Readonly<{
       `No ${params.managedInstall.binaryName} release asset found for ${params.platform}/${process.arch}`,
     );
   }
-  if (!selected.digest) throw new Error(`${selected.name} release asset is missing a required digest`);
 
   return { name: selected.name, url: selected.browser_download_url, digest: selected.digest };
-}
-
-type GitHubReleaseAsset = Readonly<{
-  name: string;
-  browser_download_url: string;
-  digest: string | null;
-}>;
-
-function normalizeGitHubReleaseAssets(release: unknown): GitHubReleaseAsset[] {
-  const rawAssets = release && typeof release === 'object'
-    ? (release as { assets?: unknown }).assets
-    : null;
-  if (!Array.isArray(rawAssets)) return [];
-  const assets: GitHubReleaseAsset[] = [];
-  for (const entry of rawAssets) {
-    if (!entry || typeof entry !== 'object') continue;
-    const name = typeof (entry as { name?: unknown }).name === 'string'
-      ? (entry as { name: string }).name.trim()
-      : '';
-    const url = typeof (entry as { browser_download_url?: unknown }).browser_download_url === 'string'
-      ? (entry as { browser_download_url: string }).browser_download_url.trim()
-      : '';
-    const digest = typeof (entry as { digest?: unknown }).digest === 'string'
-      ? (entry as { digest: string }).digest.trim()
-      : null;
-    if (name && url) assets.push({ name, browser_download_url: url, digest });
-  }
-  return assets;
 }
 
 function resolveManagedAssetArch(arch: string): 'arm64' | 'x64' {
@@ -853,6 +824,7 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       url: asset.url,
       destinationPath: archivePath,
       digest: asset.digest,
+      requireDigest: true,
       userAgent: 'happier-cli',
       signal: params.signal,
       onProgress: (event) => params.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),
@@ -868,9 +840,9 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       outputPath: candidateBinPath,
       outputDir: candidateDir,
       archiveEntries,
-      // resolveManagedBinaryAsset requires the publisher's digest and the download
-      // verifies it, so the payload's size is the publisher's decision (#660).
-      archiveExtractionLimits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+      archiveExtractionLimits: params.managedInstall.archiveExtractionPolicy === 'verified-release'
+        ? DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS
+        : undefined,
       signal: params.signal,
     });
 

@@ -11,11 +11,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const MAX_REDIRECTS = 5;
 const DOWNLOAD_RETRY_DELAYS_MS = [250, 1_000] as const;
 
-function normalizeExpectedSha256(digest: string | null | undefined): string | null {
+function normalizeExpectedSha256(digest: unknown, required: boolean): string | null {
+  if (digest === null || digest === undefined) {
+    if (required) throw new Error('[github-release] asset is missing a required SHA-256 digest');
+    return null;
+  }
+
   const raw = typeof digest === 'string' ? digest.trim() : '';
-  if (!raw) return null;
-  const normalized = raw.startsWith('sha256:') ? raw.slice('sha256:'.length) : raw;
-  return normalized.trim().toLowerCase() || null;
+  const normalized = raw.replace(/^sha256:/i, '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new Error('[github-release] asset has an invalid SHA-256 digest');
+  }
+  return normalized;
 }
 
 function isRedirect(statusCode: number): boolean {
@@ -61,7 +68,8 @@ async function openGitHubReleaseAssetResponse(
 export async function downloadGitHubReleaseAsset(params: Readonly<{
   url: string;
   destinationPath: string;
-  digest?: string | null;
+  digest?: unknown;
+  requireDigest?: boolean;
   userAgent?: string;
   signal?: AbortSignal;
   onProgress?: (event: Readonly<{ bytesDone: number; bytesTotal?: number }>) => void;
@@ -77,7 +85,7 @@ export async function downloadGitHubReleaseAsset(params: Readonly<{
     'user-agent': userAgent,
     accept: 'application/octet-stream',
   };
-  const expectedSha256 = normalizeExpectedSha256(params.digest);
+  const expectedSha256 = normalizeExpectedSha256(params.digest, params.requireDigest === true);
 
   await mkdir(dirname(destinationPath), { recursive: true });
   const tempPath = `${destinationPath}.download`;

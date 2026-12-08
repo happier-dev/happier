@@ -1,18 +1,13 @@
-type GitHubReleaseAsset = Readonly<{
-  name: string;
-  browser_download_url: string;
-  digest?: string | null;
-}>;
+import { readGitHubReleaseAssets } from '@happier-dev/release-runtime';
 
 type GitHubReleasePayload = Readonly<{
   tag_name?: unknown;
-  assets?: unknown;
 }>;
 
 export type PnpmReleaseAsset = Readonly<{
   name: string;
   url: string;
-  digest: string;
+  digest: unknown;
   tag: string | null;
   version: string | null;
 }>;
@@ -28,24 +23,6 @@ export function parsePnpmVersionFromTag(tag: string | null | undefined): string 
   if (!value) return null;
   const match = /^v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$/.exec(value);
   return match?.[1] ?? null;
-}
-
-function normalizeAssets(raw: unknown): GitHubReleaseAsset[] {
-  if (!Array.isArray(raw)) return [];
-  const assets: GitHubReleaseAsset[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue;
-    const name = typeof (entry as { name?: unknown }).name === 'string' ? (entry as { name: string }).name.trim() : '';
-    const url = typeof (entry as { browser_download_url?: unknown }).browser_download_url === 'string'
-      ? (entry as { browser_download_url: string }).browser_download_url.trim()
-      : '';
-    const digest = typeof (entry as { digest?: unknown }).digest === 'string'
-      ? (entry as { digest: string }).digest.trim()
-      : null;
-    if (!name || !url) continue;
-    assets.push({ name, browser_download_url: url, digest });
-  }
-  return assets;
 }
 
 function detectLinuxLibcFamily(): 'gnu' | 'musl' {
@@ -87,15 +64,12 @@ export function resolvePnpmReleaseAsset(release: unknown): PnpmReleaseAsset {
   const tag = normalizeTag(parsed.tag_name);
   const version = parsePnpmVersionFromTag(tag);
   const preferredNames = getPreferredAssetNames();
-  const assets = normalizeAssets(parsed.assets);
+  const assets = readGitHubReleaseAssets(release);
   const selected = preferredNames
-    .map((name) => assets.find((asset) => asset.name === name) ?? null)
-    .find((asset): asset is GitHubReleaseAsset => asset !== null);
+    .map((name) => assets.find((asset) => asset.name === name))
+    .find((asset) => asset !== undefined);
   if (!selected) {
     throw new Error(`No pnpm release asset found for ${process.platform}/${process.arch}`);
-  }
-  if (!selected.digest) {
-    throw new Error(`pnpm release asset ${selected.name} is missing a required digest`);
   }
   return {
     name: selected.name,

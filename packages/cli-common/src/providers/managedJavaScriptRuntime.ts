@@ -268,6 +268,7 @@ export async function ensureManagedJavaScriptRuntimeCommand(
           url: release.url,
           destinationPath: archivePath,
           digest: release.digest,
+          requireDigest: true,
           userAgent: 'happier-cli',
           signal: options.signal,
           onProgress: (event) => options.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),

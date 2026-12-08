@@ -31,6 +31,7 @@ export type ProviderCliManagedInstallSpec =
       githubRepo: string;
       binaryName: string;
       assetNameByPlatform?: ProviderCliManagedAssetNameByPlatform;
+      archiveExtractionPolicy?: 'verified-release';
       archiveEntriesByPlatform?: Readonly<
         Record<ProviderCliInstallPlatform, ReadonlyArray<ProviderCliManagedArchiveEntry>>
       >;
@@ -177,6 +178,7 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
       kind: 'github_release_binary',
       githubRepo: 'openai/codex',
       binaryName: 'codex',
+      archiveExtractionPolicy: 'verified-release',
       assetNameByPlatform: {
         darwin: {
           arm64: 'codex-package-aarch64-apple-darwin.tar.gz',

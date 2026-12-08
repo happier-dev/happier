@@ -3,10 +3,7 @@ import { chmod, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime';
-import {
-  DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
-  extractArchivePayloadToDirectory,
-} from '@happier-dev/release-runtime/archiveExtraction';
+import { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
 
 import { withWorkspaceBundleLock } from '../../workspaceBundleLock.mjs';
 import { resolveExecutableCommand, runCommandCapture } from '../process/index.js';
@@ -100,8 +97,6 @@ async function extractManagedPnpmArchive(params: Readonly<{
     // pnpm's Linux tarball stores identical files as hardlinks, some of them
     // load-bearing (module-type package.json files for its bundled node-gyp).
     tarLinkPolicy: 'allow-hard-links',
-    // resolvePnpmReleaseAsset requires the publisher's digest and the download verifies it.
-    limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
     signal: params.signal,
   });
 
@@ -150,6 +145,7 @@ async function installManagedPnpm(
         url: asset.url,
         destinationPath: downloadPath,
         digest: asset.digest,
+        requireDigest: true,
         userAgent: 'happier-cli',
         signal: options.signal,
         onProgress: (event) => options.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),

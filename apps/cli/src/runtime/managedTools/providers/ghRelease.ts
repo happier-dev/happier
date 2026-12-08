@@ -1,18 +1,13 @@
-type GitHubReleaseAsset = Readonly<{
-  name: string;
-  browser_download_url: string;
-  digest?: string | null;
-}>;
+import { readGitHubReleaseAssets } from '@happier-dev/release-runtime';
 
 type GitHubReleasePayload = Readonly<{
   tag_name?: unknown;
-  assets?: unknown;
 }>;
 
 export type GhReleaseAsset = Readonly<{
   name: string;
   url: string;
-  digest: string;
+  digest: unknown;
   tag: string | null;
   version: string | null;
 }>;
@@ -42,24 +37,6 @@ function getTargetParts(): Readonly<{ platform: string; arch: string; extension:
   throw new Error(`Unsupported gh platform: ${process.platform}`);
 }
 
-function normalizeAssets(raw: unknown): GitHubReleaseAsset[] {
-  if (!Array.isArray(raw)) return [];
-  const assets: GitHubReleaseAsset[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue;
-    const name = typeof (entry as { name?: unknown }).name === 'string' ? (entry as { name: string }).name.trim() : '';
-    const url = typeof (entry as { browser_download_url?: unknown }).browser_download_url === 'string'
-      ? (entry as { browser_download_url: string }).browser_download_url.trim()
-      : '';
-    const digest = typeof (entry as { digest?: unknown }).digest === 'string'
-      ? (entry as { digest: string }).digest.trim()
-      : null;
-    if (!name || !url) continue;
-    assets.push({ name, browser_download_url: url, digest });
-  }
-  return assets;
-}
-
 export function resolveGhReleaseAsset(release: unknown): GhReleaseAsset {
   const parsed = (release && typeof release === 'object' ? release : {}) as GitHubReleasePayload;
   const tag = normalizeTag(parsed.tag_name);
@@ -68,7 +45,7 @@ export function resolveGhReleaseAsset(release: unknown): GhReleaseAsset {
   const preferredName = version
     ? `gh_${version}_${target.platform}_${target.arch}${target.extension}`
     : null;
-  const assets = normalizeAssets(parsed.assets);
+  const assets = readGitHubReleaseAssets(release);
   const selected = (preferredName ? assets.find((asset) => asset.name === preferredName) : undefined)
     ?? assets.find((asset) =>
       asset.name.startsWith('gh_')
@@ -78,12 +55,11 @@ export function resolveGhReleaseAsset(release: unknown): GhReleaseAsset {
   if (!selected) {
     throw new Error(`No gh release asset found for ${target.platform}/${target.arch}`);
   }
-  if (!selected.digest) throw new Error(`${selected.name} release asset is missing a required digest`);
 
   return {
     name: selected.name,
     url: selected.browser_download_url,
-    digest: selected.digest,
+    digest: selected.digest ?? null,
     tag,
     version,
   };

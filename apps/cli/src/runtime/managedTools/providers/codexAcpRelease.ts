@@ -1,18 +1,13 @@
-type GitHubReleaseAsset = Readonly<{
-  name: string;
-  browser_download_url: string;
-  digest?: string | null;
-}>;
+import { readGitHubReleaseAssets } from '@happier-dev/release-runtime';
 
 type GitHubReleasePayload = Readonly<{
   tag_name?: unknown;
-  assets?: unknown;
 }>;
 
 export type CodexAcpReleaseAsset = Readonly<{
   name: string;
   url: string;
-  digest: string;
+  digest: unknown;
   tag: string | null;
   version: string | null;
 }>;
@@ -62,24 +57,6 @@ function detectLinuxLibcFamily(): 'gnu' | 'musl' {
   return 'musl';
 }
 
-function normalizeAssets(raw: unknown): GitHubReleaseAsset[] {
-  if (!Array.isArray(raw)) return [];
-  const assets: GitHubReleaseAsset[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue;
-    const name = typeof (entry as { name?: unknown }).name === 'string' ? (entry as { name: string }).name.trim() : '';
-    const url = typeof (entry as { browser_download_url?: unknown }).browser_download_url === 'string'
-      ? (entry as { browser_download_url: string }).browser_download_url.trim()
-      : '';
-    const digest = typeof (entry as { digest?: unknown }).digest === 'string'
-      ? (entry as { digest: string }).digest.trim()
-      : null;
-    if (!name || !url) continue;
-    assets.push({ name, browser_download_url: url, digest });
-  }
-  return assets;
-}
-
 export function resolveCodexAcpReleaseAsset(release: unknown): CodexAcpReleaseAsset {
   const parsed = (release && typeof release === 'object' ? release : {}) as GitHubReleasePayload;
   const tag = normalizeTag(parsed.tag_name);
@@ -90,19 +67,18 @@ export function resolveCodexAcpReleaseAsset(release: unknown): CodexAcpReleaseAs
     ? `codex-acp-${version}-${targetTriple}${extension}`
     : null;
 
-  const assets = normalizeAssets(parsed.assets);
+  const assets = readGitHubReleaseAssets(release);
   const selected = (preferredName ? assets.find((asset) => asset.name === preferredName) : undefined)
     ?? assets.find((asset) => asset.name.includes(targetTriple) && asset.name.endsWith(extension));
 
   if (!selected) {
     throw new Error(`No codex-acp release asset found for ${targetTriple}`);
   }
-  if (!selected.digest) throw new Error(`${selected.name} release asset is missing a required digest`);
 
   return {
     name: selected.name,
     url: selected.browser_download_url,
-    digest: selected.digest,
+    digest: selected.digest ?? null,
     tag,
     version,
   };
