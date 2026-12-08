@@ -4,7 +4,7 @@ import { Session } from "node:inspector";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "../usageMetrics";
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
-import { buildUsageResultProjection, resolveUsageContributionProviderAttribution } from "./buildUsageResultProjection";
+import { buildUsageResultProjection, projectUsageResultDimensions, resolveUsageContributionProviderAttribution } from "./buildUsageResultProjection";
 import type { UsageAnalyticsQueryRequest } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 
 function row(id: string, total: number): ScopedUsageContribution {
@@ -20,6 +20,40 @@ function row(id: string, total: number): ScopedUsageContribution {
 }
 
 describe("canonical usage result projection", () => {
+    it('reads each admitted contribution once for ranked, scope, and coverage dimensions', () => {
+        const query = {
+            granularity: 'day', timeZoneOffsetMinutes: 0, includeSeries: false, topLimit: 20,
+            breakdowns: ['model', 'project', 'agent', 'machine', 'source'],
+        } satisfies UsageAnalyticsQueryRequest;
+        const rows = Array.from({ length: 512 }, (_, index) => ({
+            ...row(String(index), 1),
+            projectKey: index % 4 === 0 ? null : 'project',
+            machineId: index % 2 === 0 ? 'machine' : 'other-machine',
+            modelId: index % 2 === 0 ? null : 'model',
+        }));
+        let visits = 0;
+        const tracked = new Proxy(rows, {
+            get(target, key, receiver) {
+                if (typeof key === 'string' && /^\d+$/.test(key)) visits += 1;
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        expect(tracked).toHaveLength(512);
+        const steps = projectUsageResultDimensions(tracked, query, new Set(query.breakdowns),
+            new Set(['project', 'machine']), () => visits === 128);
+        let result = steps.next();
+        expect(result.done).toBe(false);
+        expect(visits).toBe(128);
+        while (!result.done) result = steps.next();
+        expect(result.value.missingDimensions).toEqual(['model', 'project']);
+        expect(Object.fromEntries(result.value.dimensionCounts)).toEqual({ model: 2, project: 2, agent: 1, machine: 2, source: 1 });
+        expect(result.value.scopeKeys).toEqual([
+            { dimension: 'project', keys: ['unknown', 'project'],
+                projectMachines: [{ key: 'project', machineIds: ['other-machine', 'machine'] }] },
+            { dimension: 'machine', keys: ['machine', 'other-machine'] },
+        ]);
+        expect(visits).toBe(tracked.length);
+    });
     it("does not validate absent fallback Provider dimensions for historical contributions", () => {
         const provider = vi.spyOn(ProviderContributionKeySchema, "safeParse");
         const connection = vi.spyOn(ProviderConnectionIdSchema, "safeParse");

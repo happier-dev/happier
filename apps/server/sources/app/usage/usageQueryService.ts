@@ -140,6 +140,10 @@ interface PreparedUsageAnalyticsProjection {
     select: (request: UsageAnalyticsQueryRequest, captured: UsageAnalyticsProjectionContext) => UsageAnalyticsQueryResponse;
 }
 
+// Reload 112's measured 22ms p95 at 20ms timer resolution sets the
+// serving slice for committed projection work outside the transaction.
+const projectionSliceMs = 20;
+
 /** The scalar API drains the same preparation units without changing its synchronous contract. */
 export function prepareUsageAnalyticsProjection(snapshot: UsageAnalyticsProjectionContext, request: UsageAnalyticsQueryRequest,
     priceCatalog: UsageModelPriceCatalog, population: UsageAnalyticsPopulation): PreparedUsageAnalyticsProjection {
@@ -211,8 +215,16 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const scopeDemand = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
     const countedDimensions = new Set([...rankedDimensions, ...scopeDemand]);
     if (request.includeModelTimeline) countedDimensions.add('model');
-    const { dimensionCounts, scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(
-        totalContributions, request, countedDimensions, scopeDemand);
+    let dimensionSliceStartedAt = performance.now();
+    const dimensions = projectUsageResultDimensions(totalContributions, request, countedDimensions, scopeDemand,
+        () => performance.now() - dimensionSliceStartedAt >= projectionSliceMs);
+    let dimensionStep = dimensions.next();
+    while (!dimensionStep.done) {
+        yield;
+        dimensionSliceStartedAt = performance.now();
+        dimensionStep = dimensions.next();
+    }
+    const { dimensionCounts, scopeKeys, missingDimensions } = dimensionStep.value;
     const rankedFor = (selected: UsageAnalyticsQueryRequest,
         pricedModels: UsageAnalyticsQueryResponse['modelTimeline'] = modelTimeline) => {
         const dimensions = getUsageAnalyticsRankedDimensions(selected);
@@ -244,10 +256,6 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         ? buildUsageActivity(totalContributions, request.activityResolution, request.timeZoneOffsetMinutes)
         : undefined;
     if (request.includeActivity) yield;
-    // Reload 112's unprofiled p95 is 22ms (20ms timer resolution). A 20ms
-    // work slice targets that observed scheduling granularity;
-    // row count never decides when the host yields, and no transaction is held.
-    const pricingSliceMs = 20;
     let pricingSliceStartedAt = 0;
     const raw: UsageAnalyticsQueryResponse = {
         v: 1,
@@ -270,7 +278,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // preparation still uses the rich owner, which chooses cost-ordered entries.
     const operands = grouped ? yield* projectUsageAnalyticsSummarySteps({ ...raw, priceCatalog }, request) : raw;
     const pricing = repriceUsageAnalyticsResponseSteps(operands, priceCatalog, {}, costMode, request,
-        () => performance.now() - pricingSliceStartedAt >= pricingSliceMs);
+        () => performance.now() - pricingSliceStartedAt >= projectionSliceMs);
     const advancePrice = () => {
         pricingSliceStartedAt = performance.now();
         return timing ? timing.measure('price', () => pricing.next()) : pricing.next();

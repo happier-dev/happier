@@ -176,8 +176,11 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   for (const row of value.contributions) {
     const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
     const { estimate, cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, overrides, mode, estimateCost(row.modelId, categories));
-    if (!estimate && row.tokens.cacheRead !== 0) cacheSavingsComplete = false;
-    cacheSavings = addUsageMoney(cacheSavings, readUsageMoney(estimate?.breakdown ?? {}, 'cacheSavingsUsd', estimate?.breakdown?.cacheSavingsUsd ?? 0));
+    if (value.insights) {
+      if (!estimate && row.tokens.cacheRead !== 0) cacheSavingsComplete = false;
+      if (estimate?.breakdown) cacheSavings = addUsageMoney(cacheSavings,
+        readUsageMoney(estimate.breakdown, 'cacheSavingsUsd', estimate.breakdown.cacheSavingsUsd));
+    }
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
       complete: row.eventCount !== undefined && completeCostEvidence };

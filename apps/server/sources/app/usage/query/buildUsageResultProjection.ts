@@ -88,21 +88,26 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
 
 export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribution[], request: UsageAnalyticsQueryRequest,
     ranked: ReadonlySet<UsageAnalyticsBreakdownDimension>,
-    scope: ReadonlySet<UsageAnalyticsBreakdownDimension>) {
+    scope: ReadonlySet<UsageAnalyticsBreakdownDimension>,
+    shouldYield?: () => boolean) {
     const coverage = new Set(coverageDimensions(request));
-    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
-    const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
+    const dimensions = [...new Set([...ranked, ...scope, ...coverage])].map(dimension => ({
+        dimension,
+        checkCoverage: coverage.has(dimension),
+        keys: ranked.has(dimension) || scope.has(dimension) ? new Set<string>() : undefined,
+        projectMachines: scope.has(dimension) && dimension === 'project' ? new Map<string, Set<string>>() : undefined,
+    }));
     const missing = new Set<UsageAnalyticsBreakdownDimension>();
-    for (const dimension of new Set([...ranked, ...scope, ...coverage])) {
-        const includeScope = scope.has(dimension);
-        const includeCoverage = coverage.has(dimension);
-        const keys = ranked.has(dimension) || includeScope ? new Set<string>() : undefined;
-        const projectMachines = includeScope && dimension === 'project' ? new Map<string, Set<string>>() : undefined;
-        for (const row of rows) {
+    let active = dimensions;
+    for (const row of rows) {
+        let coverageOnlyResolved = false;
+        for (const state of active) {
+            const { dimension, keys, projectMachines } = state;
             const resolved = resolveUsageContributionDimensionKey(row, dimension);
-            if (includeCoverage && !resolved) {
+            if (state.checkCoverage && !resolved) {
                 missing.add(dimension);
-                if (!keys) break;
+                state.checkCoverage = false;
+                coverageOnlyResolved ||= !keys;
             }
             const key = resolved ?? 'unknown';
             keys?.add(key);
@@ -112,8 +117,18 @@ export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribu
                 machines.add(row.machineId);
             }
         }
+        if (coverageOnlyResolved) {
+            active = active.filter(state => state.keys || state.checkCoverage);
+            if (active.length === 0) break;
+        }
+        if (shouldYield?.()) yield;
+    }
+
+    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
+    const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
+    for (const { dimension, keys, projectMachines } of dimensions) {
         if (keys) dimensionCounts.set(dimension, keys.size);
-        if (includeScope && keys) scopeKeys.push({
+        if (scope.has(dimension) && keys) scopeKeys.push({
             dimension, keys: [...keys], ...(projectMachines && {
                 projectMachines: Array.from(projectMachines, ([key, ids]) => ({ key, machineIds: [...ids] })),
             }),
