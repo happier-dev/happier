@@ -13,13 +13,13 @@ export async function resolveGithubCliFallback(processEnv: NodeJS.ProcessEnv, cw
     return { executable: managed, pathEnvironment: githubCliPathEnvironment(processEnv, managed) };
 }
 
-/** Put the admitted executable ahead of entries in the final child environment. */
+/** Make the discovered executable reachable while preserving the child's search order. */
 export function githubCliPathEnvironment(processEnv: NodeJS.ProcessEnv, executable: string): Readonly<Record<string, string>> {
     const pathKey = process.platform === 'win32'
         ? Object.keys(processEnv).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
         : 'PATH';
     const originalPath = processEnv[pathKey];
     const directory = dirname(executable);
-    if (originalPath?.split(delimiter, 1)[0] === directory) return {};
-    return { [pathKey]: originalPath ? [directory, originalPath].join(delimiter) : directory };
+    if (originalPath?.split(delimiter).includes(directory)) return {};
+    return { [pathKey]: originalPath ? [originalPath, directory].join(delimiter) : directory };
 }

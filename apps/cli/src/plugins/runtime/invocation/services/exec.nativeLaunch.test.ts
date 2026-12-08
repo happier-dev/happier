@@ -185,12 +185,15 @@ describe('host-issued Agent native launch qualifier', () => {
             } finally { await transport.retire(); }
         });
     });
-    it.skipIf(process.platform !== 'linux')('retains the selected GitHub CLI in the isolated Project child PATH', async () => {
+    it.skipIf(process.platform !== 'linux').each([
+        ['/fixture/managed-gh/bin/gh', '/fixture/project/bin:/usr/bin:/fixture/managed-gh/bin'],
+        ['/usr/bin/gh', '/fixture/project/bin:/usr/bin'],
+    ])('retains GitHub CLI %s without changing isolated Project tool order', async (githubCli, expectedPath) => {
         await withTempDir('happier-isolated-project-gh-', async cwd => {
             const projectPath = '/fixture/project/bin:/usr/bin';
             const launch = await authorizeResolvedProjectExecLaunchForHost({
                 launch: { command: '/fixture/copilot', args: [], cwd, env: {},
-                    githubCliFallback: { memberExecutable: '/fixture/managed-gh/bin/gh' } },
+                    githubCliFallback: { memberExecutable: githubCli } },
                 agentIsolation: { read: () => ({ enabled: true,
                     status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [cwd],
                     localTransport: { agentUid: process.getuid!() },
@@ -206,7 +209,7 @@ describe('host-issued Agent native launch qualifier', () => {
             try {
                 expect(launch.command).toBe('sudo');
                 const payload = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
-                expect(payload.environment.PATH).toBe(`/fixture/managed-gh/bin:${projectPath}`);
+                expect(payload.environment.PATH).toBe(expectedPath);
             } finally { await launch.release(); }
         });
     });
