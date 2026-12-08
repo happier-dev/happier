@@ -346,7 +346,7 @@ describe('configured action execution through the shared Session owner', () => {
         } as unknown as TriageConfiguredActionRunHostV1;
         const owner = createTriageBulkEntrySessionsController(host);
         owner.getSnapshot().run({ action: authoring ? { ...action, workspaceMode: 'pull_request' } : action,
-            destination: authoring ? 'attachAllToNewSession' : 'oneSessionPerEntry', entries: authoring ? [{ ...entry,
+            destination: authoring ? 'attachAllToNewSession' : 'oneSessionPerEntry', entries: authoring ? [{ ...entry, repository,
                 reviewWorkspace: { operation, preparation: { instance: testkitConfiguredInstance(), entryRef: entry.entryRef,
                     lastKnownLocator: testkitLocator(), observed: TESTKIT_OBSERVED_REVISION } },
             }] : [entry, {
@@ -1702,8 +1702,9 @@ describe('configured action execution through the shared Session owner', () => {
         { delivery: 'send', exhausted: false, outcome: 'accepted', noWatch: true },
         { delivery: 'send', exhausted: false, outcome: 'accepted', noWatch: true, watchReadUnavailable: true },
         { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true },
+        { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true, sourceWithdrawn: true },
         { delivery: 'send', exhausted: false, outcome: 'held', noWatch: true, otherForge: true, requester: 'agent' },
-    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch)', async (scenario) => {
+    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn)', async (scenario) => {
         const { delivery, exhausted, outcome } = scenario;
         const fromAgent = 'requester' in scenario;
         const noWatch = 'noWatch' in scenario;
@@ -1717,6 +1718,7 @@ describe('configured action execution through the shared Session owner', () => {
         const watchRequests: JsonValue[] = [];
         let hasWatch = !noWatch || otherForge;
         let watchReadUnavailable = 'watchReadUnavailable' in scenario;
+        let sourceWithdrawn = false;
         const directRequests: JsonValue[] = [];
         const boundaryFailures: unknown[] = [];
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
@@ -1734,7 +1736,7 @@ describe('configured action execution through the shared Session owner', () => {
         const hostTransport = {
             context: async () => ({ targetedContributions: { target: { pluginId: 'happier.triage', occurrenceId: 'target-1',
                 sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
-                protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor: { v: 1, purpose: 'triage-source', displayName: 'Selected source',
+                protocols: [{ protocol, contributions: sourceWithdrawn ? [] : [{ contributor, protocol, descriptor: { v: 1, purpose: 'triage-source', displayName: 'Selected source',
                     kinds: [{ id: selected.entryRef.kindId, displayName: 'Pull request', workflowSubject: 'pullRequest' }] }, surfaces: [],
                     operations: [{ point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol }, contributor,
                         role: 'prepareReviewWorkspace', action: { pluginId: selected.entryRef.source.pluginId, localId: 'prepare' } }] }] }] }] } }),
@@ -1876,6 +1878,7 @@ describe('configured action execution through the shared Session owner', () => {
             expect(result).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
                 recovery: { state: { configuredFixWatchBindingId: null } } });
             if (!('recovery' in result) || !result.recovery) throw new Error('Missing original input recovery');
+            sourceWithdrawn = 'sourceWithdrawn' in scenario;
             const retry = () => handler(parseHandoffInput({ ...input, resumeStart: result.recovery }), {
                 ui: host, signal, sessionTargetsV1: { targets: [address] },
             } as unknown as TestAccountActionContext);
@@ -2070,6 +2073,55 @@ describe('configured action execution through the shared Session owner', () => {
         expect(emitted).toHaveLength(2);
         expect(resumed.results?.[0]).toEqual(first.results?.[0]);
         expect(resumed.results?.[1]?.creationKey).toBe(first.results?.[1]?.creationKey);
+    });
+
+    it('reads the configured action catalog once on portable bulk recovery and still refuses disabled actions', async () => {
+        const abort = new AbortController();
+        const emitted: JsonValue[] = [];
+        let catalogReads = 0;
+        const kv = createTestkitAccountKv();
+        const host = {
+            version: () => ({ methods: [] }),
+            executeAction: async (id: string, input: JsonValue) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') {
+                    catalogReads += 1;
+                    return readTriageActionsForSurface(
+                        { v: 1 }, { catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) },
+                    );
+                }
+                if (id === 'projects.list') return { items: [], truncated: false };
+                if (triageBoundaryActionId(id) === 'sessions/start-entry-v1') {
+                    emitted.push(input);
+                    if (emitted.length === 1) abort.abort();
+                    return { v: 1, type: 'linked', sessionId: `session-${emitted.length}`, disposition: 'created',
+                        delivery: 'accepted', finalOpen: 'suppressed' };
+                }
+                throw new Error(`unexpected Action ${id}`);
+            },
+        } as unknown as TriageConfiguredActionRunHostV1;
+        const request = { actionId: 'fix', destination: 'oneSessionPerEntry' as const, settlements: [settlement, settlement],
+            entries: [entry, { ...entry, key: 'issue-2', entryRef: { ...entry.entryRef, entryId: '2' } }] };
+        const first = TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredActionV1(host, request, { signal: abort.signal }));
+        expect(first.recovery?.state.kind).toBe('bulk');
+
+        catalogReads = 0;
+        const resumedEnabled = TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredActionV1(host, {
+            ...request, resumeStart: first.recovery,
+        }));
+        expect(catalogReads).toBe(1);
+        expect(resumedEnabled.results?.map((result) => result.status)).toEqual(['settled', 'settled']);
+
+        await mutateTriageAction({ catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' }, {
+            kind: 'delete', actionId: 'fix', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
+        });
+        catalogReads = 0;
+        const resumedDisabled = TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredActionV1(host, {
+            ...request, resumeStart: first.recovery,
+        }));
+        expect(catalogReads).toBe(1);
+        expect(resumedDisabled).toMatchObject({ status: 'unavailable', reason: 'actionInapplicable' });
+        expect(resumedDisabled.results).toEqual(first.results);
+        expect(resumedDisabled.recovery).toEqual(first.recovery);
     });
 
     it('forwards single-start cancellation and keeps the emitted identity when its reply is lost', async () => {

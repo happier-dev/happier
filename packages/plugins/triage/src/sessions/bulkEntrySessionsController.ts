@@ -655,7 +655,7 @@ export function readTriageBulkDestinationUnavailableReasonV1(input: Readonly<{
 export function createTriageBulkEntrySessionsController(
     host: TriageBulkHostV1,
     options?: TriageBulkSessionsOptionsV1,
-): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
+): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; getRetryRefusal: () => 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
     let phase: TriageBulkSessionsPhaseV1 = IDLE;
     const listeners = new Set<() => void>();
     let snapshot: TriageBulkSessionsControllerV1;
@@ -667,6 +667,7 @@ export function createTriageBulkEntrySessionsController(
     const retired = ({ current: false } as { current: boolean });
     const abort = ({ current: null } as { current: AbortController | null });
     let stopped = false;
+    let retryRefusal: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null = null;
     let activeRequestIdentity: Readonly<{ actionId: string; requestId: string }> | null = null;
     let completion: Promise<void> = Promise.resolve();
     const retryContext = ({ current: null } as { current: TriageBulkRetryContextV1 | null });
@@ -676,6 +677,7 @@ export function createTriageBulkEntrySessionsController(
         if (inFlight.current) return;
         clearConfiguredProjection();
         retryContext.current = null;
+        retryRefusal = null;
         const action = request.action;
         if (requiresTriageActionInstructionV1(action.target)
             && !hasTriageActionInstructionSourceV1(action.target)) {
@@ -1013,6 +1015,7 @@ export function createTriageBulkEntrySessionsController(
         const prior = phase;
         inFlight.current = true;
         stopped = false;
+        retryRefusal = null;
         const controller = new AbortController();
         abort.current = controller;
         let started = 0;
@@ -1021,7 +1024,12 @@ export function createTriageBulkEntrySessionsController(
             try {
                 const resolved = await resolveTriageConfiguredActionForExecutionV1(host, context.action.actionId, undefined, { signal: controller.signal });
                 if (retired.current) return;
-                if (stopped || controller.signal.aborted || resolved.status !== 'resolved') {
+                if (stopped || controller.signal.aborted) {
+                    setPhase(prior);
+                    return;
+                }
+                if (resolved.status !== 'resolved') {
+                    retryRefusal = resolved.reason;
                     setPhase(prior);
                     return;
                 }
@@ -1193,6 +1201,7 @@ export function createTriageBulkEntrySessionsController(
     snapshot = readSnapshot();
     return Object.freeze({
         getSnapshot: () => snapshot,
+        getRetryRefusal: () => retryRefusal,
         getRecovery: (): TriageBulkStartRecoveryV1 | null => {
             const context = retryContext.current;
             if (phase.kind !== 'settled' || !readRetryable() || context === null) return null;
@@ -1226,6 +1235,7 @@ export function createTriageBulkEntrySessionsController(
             }
             retryContext.current = { entries, action: recovery.action, destination: recovery.destination, promptText: recovery.promptText,
                 inputs: recovery.units.map((unit) => ({ creationKey: unit.result.creationKey, input: unit.input })) };
+            retryRefusal = null;
             setPhase({ kind: 'settled', results, refusals, unavailableKeys: recovery.unavailableKeys,
                 selectionKeys: [...entries.map((entry) => entry.key), ...recovery.unavailableKeys] });
             return true;

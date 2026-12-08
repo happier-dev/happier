@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "正在加载成员…",
   "plugins.sentry.ui.assignment.failed": "无法加载成员。",
   "plugins.sentry.ui.assignment.retry": "重试",
-  "plugins.sentry.ui.assignment.empty": "{project} 中无人可分配"
+  "plugins.sentry.ui.assignment.empty": "{project} 中无人可分配",
+  "plugins.sentry.ui.spread.window14d": "过去 14 天",
+  "plugins.sentry.ui.spread.trend14d": "每日事件数",
+  "plugins.sentry.ui.spread.volumeSummary": "共 {total} · 峰值 {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "统计窗口",
+  "plugins.sentry.ui.spread.toggle24h": "24小时",
+  "plugins.sentry.ui.spread.toggle14d": "14天",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} 个事件",
+  "plugins.sentry.ui.frameContextLabel": "{file} 的源代码上下文",
+  "plugins.sentry.ui.showFrameContext": "显示代码",
+  "plugins.sentry.ui.hideFrameContext": "隐藏代码"
 }

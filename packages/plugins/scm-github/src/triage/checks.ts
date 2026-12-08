@@ -294,11 +294,23 @@ async function readPaginatedCollection(
 }
 
 export async function readGithubPullRequestChecks(
-  input: Readonly<{ route: GithubRepositoryRouteV1; headSha: string; repositoryId?: string | null;
-    observation?: Readonly<{ pullRequestNumber: number; selection: 'all' | 'required' }>;
-    includeStatus?: boolean;
-    includeOutput?: boolean;
-  }>,
+  input:
+    | Readonly<{
+      route: GithubRepositoryRouteV1;
+      headSha?: string;
+      repositoryId?: string | null;
+      observation: Readonly<{ pullRequestNumber: number; selection: 'all' | 'required' }>;
+      includeStatus?: boolean;
+      includeOutput?: boolean;
+    }>
+    | Readonly<{
+      route: GithubRepositoryRouteV1;
+      headSha: string;
+      repositoryId?: string | null;
+      observation?: undefined;
+      includeStatus?: boolean;
+      includeOutput?: boolean;
+    }>,
   dependencies: GithubChecksDependenciesV1,
 ): Promise<GithubChecksSurfaceV1> {
   if (input.observation) return readGithubChecksConditionSurface({ ...input, observation: input.observation }, dependencies);

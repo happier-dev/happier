@@ -6,7 +6,10 @@ import {
     projectPosthogIssueEvents,
     type PosthogProjectedIssueEvent,
 } from './issueEventProjection.js';
+import { normalizePosthogApiOrigin } from '../../connect/origin.js';
+import { resolvePosthogTeamRouteId } from '../../api/paths.js';
 import {
+    buildPosthogSessionUrl,
     posthogAffectedSessionRows,
     posthogOccurrenceRows,
     posthogStackTrace,
@@ -102,5 +105,25 @@ describe('posthogAffectedSessionRows', () => {
 
         expect(rows[0]).toMatchObject({ sessionId: expect.any(String), occurrenceCount: 1 });
         expect(JSON.stringify(rows)).not.toContain('replay');
+    });
+
+    it('constructs a safe same-origin session URL when a valid PostHog target is supplied', () => {
+        const origin = normalizePosthogApiOrigin('https://eu.posthog.com');
+        const route = resolvePosthogTeamRouteId(4821);
+        if (!origin.ok || !route.ok) throw new Error('test fixture target must resolve');
+        const target = { origin: origin.origin, teamRouteId: route.teamRouteId };
+
+        expect(buildPosthogSessionUrl(target, '01J6A9H4R2YQ4Y8B9F7P2Q6N3M'))
+            .toBe('https://eu.posthog.com/project/4821/replay/01J6A9H4R2YQ4Y8B9F7P2Q6N3M');
+        expect(buildPosthogSessionUrl(target, '../other')).toBeNull();
+        expect(buildPosthogSessionUrl(target, 'a/b')).toBeNull();
+        expect(buildPosthogSessionUrl(target, 'id?foo=bar')).toBeNull();
+        expect(buildPosthogSessionUrl(target, '   ')).toBeNull();
+
+        const rows = posthogAffectedSessionRows(sample(), target);
+        expect(rows[0]?.sessionUrl)
+            .toBe('https://eu.posthog.com/project/4821/replay/00000000-0000-4000-8000-0000000000c1');
+        expect(rows[1]?.sessionUrl)
+            .toBe('https://eu.posthog.com/project/4821/replay/00000000-0000-4000-8000-0000000000c2');
     });
 });

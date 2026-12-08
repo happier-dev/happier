@@ -47,6 +47,7 @@ import {
     Text,
     defineUiSurface,
     useExecutePluginAction,
+    usePluginHostApi,
     usePluginTranslation,
     useSurfaceContext,
     useTabPanelActivity,
@@ -97,6 +98,8 @@ import {
     posthogAffectedSessionRows,
     posthogOccurrenceRows,
     posthogStackTrace,
+    resolvePosthogSessionLinkTarget,
+    type PosthogSessionLinkTargetV1,
 } from './detail/sampledViews.js';
 import type { PosthogProjectedActivityRecord } from './detail/activityProjection.js';
 import {
@@ -302,11 +305,22 @@ function posthogSpread(
             value: formatTimestamp(locale, firstSeen.atMs, 'relative', nowMs),
         }]),
     ];
-    const trend = model.trend === undefined || model.trend.length === 0 ? null : {
-        label: text('plugins.posthog.ui.spread.trend', 'Occurrences'),
-        windowLabel: text('plugins.posthog.ui.spread.window', 'In the configured window'),
-        points: model.trend,
-    };
+    const trend = model.trend === undefined || model.trend.length === 0 ? null : (() => {
+        const peak = model.trend.reduce((max, point) => Math.max(max, point.count), 0);
+        const total = model.trend.reduce((sum, point) => sum + point.count, 0);
+        return {
+            label: text('plugins.posthog.ui.spread.trend', 'Occurrences'),
+            windowLabel: text(
+                'plugins.posthog.ui.spread.windowSummary',
+                'Peak {peak} · {total} in window',
+                {
+                    peak: formatNumber(locale, peak, 'compact'),
+                    total: formatNumber(locale, total, 'compact'),
+                },
+            ),
+            points: model.trend,
+        };
+    })();
     return { tiles, trend };
 }
 
@@ -915,14 +929,17 @@ function StackTracePanel({
 
 function AffectedSessionsPanel({
     controller,
+    sessionTarget,
 }: Readonly<{
     controller: PosthogOccurrenceControllerV1;
+    sessionTarget: PosthogSessionLinkTargetV1 | null;
 }>): React.ReactElement {
     const text = usePluginTranslation();
+    const hostApi = usePluginHostApi();
     const { active } = useTabPanelActivity();
     const rows = React.useMemo(
-        () => active ? posthogAffectedSessionRows(controller.state.rows) : [],
-        [active, controller.state.rows],
+        () => active ? posthogAffectedSessionRows(controller.state.rows, sessionTarget) : [],
+        [active, controller.state.rows, sessionTarget],
     );
     // Only anonymous row geometry survives leave. Keeping the List and its row count
     // preserves its window/anchor without retaining session correlations or URLs.
@@ -962,20 +979,14 @@ function AffectedSessionsPanel({
                         valueKey="plugins.posthog.ui.sampledSessions.description"
                         fallback="These are the PostHog sessions the sampled occurrences named. A session here is not a claim that a recording exists."
                     />
-                    {/*
-                        The replay disposition is stated, not implied by the absence of a
-                        control. This source has no characterized PostHog replay permalink
-                        producer, so no candidate can be opened — and a row that simply
-                        does nothing reads as a recording nobody bothered to link.
-                        Constructing a URL, or probing for a recording to find out, is
-                        exactly what this refuses to do.
-                    */}
-                    <Text
-                        variant="micro"
-                        tone="warning"
-                        valueKey="plugins.posthog.ui.sampledSessions.replayUnavailable"
-                        fallback="This build cannot open a PostHog session replay, and a sampled session is not a recording."
-                    />
+                    {sessionTarget !== null ? null : (
+                        <Text
+                            variant="micro"
+                            tone="warning"
+                            valueKey="plugins.posthog.ui.sampledSessions.replayUnavailable"
+                            fallback="This build cannot open a PostHog session replay, and a sampled session is not a recording."
+                        />
+                    )}
                 </Stack>
             )}
             empty={(
@@ -998,16 +1009,29 @@ function AffectedSessionsPanel({
                         'Sampled occurrences: {count}',
                         { count: row.occurrenceCount },
                     )}
-                    // Every candidate carries its own outcome, so a reader scanning rows
-                    // never has to infer availability from a missing affordance.
-                    accessory={(
-                        <Badge
-                            value={text(
-                                'plugins.posthog.ui.replayUnavailable',
-                                'Replay unavailable',
-                            )}
-                        />
-                    )}
+                    // Every candidate carries its own outcome: a quiet same-origin link to
+                    // the session in PostHog when the environment route is known, or an
+                    // explicit unavailable badge when it is not.
+                    {...(row === null ? {} : {
+                        accessory: row.sessionUrl !== undefined ? (
+                            <Button
+                                title="Open session in PostHog"
+                                titleKey="plugins.posthog.ui.openSessionInPosthog"
+                                variant="plain"
+                                size="small"
+                                onPress={() => {
+                                    void hostApi.openExternalLink(row.sessionUrl!).catch(() => undefined);
+                                }}
+                            />
+                        ) : (
+                            <Badge
+                                value={text(
+                                    'plugins.posthog.ui.replayUnavailable',
+                                    'Replay unavailable',
+                                )}
+                            />
+                        ),
+                    })}
                 />
             )}
         />
@@ -1241,6 +1265,10 @@ function PosthogDetailBody({
         input, signal, readPlanes?.includes('detailInstanceSample') === true,
     );
     const openFrameStackTrace = useTriageDetailPanelOpener('stack-trace');
+    const sessionTarget = React.useMemo(
+        () => resolvePosthogSessionLinkTarget(input),
+        [input],
+    );
     const model = React.useMemo(
         () => projectPosthogDetailSurface(input, live),
         [input, live],
@@ -1267,7 +1295,7 @@ function PosthogDetailBody({
             <OccurrencesPanel controller={controller} locale={locale} nowMs={nowMs} />
         ),
         'stack-trace': <StackTracePanel input={input} controller={controller} />,
-        'affected-sessions': <AffectedSessionsPanel controller={controller} />,
+        'affected-sessions': <AffectedSessionsPanel controller={controller} sessionTarget={sessionTarget} />,
         // The Activity controller is created inside its own panel: its lifetime is the
         // panel's active interval, so hoisting it here would outlive the leave the
         // declaration promises.

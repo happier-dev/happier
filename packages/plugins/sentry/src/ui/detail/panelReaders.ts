@@ -60,8 +60,8 @@ const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
   code: 'sentry-detail-result-unreadable',
 });
 
-function dispatchFailure(execution: ExecuteResult, fallbackCode: string): TriageSourceFailureV1 {
-  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'sentry-detail-read-not-dispatched');
+function dispatchFailure(execution: ExecuteResult, fallbackCode: string, sourceFailure?: TriageSourceFailureV1): TriageSourceFailureV1 {
+  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'sentry-detail-read-not-dispatched', sourceFailure);
 }
 
 export { useSentryDetailRequest };
@@ -95,6 +95,8 @@ export type SentryIssueSummaryV1 = Readonly<{
   }>;
   /** The last 24 hours of events, hourly, oldest first. */
   eventTrend?: readonly Readonly<{ atMs: number; count: number }>[];
+  /** The last 14 days of events, daily, oldest first. */
+  eventTrend14d?: readonly Readonly<{ atMs: number; count: number }>[];
 }>;
 
 /**
@@ -154,15 +156,15 @@ export function useSentryIssueSummary(
       }
       const parsed = readIssueResult(execution.result);
       if (parsed === null) {
-        setState({ kind: 'unavailable', failure: UNREADABLE_RESULT });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) });
         return;
       }
       if (parsed.kind === 'unavailable') {
-        setState({ kind: 'unavailable', failure: parsed.failure });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, parsed.failure.code, parsed.failure) });
         return;
       }
       if (parsed.kind !== 'overview') {
-        setState({ kind: 'unavailable', failure: UNREADABLE_RESULT });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) });
         return;
       }
       const { kind: _kind, ...summary } = parsed;
@@ -222,16 +224,16 @@ function useSentryPanelProjection<T>(
       }
       const parsed = readIssueResult(execution.result);
       if (parsed === null) {
-        setState({ kind: 'unavailable', failure: UNREADABLE_RESULT });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) });
         return;
       }
       if (parsed.kind === 'unavailable') {
-        setState({ kind: 'unavailable', failure: parsed.failure });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, parsed.failure.code, parsed.failure) });
         return;
       }
       const selected = select(parsed);
       setState(selected === null
-        ? { kind: 'unavailable', failure: UNREADABLE_RESULT }
+        ? { kind: 'unavailable', failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) }
         : { kind: 'ready', value: selected });
     })();
     return () => {
@@ -424,9 +426,9 @@ export function useSentryOccurrences(
       };
     }
     const parsed = SentryIssueEventsResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, parsed.data.failure.code, parsed.data.failure) };
     }
     return {
       kind: 'page' as const,
@@ -475,9 +477,9 @@ export function useSentryTagValues(
       };
     }
     const parsed = SentryTagValuesResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, parsed.data.failure.code, parsed.data.failure) };
     }
     return {
       kind: 'page' as const,

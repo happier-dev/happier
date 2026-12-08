@@ -67,22 +67,29 @@ import {
   SENTRY_DETAIL_BOUNDS_V1,
   projectSentryActivity,
   projectSentryEventRows,
+  projectSentryEventTrend,
   projectSentryIssueTags,
   projectSentryReleaseAssociation,
   projectSentryTagValueRows,
   type SentryActivityProjectionV1,
+  type SentryEventTrendPointV1,
   type SentryProjectedEventRowV1,
   type SentryProjectedReleaseV1,
   type SentryProjectedTagV1,
   type SentryProjectedTagValueV1,
 } from './detailProjection.js';
 
+export type { SentryEventTrendPointV1 } from './detailProjection.js';
+
 export type SentryDetailReadResultV1<T> =
   | Readonly<{ ok: true; value: T }>
   | Readonly<{ ok: false; failure: SentryFailureV1 }>;
 
-function failed<T>(failure: SentryFailureV1): SentryDetailReadResultV1<T> {
-  return Object.freeze({ ok: false as const, failure });
+function failed<T>(failure: SentryFailureV1, requestId?: string): SentryDetailReadResultV1<T> {
+  return Object.freeze({
+    ok: false as const,
+    failure: failure.requestId || !requestId ? failure : Object.freeze({ ...failure, requestId }),
+  });
 }
 
 function requestInvalid<T>(): SentryDetailReadResultV1<T> {
@@ -173,30 +180,7 @@ function readTimestampMs(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/**
- * `[DOC]` The issue resource states `stats["24h"]` as `[[unixSeconds, count], ...]`, one
- * bucket per hour, oldest first. A series with any unreadable bucket is not projected: a
- * partial one would draw a shape Sentry never stated.
- */
-function readHourlyEventTrend(stats: unknown): readonly SentryEventTrendPointV1[] | null {
-  if (!isRecord(stats)) return null;
-  const series = stats['24h'];
-  if (!Array.isArray(series) || series.length === 0) return null;
-  const points: SentryEventTrendPointV1[] = [];
-  for (const bucket of series) {
-    if (!Array.isArray(bucket) || bucket.length !== 2) return null;
-    const [seconds, count] = bucket as readonly unknown[];
-    if (typeof seconds !== 'number' || !Number.isFinite(seconds)
-      || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
-    points.push(Object.freeze({ atMs: Math.round(seconds * 1000), count }));
-  }
-  return Object.freeze(points);
-}
-
 /* ------------------------------------------------------------ issue read */
-
-/** One hourly bucket of the issue's own event series. */
-export type SentryEventTrendPointV1 = Readonly<{ atMs: number; count: number }>;
 
 /** The Tier-A live summary the detail root holds for every panel that needs it. */
 export type SentryIssueOverviewProjectionV1 = Readonly<{
@@ -212,6 +196,8 @@ export type SentryIssueOverviewProjectionV1 = Readonly<{
   lastRelease?: SentryProjectedReleaseV1;
   /** The last 24 hours of events, hourly, as the issue read states them. */
   eventTrend?: readonly SentryEventTrendPointV1[];
+  /** The last 14 days of events, daily, as the issue read states them. */
+  eventTrend14d?: readonly SentryEventTrendPointV1[];
 }>;
 
 export type SentryIssueTagsProjectionResultV1 = Readonly<{
@@ -256,7 +242,8 @@ export function projectIssueOverview(body: Readonly<Record<string, unknown>>): S
     body['lastRelease'],
     SENTRY_DETAIL_BOUNDS_V1,
   );
-  const eventTrend = readHourlyEventTrend(body['stats']);
+  const eventTrend = projectSentryEventTrend(body['stats'], '24h');
+  const eventTrend14d = projectSentryEventTrend(body['stats'], '14d');
   return Object.freeze({
     kind: 'overview' as const,
     ...(assignee === undefined ? {} : { assignee }),
@@ -269,6 +256,7 @@ export function projectIssueOverview(body: Readonly<Record<string, unknown>>): S
     ...(firstRelease === null ? {} : { firstRelease }),
     ...(lastRelease === null ? {} : { lastRelease }),
     ...(eventTrend === null ? {} : { eventTrend }),
+    ...(eventTrend14d === null ? {} : { eventTrend14d }),
   });
 }
 
@@ -288,7 +276,7 @@ export async function readSentryIssueProjection(
   const decoded = decodeBody(outcome.response, 'issue', input.nowMs);
   if (!decoded.ok) return failed(decoded.failure);
   if (!isRecord(decoded.body)) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }), outcome.response.requestId);
   }
   const body = decoded.body;
 
@@ -298,13 +286,13 @@ export async function readSentryIssueProjection(
   // state rendered beneath this entry's identity.
   const identity = admitSentryIssueResponseIdentity(body, input.entryId);
   if (identity.kind === 'unreadable') {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }), outcome.response.requestId);
   }
   if (identity.kind === 'superseded') {
     return failed(Object.freeze({
       class: 'unknown' as const,
       code: SENTRY_FAILURE_CODES.issueIdentityMismatch,
-    }));
+    }), outcome.response.requestId);
   }
 
   switch (input.projection) {
@@ -381,7 +369,7 @@ export async function readSentryIssueEventsPage(
   const decoded = decodeBody(outcome.response, 'issueEvents', input.nowMs);
   if (!decoded.ok) return failed(decoded.failure);
   if (!Array.isArray(decoded.body)) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issueEvents' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'issueEvents' }), outcome.response.requestId);
   }
 
   const projected = projectSentryEventRows(decoded.body, SENTRY_DETAIL_BOUNDS_V1);
@@ -445,7 +433,7 @@ export async function readSentryTagValuesPage(
   const decoded = decodeBody(outcome.response, 'tagValues', input.nowMs);
   if (!decoded.ok) return failed(decoded.failure);
   if (!Array.isArray(decoded.body)) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'tagValues' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'tagValues' }), outcome.response.requestId);
   }
 
   const projected = projectSentryTagValueRows(decoded.body, SENTRY_DETAIL_BOUNDS_V1);
@@ -509,27 +497,27 @@ export async function readSentryEventProjection(
   // representative evidence can reach detail or Composer consumers.
   if (!isRecord(decoded.body) || typeof decoded.body.groupID !== 'string'
     || !isSentryNumericId(decoded.body.groupID)) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }), outcome.response.requestId);
   }
   if (decoded.body.groupID !== input.entryId) {
     return failed(Object.freeze({
       class: 'unknown' as const,
       code: SENTRY_FAILURE_CODES.issueIdentityMismatch,
-    }));
+    }), outcome.response.requestId);
   }
 
   // The projector validates the evidence shape: an invalid body is a refused
   // read, never a successful occurrence with nothing in it.
   const projection = projectSentryEventForDisplay(decoded.body);
   if (projection === null) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }), outcome.response.requestId);
   }
   // The exact event selector is an identity claim, not only a route hint. A
   // provider/proxy body for another valid event must never publish beneath the
   // selected occurrence's heading. `representative` deliberately remains
   // provider-chosen and therefore has no caller-authored id to compare.
   if (input.selector.kind === 'event' && projection.eventId !== input.selector.eventId) {
-    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }));
+    return failed(classifySentryFailure({ kind: 'unparseable', operation: 'event' }), outcome.response.requestId);
   }
 
   return Object.freeze({ ok: true as const, value: projection });

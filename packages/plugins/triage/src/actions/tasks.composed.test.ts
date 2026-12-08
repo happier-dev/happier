@@ -564,6 +564,39 @@ describe('Tasks through a separately authored source and registered aggregate Ac
         }, { accountTasksAvailable: true });
     });
 
+    it('transitions a readable Work Item even when the Session-link read is unavailable', async () => {
+        await withExternalTaskSource(async ({ withContext, writes }) => {
+            const itemId = buildTriageEntryRouteSegmentV1(entryRef);
+            await withContext(async context => {
+                const accountStorage = context.services.storage!.account!;
+                const unavailableLinksContext = {
+                    ...context,
+                    services: {
+                        ...context.services,
+                        storage: {
+                            ...context.services.storage,
+                            account: {
+                                ...accountStorage,
+                                collection: (definition: { id: string }) => {
+                                    if (definition.id === 'session-links') {
+                                        return {
+                                            query: async () => { throw new Error('session-links unavailable'); },
+                                            get: async () => { throw new Error('session-links unavailable'); },
+                                        } as never;
+                                    }
+                                    return accountStorage.collection(definition as never);
+                                },
+                            },
+                        },
+                    },
+                };
+                expect(await transitionTriageWorkItem({ serverId: 'home', itemId, transitionId: 'finish' }, unavailableLinksContext as never))
+                    .toMatchObject({ kind: 'applied' });
+                expect(writes.map(write => write.role)).toEqual(['transition']);
+            });
+        }, { accountTasksAvailable: true });
+    });
+
     it.each(['plain', 'e2ee'] as const)('projects a live external Work Item through the existing source and relation owners (%s)', async accountEncryptionMode => {
         const parent = { ...entryRef, entryId: 'parent,with/slash' };
         await withExternalTaskSource(async ({ withContext, aggregate, readRequests }) => {

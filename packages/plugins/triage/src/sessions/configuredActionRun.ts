@@ -578,6 +578,9 @@ export async function runTriageConfiguredActionV1(
     });
     const intent = request.singleIntent;
     if (intent !== undefined && request.destination !== 'single') return refuse('scopeMismatch');
+    const isBulkRecovery = request.destination !== 'single'
+        && request.resumeStart?.state.kind === 'bulk'
+        && request.resumeReview === undefined;
     let action: TriageActionV1;
     let savedAction: TriageActionV1 | undefined;
     if (intent?.kind === 'orchestrate' || intent?.kind === 'comparison') {
@@ -588,6 +591,10 @@ export async function runTriageConfiguredActionV1(
             actionId: 'walk-comparison', label: 'Walk through', enabled: true, appliesTo: ['pullRequest'],
             profileId: null, workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         };
+    } else if (isBulkRecovery && request.resumeStart?.state.kind === 'bulk') {
+        // The canonical bulk retry owner reads the current catalog once for both
+        // mounted and portable callers, rather than reading it a second time here.
+        action = request.resumeStart.state.action;
     } else {
         const resolved = await resolveTriageConfiguredActionForExecutionV1(host, request.actionId, undefined,
             options?.signal === undefined ? undefined : { signal: options.signal });
@@ -611,7 +618,7 @@ export async function runTriageConfiguredActionV1(
             ? request.destination === 'single' && state.actionId === action.actionId
                 && selectedEntries.length === 1
                 && triageEntryRowKey(state.input.entryRef) === triageEntryRowKey(selectedEntries[0]!.entryRef)
-            : request.destination === state.destination && state.action.actionId === action.actionId;
+            : request.destination === state.destination && state.action.actionId === request.actionId;
         if (!matchesEntries || !matchesStart || request.resumeReview !== undefined) {
             return refuse('startContinuationMismatch');
         }
@@ -700,6 +707,8 @@ export async function runTriageConfiguredActionV1(
             ],
         });
         const { phase } = await owner.waitForSettled();
+        const retryRefusal = owner.getRetryRefusal();
+        if (retryRefusal !== null) return refuse(retryRefusal);
         const state = owner.getRecovery();
         if (phase.kind === 'settled') return {
             ...(phase.failure === undefined ? {} : { failure: phase.failure }),

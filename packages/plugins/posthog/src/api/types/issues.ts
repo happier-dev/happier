@@ -239,8 +239,11 @@ export function parsePosthogIssueQueryDetail(value: unknown): PosthogIssueQueryD
     };
 }
 
+/** Upper bound on sparkline buckets accepted from `query/issue/`. */
+export const MAX_POSTHOG_SPARKLINE_BUCKETS = 120;
+
 function parseSparkline(value: unknown): readonly number[] | null {
-    if (!Array.isArray(value) || value.length === 0) {
+    if (!Array.isArray(value) || value.length === 0 || value.length > MAX_POSTHOG_SPARKLINE_BUCKETS) {
         return null;
     }
     const counts: number[] = [];

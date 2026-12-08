@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SentryReadEventResultV1Schema } from '../detail/detailContracts.js';
 import {
   SENTRY_EVENT_BOUNDS_V1,
+  SENTRY_MAX_FRAME_CONTEXT_LINES,
   projectSentryEventForDisplay,
 } from './sentryEventProjection.js';
 
@@ -85,6 +86,10 @@ describe('Sentry event projection — what may leave this source', () => {
         colNo: 7,
         inApp: true,
         contextLine: 'await charge(card, total);',
+        context: [
+          { lineNo: 41, line: 'const total = cart.total;' },
+          { lineNo: 42, line: 'await charge(card, total);' },
+        ],
         vars: {},
       }],
     }]);
@@ -625,5 +630,138 @@ describe('Sentry event projection — what may leave this source', () => {
         })),
       })),
     })).not.toThrow();
+  });
+
+  it('projects bounded code-context lines for in-app frames from context pairs and pre/context/post fields', () => {
+    const contextPairs = Array.from({ length: 20 }, (_, index) => [
+      30 + index,
+      `const step${String(index)} = ${String(index)};`,
+    ]);
+    const fromPairs = projectSentryEventForDisplay(exceptionEvent({
+      entries: [{
+        type: 'exception',
+        data: {
+          values: [{
+            type: 'ChargeDeclined',
+            value: 'card was declined',
+            stacktrace: {
+              frames: [
+                frame({ lineNo: 42, inApp: true, context: contextPairs }),
+                frame({ lineNo: 10, inApp: false, context: [[9, 'sysA();'], [10, 'sysB();']] }),
+              ],
+            },
+          }],
+        },
+      }],
+    }));
+    expect(fromPairs).not.toBeNull();
+    const pairsSection = fromPairs?.sections[0];
+    expect(pairsSection?.kind).toBe('exception');
+    if (pairsSection?.kind !== 'exception') return;
+    expect(pairsSection.frames[0]?.context).toBeDefined();
+    expect(pairsSection.frames[0]?.context?.length).toBeLessThanOrEqual(SENTRY_MAX_FRAME_CONTEXT_LINES);
+    expect(pairsSection.frames[0]?.context?.some((entry) => entry.lineNo === 42)).toBe(true);
+    // System frames omit surrounding snippet lines to keep trace projections focused on in-app code.
+    expect(pairsSection.frames[1]?.context).toBeUndefined();
+    expect(() => SentryReadEventResultV1Schema.parse({ kind: 'event', projection: fromPairs })).not.toThrow();
+
+    const fromSdkShape = projectSentryEventForDisplay(exceptionEvent({
+      entries: [{
+        type: 'exception',
+        data: {
+          values: [{
+            type: 'ChargeDeclined',
+            value: 'card was declined',
+            stacktrace: {
+              frames: [frame({
+                context: undefined,
+                lineNo: 42,
+                pre_context: ['const card = input.card;', 'const total = cart.total;'],
+                context_line: 'await charge(card, total);',
+                post_context: ['return receipt;'],
+              })],
+            },
+          }],
+        },
+      }],
+    }));
+    const sdkSection = fromSdkShape?.sections[0];
+    expect(sdkSection?.kind).toBe('exception');
+    if (sdkSection?.kind !== 'exception') return;
+    expect(sdkSection.frames[0]?.contextLine).toBe('await charge(card, total);');
+    expect(sdkSection.frames[0]?.context).toEqual([
+      { lineNo: 40, line: 'const card = input.card;' },
+      { lineNo: 41, line: 'const total = cart.total;' },
+      { lineNo: 42, line: 'await charge(card, total);' },
+      { lineNo: 43, line: 'return receipt;' },
+    ]);
+  });
+
+  it('withholds frame code-context lines when _meta marks them scrubbed and bounds oversized lines', () => {
+    const scrubbed = projectSentryEventForDisplay({
+      ...exceptionEvent({
+        entries: [{
+          type: 'exception',
+          data: {
+            values: [{
+              type: 'ChargeDeclined',
+              value: 'card was declined',
+              stacktrace: {
+                frames: [frame({
+                  context: undefined,
+                  lineNo: 42,
+                  pre_context: ['const secret = "CANARY_SECRET_PRE";'],
+                  context_line: 'charge("CANARY_SECRET_LINE");',
+                  post_context: ['log("CANARY_SECRET_POST");'],
+                })],
+              },
+            }],
+          },
+        }],
+      }),
+      _meta: {
+        entries: {
+          '0': {
+            data: {
+              frames: {
+                '0': {
+                  pre_context: { '': { rem: [['@secret', 's']] } },
+                  context_line: { '': { rem: [['@secret', 's']] } },
+                  post_context: { '': { rem: [['@secret', 's']] } },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(scrubbed).not.toBeNull();
+    const serialized = JSON.stringify(scrubbed);
+    expect(serialized).not.toContain('CANARY_SECRET_PRE');
+    expect(serialized).not.toContain('CANARY_SECRET_LINE');
+    expect(serialized).not.toContain('CANARY_SECRET_POST');
+
+    const oversized = projectSentryEventForDisplay(exceptionEvent({
+      entries: [{
+        type: 'exception',
+        data: {
+          values: [{
+            type: 'ChargeDeclined',
+            value: 'card was declined',
+            stacktrace: {
+              frames: [frame({
+                context: [[42, `const x = "${'a'.repeat(SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes + 50)}";`]],
+              })],
+            },
+          }],
+        },
+      }],
+    }));
+    const oversizedSection = oversized?.sections[0];
+    expect(oversizedSection?.kind).toBe('exception');
+    if (oversizedSection?.kind !== 'exception') return;
+    const projectedLine = oversizedSection.frames[0]?.context?.[0]?.line ?? '';
+    expect(new TextEncoder().encode(projectedLine).length).toBeLessThanOrEqual(SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes);
+    expect(oversized?.projectionTruncated).toBe(true);
   });
 });

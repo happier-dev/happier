@@ -8,10 +8,18 @@
  * controller rather than quietly opening its own read.
  *
  * Affected Sessions is deliberately conservative: a sampled session id is not evidence
- * that a recording exists, and this source has no characterized replay permalink
- * producer. It therefore publishes the sampled session evidence and no replay claim.
+ * that a recording exists. When the configured instance resolves a same-origin PostHog
+ * origin and environment route id, this projection constructs the safe same-origin
+ * session URL so the reader can open it in PostHog without falsely claiming a recording
+ * exists.
  */
 
+import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+
+import { resolvePosthogTeamRouteId, type PosthogTeamRouteId } from '../../api/paths.js';
+import type { PosthogApiOrigin } from '../../connect/origin.js';
+import { parsePosthogCollisionScope } from '../../source/identity.js';
+import { resolvePosthogInvocationScope } from '../../source/invocationScope.js';
 import type { PosthogProjectedIssueEvent } from './issueEventProjection.js';
 
 export type PosthogOccurrenceRowV1 = Readonly<{
@@ -43,13 +51,74 @@ export type PosthogStackTraceV1 = Readonly<{
     otherFrameCount: number;
 }>;
 
+export type PosthogSessionLinkTargetV1 = Readonly<{
+    origin: PosthogApiOrigin;
+    teamRouteId: PosthogTeamRouteId;
+}>;
+
 export type PosthogAffectedSessionRowV1 = Readonly<{
     sessionId: string;
     occurrenceCount: number;
     firstAtMs: number | null;
     lastAtMs: number | null;
     url: string | null;
+    /** Safe same-origin PostHog session URL when the environment route is known. */
+    sessionUrl?: string;
 }>;
+
+const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/u;
+
+/**
+ * Resolves the same-origin PostHog deployment and environment route id from the mounted
+ * detail input. Returns `null` whenever the instance scope, collision scope, or
+ * environment route cannot be verified as same-origin.
+ */
+export function resolvePosthogSessionLinkTarget(
+    input: TriageDetailSurfaceInputV1,
+): PosthogSessionLinkTargetV1 | null {
+    const scope = resolvePosthogInvocationScope(input.instance);
+    if (!scope.ok) return null;
+    const collision = parsePosthogCollisionScope(input.observation.entryRef.collisionScope);
+    if (collision === null || collision.origin !== (scope.origin as string)) return null;
+    const environment = scope.configuration.environments.find(
+        (candidate) => candidate.teamUuid === collision.teamUuid,
+    );
+    if (environment === undefined) return null;
+    const route = resolvePosthogTeamRouteId(environment.teamPathId);
+    if (!route.ok) return null;
+    return { origin: scope.origin, teamRouteId: route.teamRouteId };
+}
+
+/**
+ * Constructs a safe same-origin PostHog session URL for a sampled session id.
+ * Fails closed (`null`) on empty, traversal, or cross-origin inputs.
+ */
+export function buildPosthogSessionUrl(
+    target: PosthogSessionLinkTargetV1,
+    sessionId: string,
+): string | null {
+    const trimmed = sessionId.trim();
+    if (
+        trimmed.length === 0
+        || trimmed === '.'
+        || trimmed === '..'
+        || !SAFE_SESSION_ID_PATTERN.test(trimmed)
+    ) {
+        return null;
+    }
+    const encodedSessionId = encodeURIComponent(trimmed);
+    const expectedPath = `/project/${String(target.teamRouteId)}/replay/${encodedSessionId}`;
+    let parsed: URL;
+    try {
+        parsed = new URL(expectedPath, target.origin as string);
+    } catch {
+        return null;
+    }
+    if (parsed.origin !== (target.origin as string) || parsed.pathname !== expectedPath) {
+        return null;
+    }
+    return parsed.toString();
+}
 
 const NO_EXCEPTION_LABEL = 'Exception details unavailable';
 
@@ -130,6 +199,7 @@ export function posthogStackTrace(
 
 export function posthogAffectedSessionRows(
     events: readonly PosthogProjectedIssueEvent[],
+    sessionTarget?: PosthogSessionLinkTargetV1 | null,
 ): readonly PosthogAffectedSessionRowV1[] {
     const bySession = new Map<string, {
         occurrenceCount: number;
@@ -168,11 +238,15 @@ export function posthogAffectedSessionRows(
         }
     }
 
-    return [...bySession.entries()].map(([sessionId, aggregate]) => ({
-        sessionId,
-        occurrenceCount: aggregate.occurrenceCount,
-        firstAtMs: aggregate.firstAtMs,
-        lastAtMs: aggregate.lastAtMs,
-        url: aggregate.url,
-    }));
+    return [...bySession.entries()].map(([sessionId, aggregate]) => {
+        const sessionUrl = sessionTarget == null ? null : buildPosthogSessionUrl(sessionTarget, sessionId);
+        return {
+            sessionId,
+            occurrenceCount: aggregate.occurrenceCount,
+            firstAtMs: aggregate.firstAtMs,
+            lastAtMs: aggregate.lastAtMs,
+            url: aggregate.url,
+            ...(sessionUrl === null ? {} : { sessionUrl }),
+        };
+    });
 }

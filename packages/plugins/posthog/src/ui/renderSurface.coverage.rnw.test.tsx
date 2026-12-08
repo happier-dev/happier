@@ -170,6 +170,8 @@ function createHarness(
         overview?: JsonValue;
         readOverview?: (signal: AbortSignal) => Promise<JsonValue>;
         ancestorTabs?: boolean;
+        launchInput?: typeof DETAIL_INPUT;
+        openExternalLink?: (input: Readonly<{ url: string; signal: AbortSignal }>) => void | Promise<void>;
     }> = {},
 ) {
     let sampledReads = 0;
@@ -232,9 +234,10 @@ async function mountDetail(
 ): Promise<PluginUiTestkit> {
     const harness = createHarness(activity, sampled, options);
     const scope = createTriageEphemeralSharedScopeFixture();
+    const baseInput = options.launchInput ?? DETAIL_INPUT;
     const surface = defineUiSurface((context) => {
         const source = renderSurface(typeof panel === 'function'
-            ? { ...context, launchInput: { ...DETAIL_INPUT, panel: panel() } as unknown as JsonValue }
+            ? { ...context, launchInput: { ...baseInput, panel: panel() } as unknown as JsonValue }
             : context);
         const actions = <SourcePanelActionsFixture scope={scope}>{source}</SourcePanelActionsFixture>;
         const body = frameNavigation === null ? actions
@@ -249,8 +252,9 @@ async function mountDetail(
             surface,
             surfaceContext: createSurfaceContextFixture(),
             adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-            launchInput: { ...DETAIL_INPUT, ...(typeof panel === 'string' ? { panel } : {}) } as unknown as JsonValue,
+            launchInput: { ...baseInput, ...(typeof panel === 'string' ? { panel } : {}) } as unknown as JsonValue,
             handlers: {
+                ...(options.openExternalLink === undefined ? {} : { openExternalLink: options.openExternalLink }),
                 executeAction: async ({ action, input, signal }) => {
                     const localId = typeof action === 'string' ? action : action.localId;
                     return localId.startsWith('ui/')
@@ -471,8 +475,9 @@ describe('the mounted PostHog Overview', () => {
         // ① What happened: the sampled occurrence's exception and its top application frame.
         await expect(page.getByText('TypeError: plan is undefined')).resolves.toBeDefined();
         await expect(page.getByText('submitPlan — onboarding/plan.tsx:88')).resolves.toBeDefined();
-        // ② Spread: each count once, as a tile.
+        // ② Spread: each count once, as a tile, plus the peak/total volume summary in the window.
         await expect(page.getByRole('heading', { name: 'Spread' })).resolves.toBeDefined();
+        await expect(page.getByText('Peak 9 · 11 in window')).resolves.toBeDefined();
         await expect(page.getByRole('group', { name: 'Users affected: 57, Users affected' })).resolves.toBeDefined();
         const bodyText = document.body.textContent ?? '';
         expect(bodyText.match(/57/gu) ?? []).toHaveLength(1);
@@ -798,6 +803,40 @@ describe('the mounted PostHog Affected Sessions panel', () => {
         await expect(page.getByText('Sampled session')).resolves.toBeDefined();
         await expect(page.getByText('Sampled occurrences: 1')).resolves.toBeDefined();
         await expect(page.getByText(opaqueSessionId)).rejects.toBeDefined();
+    });
+
+    it('offers an honest same-origin "Open session in PostHog" link when the environment route resolves', async () => {
+        const openedUrls: string[] = [];
+        const opaqueSessionId = '01J6A9H4R2YQ4Y8B9F7P2Q6N3M';
+        const page = await mountDetail(activityResult({}), {
+            kind: 'sampled',
+            events: [{
+                uuid: 'aaaaaaaa-0000-4000-8000-000000000001',
+                sessionId: opaqueSessionId,
+                url: 'https://shop.example/checkout/summary',
+                exceptions: [],
+            }],
+            omittedRowCount: 0,
+        }, {
+            launchInput: evidenceDetailInput(),
+            openExternalLink: ({ url }) => { openedUrls.push(url); },
+        });
+        await selectTab(page, 'Affected sessions');
+
+        await expect(page.getByText(
+            'These are the PostHog sessions the sampled occurrences named. A session here is not a claim that a recording exists.',
+        )).resolves.toBeDefined();
+        await expect(page.queryByText(
+            'This build cannot open a PostHog session replay, and a sampled session is not a recording.',
+        )).resolves.toBeUndefined();
+        await expect(page.queryByText(opaqueSessionId)).resolves.toBeUndefined();
+
+        const openButton = await page.getByRole('button', { name: 'Open session in PostHog' });
+        await act(async () => { await page.press(openButton); });
+
+        expect(openedUrls).toEqual([
+            `https://eu.posthog.com/project/4821/replay/${opaqueSessionId}`,
+        ]);
     });
 });
 

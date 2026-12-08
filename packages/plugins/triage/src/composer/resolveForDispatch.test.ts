@@ -901,6 +901,66 @@ describe('resolving an attached Triage entry for dispatch', () => {
         expect(signals.every((signal) => signal.aborted)).toBe(true);
     });
 
+    it('overlaps exact reads across distinct source connections while preserving attachment order', async () => {
+        const started: string[] = [];
+        let releaseA!: () => void;
+        let releaseB!: () => void;
+        let bothStarted!: () => void;
+        const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+        const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+        const allStarted = new Promise<void>((resolve) => { bothStarted = resolve; });
+        const harness = createHarness({
+            rows: [instanceRow('a', SOURCE, INSTANCE_A), instanceRow('b', SOURCE, INSTANCE_B)],
+            get: async (input) => {
+                const instanceId = input.instance.instance.sourceInstanceId;
+                started.push(instanceId);
+                if (started.length === 2) bothStarted();
+                await (instanceId === INSTANCE_A ? gateA : gateB);
+                return {
+                    kind: 'present',
+                    localRef: input.localRef,
+                    locator: testkitLocator(),
+                    snapshot: testkitSnapshot({ title: `From ${instanceId}` }),
+                    viewer: testkitViewer(),
+                };
+            },
+        });
+
+        const promise = resolveTriageEntryForDispatch({
+            attachments: [
+                attachment({
+                    instanceId: 'attachment-a',
+                    value: {
+                        v: 1,
+                        entryRef: { ...ENTRY_REF, entryId: '42' },
+                        sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE_A },
+                    },
+                }),
+                attachment({
+                    instanceId: 'attachment-b',
+                    value: {
+                        v: 1,
+                        entryRef: { ...ENTRY_REF, entryId: '43' },
+                        sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE_B },
+                    },
+                }),
+            ],
+        }, harness.deps);
+
+        // Both connections must start before either finishes; if serialized, this hangs.
+        await Promise.race([
+            allStarted,
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('distinct connections did not overlap')), 500)),
+        ]);
+        expect(started).toEqual([INSTANCE_A, INSTANCE_B]);
+        // Settle B before A to prove output order still follows attachment order.
+        releaseB();
+        releaseA();
+        const result = await promise;
+        expect(result.attachments.map((item) => item.instanceId)).toEqual(['attachment-a', 'attachment-b']);
+        expect(result.attachments.every((item) => item.status === 'ready')).toBe(true);
+    });
+
     it('refuses a response that answers about a different entry', async () => {
         const harness = createHarness({
             get: async () => ({

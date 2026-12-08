@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "Загрузка участников…",
   "plugins.sentry.ui.assignment.failed": "Не удалось загрузить участников.",
   "plugins.sentry.ui.assignment.retry": "Повторить",
-  "plugins.sentry.ui.assignment.empty": "В {project} некому назначить"
+  "plugins.sentry.ui.assignment.empty": "В {project} некому назначить",
+  "plugins.sentry.ui.spread.window14d": "Последние 14 дней",
+  "plugins.sentry.ui.spread.trend14d": "События в день",
+  "plugins.sentry.ui.spread.volumeSummary": "{total} всего · пик {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "Период объёма",
+  "plugins.sentry.ui.spread.toggle24h": "24ч",
+  "plugins.sentry.ui.spread.toggle14d": "14д",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} событий",
+  "plugins.sentry.ui.frameContextLabel": "Контекст кода для {file}",
+  "plugins.sentry.ui.showFrameContext": "Показать код",
+  "plugins.sentry.ui.hideFrameContext": "Скрыть код"
 }

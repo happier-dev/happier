@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "メンバーを読み込み中…",
   "plugins.sentry.ui.assignment.failed": "メンバーを読み込めませんでした。",
   "plugins.sentry.ui.assignment.retry": "再試行",
-  "plugins.sentry.ui.assignment.empty": "{project} に割り当て可能なメンバーはいません"
+  "plugins.sentry.ui.assignment.empty": "{project} に割り当て可能なメンバーはいません",
+  "plugins.sentry.ui.spread.window14d": "過去14日間",
+  "plugins.sentry.ui.spread.trend14d": "1日あたりのイベント数",
+  "plugins.sentry.ui.spread.volumeSummary": "合計 {total} · ピーク {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "集計期間",
+  "plugins.sentry.ui.spread.toggle24h": "24時間",
+  "plugins.sentry.ui.spread.toggle14d": "14日",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} 件のイベント",
+  "plugins.sentry.ui.frameContextLabel": "{file} のソースコンテキスト",
+  "plugins.sentry.ui.showFrameContext": "コードを表示",
+  "plugins.sentry.ui.hideFrameContext": "コードを非表示"
 }

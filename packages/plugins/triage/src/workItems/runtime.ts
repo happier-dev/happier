@@ -73,7 +73,7 @@ export async function observeTriageWorkItems(request: PluginWorkItemsWatchReques
 }
 
 export async function transitionTriageWorkItem(request: PluginWorkItemTransitionInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
-    const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context)).get(request.itemId);
+    const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context, { includeLinkedSessions: false })).get(request.itemId);
     if (current === undefined || !current.item.transitions?.some(transition => transition.id === request.transitionId)) {
         return { kind: 'refused', reason: 'unsupportedOperation' };
     }
@@ -93,7 +93,12 @@ export async function resolveTriageWorkItems(
     return Object.fromEntries(request.itemIds.map(id => [id, current.get(id)?.item ?? null]));
 }
 
-async function readWorkItems(request: PluginWorkItemsResolveRequestV1, context: WorkItemContext): Promise<ReadonlyMap<string, ResolvedWorkItem>> {
+async function readWorkItems(
+    request: PluginWorkItemsResolveRequestV1,
+    context: WorkItemContext,
+    options?: Readonly<{ includeLinkedSessions?: boolean }>,
+): Promise<ReadonlyMap<string, ResolvedWorkItem>> {
+    const includeLinkedSessions = options?.includeLinkedSessions ?? true;
     context.signal.throwIfAborted();
     const result = new Map<string, ResolvedWorkItem>();
     const entries = [...new Set(request.itemIds)].flatMap(itemId => {
@@ -123,7 +128,7 @@ async function readWorkItems(request: PluginWorkItemsResolveRequestV1, context: 
         internal.length === 0
             ? Promise.resolve([])
             : taskListForSurface(context).then(taskList => getInternalTasks(internal.map(demand => demand.input), context, taskList)),
-        external.length === 0
+        !includeLinkedSessions || external.length === 0
             ? Promise.resolve([])
             : relations.readEntries(external.map(task => ({ entryRef: task.entryRef }))),
     ]);
@@ -145,8 +150,8 @@ async function readWorkItems(request: PluginWorkItemsResolveRequestV1, context: 
             activeSourceInstanceIds: instances.map(row => row.configured.instance.sourceInstanceId),
             lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, limit: 1 }, assembledAtMs: context.invokedAtMs,
         }).rows[0];
-        const links = native.get(task)?.sessionLinks ?? linked.get(task);
-        if (row?.selected.kind !== 'selected' || row.content === null || links?.kind !== 'complete') return;
+        const links = includeLinkedSessions ? (native.get(task)?.sessionLinks ?? linked.get(task)) : undefined;
+        if (row?.selected.kind !== 'selected' || row.content === null || (includeLinkedSessions && links?.kind !== 'complete')) return;
         const snapshot = row.content.outcome.snapshot;
         const transitions = task.source.operations.transition === undefined ? undefined
             : (snapshot.taskCapabilities ?? task.kind.taskCapabilities)?.transitions?.flatMap(transition => {
@@ -158,7 +163,7 @@ async function readWorkItems(request: PluginWorkItemsResolveRequestV1, context: 
             title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),
             ...(snapshot.relations?.parent === undefined ? {} : { parentItemId: buildTriageEntryRouteSegmentV1(snapshot.relations.parent) }),
-            linkedSessions: links.links.map(link => ({ serverId: request.serverId, sessionId: link.sessionId })),
+            linkedSessions: links?.kind === 'complete' ? links.links.map(link => ({ serverId: request.serverId, sessionId: link.sessionId })) : [],
             page: { pageId: 'tasks', subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
                 filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' }, selection: task.entryRef }) },
             ...(transitions === undefined ? {} : { transitions }),

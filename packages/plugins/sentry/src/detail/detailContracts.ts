@@ -51,13 +51,17 @@ import {
   type CursorCycleProbeV1,
 } from '@happier-dev/triage-sources/runtime';
 import { SENTRY_MAX_DETAIL_PAGE_SIZE } from '../api/sentryRoutes.js';
-import { SENTRY_EVENT_BOUNDS_V1 } from '../privacy/sentryEventProjection.js';
+import {
+  SENTRY_EVENT_BOUNDS_V1,
+  SENTRY_MAX_FRAME_CONTEXT_LINES,
+} from '../privacy/sentryEventProjection.js';
 import { SentryAssigneeV1Schema, SentryIssueAssignmentProjectionV1Schema } from './assignment.js';
 
 import {
   SENTRY_DETAIL_BOUNDS_V1,
   SENTRY_MAX_EVENT_ROWS,
   SENTRY_MAX_TAG_VALUE_ROWS,
+  SENTRY_MAX_TREND_POINTS,
 } from './detailProjection.js';
 
 /** The page size one mounted detail panel asks for. */
@@ -293,6 +297,11 @@ export const SentryReadIssueInputV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type SentryReadIssueInputV1 = ReturnType<typeof SentryReadIssueInputV1Schema.parse>;
 
+const SentryEventTrendPointV1Schema = defineProtocolObject({
+  atMs: TimestampSchema,
+  count: CountSchema,
+}, { policy: 'closed' });
+
 export const SentryIssueOverviewProjectionV1Schema = defineProtocolObject({
   kind: defineProtocolLiteral('overview'),
   assignee: defineProtocolUnion([SentryAssigneeV1Schema, defineProtocolLiteral(null)]).optional(),
@@ -313,10 +322,13 @@ export const SentryIssueOverviewProjectionV1Schema = defineProtocolObject({
   firstRelease: SentryProjectedReleaseV1Schema.optional(),
   lastRelease: SentryProjectedReleaseV1Schema.optional(),
   /** `[DOC]` `stats["24h"]`: the issue's hourly event counts, oldest first. */
-  eventTrend: defineProtocolArray(defineProtocolObject({
-    atMs: TimestampSchema,
-    count: CountSchema,
-  }, { policy: 'closed' })).optional(),
+  eventTrend: defineProtocolArray(SentryEventTrendPointV1Schema, {
+    maxItems: SENTRY_MAX_TREND_POINTS,
+  }).optional(),
+  /** `[DOC]` `stats["14d"]`: the issue's daily event counts, oldest first. */
+  eventTrend14d: defineProtocolArray(SentryEventTrendPointV1Schema, {
+    maxItems: SENTRY_MAX_TREND_POINTS,
+  }).optional(),
 }, { policy: 'closed' });
 
 export const SentryIssueTagsProjectionV1Schema = defineProtocolObject({
@@ -488,6 +500,11 @@ const LocationSchema = TextSchema;
  */
 const FrameVarsSchema = defineProtocolObject({}, { policy: 'closed' });
 
+const SentryFrameContextLineV1Schema = defineProtocolObject({
+  lineNo: TimestampSchema,
+  line: EmptyOrTextSchema,
+}, { policy: 'closed' });
+
 const SentryFrameV1Schema = defineProtocolObject({
   filename: nullable(LocationSchema),
   function: nullable(LabelSchema),
@@ -495,6 +512,9 @@ const SentryFrameV1Schema = defineProtocolObject({
   colNo: nullable(TimestampSchema),
   inApp: SentryBooleanSchema,
   contextLine: nullable(TextSchema),
+  context: defineProtocolArray(SentryFrameContextLineV1Schema, {
+    maxItems: SENTRY_MAX_FRAME_CONTEXT_LINES,
+  }).optional(),
   vars: FrameVarsSchema,
 }, { policy: 'closed' });
 

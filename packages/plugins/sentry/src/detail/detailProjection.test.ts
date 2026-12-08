@@ -8,8 +8,10 @@ import {
   SENTRY_DETAIL_BOUNDS_V1,
   SENTRY_MAX_TAG_VALUE_ROWS,
   SENTRY_MAX_EVENT_ROWS,
+  SENTRY_MAX_TREND_POINTS,
   projectSentryActivity,
   projectSentryEventRows,
+  projectSentryEventTrend,
   projectSentryIssueTags,
   projectSentryReleaseAssociation,
   projectSentryTagValueRows,
@@ -321,4 +323,38 @@ describe('Sentry detail bounds', () => {
     expect(activity.status).toBe('available');
     if (activity.status === 'available') expect(activity.items).toHaveLength(108);
   }, 30_000);
+});
+
+describe('Sentry event trend projection', () => {
+  it('projects 24h and 14d stats series into millisecond timestamps and safe integer counts', () => {
+    const stats = {
+      '24h': [[1_760_000_000, 12], [1_760_003_600, 48]],
+      '14d': [[1_759_000_000, 310], [1_759_086_400, 520]],
+    };
+    expect(projectSentryEventTrend(stats, '24h')).toEqual([
+      { atMs: 1_760_000_000_000, count: 12 },
+      { atMs: 1_760_003_600_000, count: 48 },
+    ]);
+    expect(projectSentryEventTrend(stats, '14d')).toEqual([
+      { atMs: 1_759_000_000_000, count: 310 },
+      { atMs: 1_759_086_400_000, count: 520 },
+    ]);
+  });
+
+  it('bounds oversized stats series to the most recent buckets and rejects unreadable buckets', () => {
+    const oversized = Array.from({ length: SENTRY_MAX_TREND_POINTS + 10 }, (_, index) => [
+      1_760_000_000 + index * 3600,
+      index,
+    ]);
+    const bounded = projectSentryEventTrend({ '24h': oversized }, '24h');
+    expect(bounded).toHaveLength(SENTRY_MAX_TREND_POINTS);
+    expect(bounded?.[0]).toEqual({
+      atMs: (1_760_000_000 + 10 * 3600) * 1000,
+      count: 10,
+    });
+    expect(projectSentryEventTrend({ '14d': [] }, '14d')).toBeNull();
+    expect(projectSentryEventTrend({ '14d': [[1_760_000_000, -1]] }, '14d')).toBeNull();
+    expect(projectSentryEventTrend({ '14d': [[1_760_000_000, 'many']] }, '14d')).toBeNull();
+    expect(projectSentryEventTrend(undefined, '24h')).toBeNull();
+  });
 });

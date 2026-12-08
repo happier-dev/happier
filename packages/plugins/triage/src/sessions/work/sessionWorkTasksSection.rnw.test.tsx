@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
-import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, type TriageListWindowV1 } from '../../projection/listWindow.js';
+import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey, type TriageListWindowV1 } from '../../projection/listWindow.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { InternalTaskListProjectionSchema } from '../../internalTasks/listProjection.js';
 import type { InternalTaskListProjection } from '../../internalTasks/listProjection.js';
@@ -26,7 +26,7 @@ const mockWindow = vi.hoisted(() => ({
   },
   refresh: vi.fn(async () => undefined),
   readiness: { pending: false, ready: true, revision: 1 },
-  readOwner: null,
+  readOwner: null as { getRow: (key: string) => TriageListWindowV1['rows'][number] | null } | null,
 }));
 
 const mockViewDemand = vi.hoisted(() => vi.fn());
@@ -90,6 +90,7 @@ const mountedFixtures: PluginUiTestkit[] = [];
 
 afterEach(async () => {
   mockWindow.snapshot = { window: undefined, taskProjection: undefined, passes: 1 };
+  mockWindow.readOwner = null;
   mockWindow.refresh.mockClear();
   mockViewDemand.mockClear();
   for (const fixture of mountedFixtures.splice(0)) await fixture.dispose();
@@ -192,5 +193,27 @@ describe('TriageSessionWorkTasksSection', () => {
     await mountSection({ sessionId: 'session-a', active: true });
     expect(mockViewDemand).toHaveBeenCalled();
     expect(mockViewDemand.mock.calls.every(call => call[0] === true)).toBe(true);
+  });
+
+  it('keeps linked and claimed Tasks visible when the shared Triage list lens excludes them from window.rows', async () => {
+    const full = makeWindow([
+      { id: 't-linked', title: 'Fix retry backoff', linkedSession: 'session-a' },
+      { id: 't-claimed', title: 'Add pause indicator', claimedBySessionId: 'session-a', linkResult: 'failed' },
+      { id: 't-other', title: 'Unrelated task', linkedSession: 'session-b' },
+    ]);
+    const retainedByKey = new Map(full.window.rows.map(row => [triageEntryRowKey(row.entryRef), row]));
+    // Simulate an active search/lens in the Triage list that hides all rows from window.rows
+    mockWindow.snapshot = {
+      ...full,
+      window: { ...full.window, rows: [] },
+    };
+    mockWindow.readOwner = {
+      getRow: (key) => retainedByKey.get(key) ?? null,
+    };
+
+    const fixture = await mountSection({ sessionId: 'session-a' });
+    await vi.waitFor(() => fixture.getByText('Fix retry backoff'));
+    await expect(fixture.getByText('Add pause indicator')).resolves.toBeTruthy();
+    await expect(fixture.queryByText('Unrelated task')).resolves.toBeUndefined();
   });
 });

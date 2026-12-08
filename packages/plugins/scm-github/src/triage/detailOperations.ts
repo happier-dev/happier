@@ -66,13 +66,15 @@ import { readGithubIssue, readGithubPullRequest, type GithubPullRequestReadV1 } 
 import { mapGithubMergeability } from './mapping/state.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { readGithubPullRequestChecks } from './checks.js';
+import { retainPrefetchedGithubConditionalChecks } from './checksCondition.js';
 import { readGithubCheckOutcomeV1 } from './checkOutcome.js';
 import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
 import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
 import { classifyGithubTransportFailure, classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
-import { buildGithubApiUrl, buildGithubRepositoryKey } from './locator.js';
+import { buildGithubApiUrl, buildGithubRepositoryKey, parseGithubRoutingToken } from './locator.js';
 import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
 import { withGithubReadCadence } from '../observations/githubChannelPollCadence.js';
+import { getGithubConditionalChecksCache } from '../observations/githubConditionalRead.js';
 import { readValidatedGithubFollowUpPage } from './scan/link.js';
 import { GITHUB_MAX_PAGE_SIZE_V1 } from './types.js';
 import { resolveGithubTriageInstance } from './operations.js';
@@ -202,6 +204,149 @@ const ENTRY_NOT_OBSERVED_FAILURE: TriageSourceFailureV1 = Object.freeze({
   code: 'github_entry_not_observed',
 });
 
+const POSITIVE_DECIMAL_PATTERN = /^[1-9]\d*$/u;
+
+type GithubChecksSurface = Awaited<ReturnType<typeof readGithubPullRequestChecks>>;
+
+type PrefetchedChecksOutcome =
+  | Readonly<{ ok: true; value: GithubChecksSurface }>
+  | Readonly<{ ok: false; error: unknown; failure: TriageSourceFailureV1 }>;
+
+type PrefetchedPullRequestChecksHandle = Readonly<{
+  pullRequestNumber: number;
+  promise: Promise<PrefetchedChecksOutcome>;
+  cancel: () => void;
+}>;
+
+function parsePullRequestNumber(entryId: string): number | null {
+  if (!POSITIVE_DECIMAL_PATTERN.test(entryId)) return null;
+  const parsed = Number(entryId);
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+/**
+ * Starts the GraphQL checks rollup in parallel with `readGithubPullRequest` when
+ * the PR number is known and no prior conditional-cache entry exists to revalidate.
+ * A child AbortController cancels the in-flight GraphQL read immediately if the
+ * authoritative REST PR read fails or is absent.
+ */
+function startPrefetchedPullRequestChecks(
+  admitted: AdmittedStatusEntry,
+  options: Readonly<{ includeStatus?: boolean; includeOutput?: boolean }>,
+): PrefetchedPullRequestChecksHandle | undefined {
+  if (getGithubConditionalChecksCache(admitted.client)?.hasPrior() === true) return undefined;
+  const pullRequestNumber = parsePullRequestNumber(admitted.localRef.entryId);
+  if (pullRequestNumber === null) return undefined;
+  const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(admitted.signal.reason);
+  if (admitted.signal.aborted) controller.abort(admitted.signal.reason);
+  else admitted.signal.addEventListener('abort', onParentAbort, { once: true });
+  const dispose = () => admitted.signal.removeEventListener('abort', onParentAbort);
+  const cancel = () => {
+    dispose();
+    if (!controller.signal.aborted) controller.abort();
+  };
+  const promise: Promise<PrefetchedChecksOutcome> = readGithubPullRequestChecks({
+    route: admitted.route,
+    repositoryId,
+    includeStatus: options.includeStatus === true,
+    includeOutput: options.includeOutput === true,
+    observation: { pullRequestNumber, selection: 'all' },
+  }, { client: admitted.client, now: Date.now, signal: controller.signal }).then(
+    (value) => { dispose(); return { ok: true as const, value }; },
+    (error: unknown) => { dispose(); return { ok: false as const, error, failure: toTriageFailure(classifyGithubTransportFailure(error)) }; },
+  );
+  return { pullRequestNumber, promise, cancel };
+}
+
+function projectSupersededGithubChecksSurface(
+  surface: GithubChecksSurface,
+  expectedHeadSha: string,
+): GithubChecksSurface {
+  const currentHeadSha = surface.observation?.currentHeadSha ?? null;
+  const failure = surface.checkRunsFailure;
+  return Object.freeze({
+    state: 'unknown' as const,
+    observations: Object.freeze([]),
+    failingCount: null,
+    runningCount: null,
+    passingCount: null,
+    checkRunsFailure: failure,
+    commitStatusFailure: null,
+    rowState: null,
+    reviewDecision: null,
+    ...(surface.observation === undefined ? {} : {
+      observation: Object.freeze({
+        ...surface.observation,
+        headSha: expectedHeadSha,
+        currentHeadSha,
+        state: 'superseded' as const,
+        complete: false,
+        passed: false,
+        ...(failure ? { failure } : {}),
+      }),
+    }),
+  });
+}
+
+async function resolveOverlappedPullRequestChecks(
+  admitted: AdmittedStatusEntry,
+  read: GithubPullRequestReadV1,
+  headRevision: string,
+  pullRequestNumber: number,
+  prefetchedChecks: PrefetchedPullRequestChecksHandle | undefined,
+  options: Readonly<{
+    repositoryId: string | null;
+    includeStatus?: boolean;
+    includeOutput?: boolean;
+    dependencies: Readonly<{ client: AdmittedStatusEntry['client']; now: () => number; signal: AbortSignal }>;
+  }>,
+): Promise<PrefetchedChecksOutcome> {
+  const currentRoute = read.observation.kind === 'present'
+    ? parseGithubRoutingToken(read.observation.locator.routingToken) ?? admitted.route
+    : admitted.route;
+  const sameRoute = currentRoute.owner.toLowerCase() === admitted.route.owner.toLowerCase()
+    && currentRoute.name.toLowerCase() === admitted.route.name.toLowerCase();
+  const canUsePrefetch = prefetchedChecks !== undefined
+    && sameRoute
+    && prefetchedChecks.pullRequestNumber === pullRequestNumber;
+  if (canUsePrefetch) {
+    const outcome = await prefetchedChecks.promise;
+    if (!outcome.ok) return outcome;
+    const rawSurface = outcome.value;
+    const currentHeadSha = rawSurface.observation?.currentHeadSha ?? null;
+    if (currentHeadSha !== null && currentHeadSha !== headRevision) {
+      return { ok: true as const, value: projectSupersededGithubChecksSurface(rawSurface, headRevision) };
+    }
+    if (currentHeadSha === headRevision && getGithubConditionalChecksCache(admitted.client) !== undefined) {
+      await retainPrefetchedGithubConditionalChecks({
+        route: admitted.route,
+        headSha: headRevision,
+        repositoryId: options.repositoryId,
+        includeStatus: options.includeStatus === true,
+        includeOutput: options.includeOutput === true,
+        observation: { pullRequestNumber, selection: 'all' },
+      }, rawSurface, options.dependencies);
+    }
+    return { ok: true as const, value: rawSurface };
+  }
+  prefetchedChecks?.cancel();
+  try {
+    const value = await readGithubPullRequestChecks({
+      route: admitted.route,
+      headSha: headRevision,
+      repositoryId: options.repositoryId,
+      includeStatus: options.includeStatus === true,
+      includeOutput: options.includeOutput === true,
+      observation: { pullRequestNumber, selection: 'all' },
+    }, options.dependencies);
+    return { ok: true as const, value };
+  } catch (error) {
+    return { ok: false as const, error, failure: toTriageFailure(classifyGithubTransportFailure(error)) };
+  }
+}
+
 /** One explicit exact entity reread; the launched observation remains the initial view. */
 export async function readGithubOverview(
   input: unknown,
@@ -241,17 +386,33 @@ export async function readGithubOverview(
         repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, admitted.client)
       : undefined;
     propertyChoicesRead?.catch(() => undefined);
-    const read = await readGithubPullRequest(
+    const pullRequestRead = readGithubPullRequest(
       admitted.localRef,
       admitted.route,
       dependencies.repositories,
       dependencies,
     );
+    const prefetchedChecks = startPrefetchedPullRequestChecks(admitted, {
+      includeStatus: true,
+      includeOutput: true,
+    });
+    let read: GithubPullRequestReadV1;
+    try {
+      read = await pullRequestRead;
+    } catch (error) {
+      prefetchedChecks?.cancel();
+      throw error;
+    }
     if (read.observation.kind === 'unresolved') {
+      prefetchedChecks?.cancel();
       return unavailable(toTriageFailure(read.observation.failure));
     }
-    if (read.observation.kind === 'absent') return unavailable(ENTRY_ABSENT_FAILURE);
+    if (read.observation.kind === 'absent') {
+      prefetchedChecks?.cancel();
+      return unavailable(ENTRY_ABSENT_FAILURE);
+    }
     if (read.observation.kind !== 'present' || read.overview === null) {
+      prefetchedChecks?.cancel();
       return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
     }
     const overview = read.overview;
@@ -307,6 +468,7 @@ export async function readGithubOverview(
       readGithubPullRequestStatusEvidenceForAdmittedEntry(admitted, read, {
         instance: request.instance,
         includeBranchRules: request.includeBranchRules === true, includeCheckOutput: true, projectEnvelope: projectOverview,
+        prefetchedChecks,
       }),
       propertyChoicesRead,
     ]);
@@ -867,18 +1029,42 @@ export async function readGithubChecks(
   // scope (a separate repository read only when the body omits it) before any
   // check collection is requested, exactly as for Overview and PR writes.
   const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
-  const read = await readGithubPullRequest(admitted.localRef, admitted.route,
+  const pullRequestRead = readGithubPullRequest(admitted.localRef, admitted.route,
     createGithubRepositoryReader(dependencies), dependencies);
-  if (read.observation.kind === 'unresolved') return unavailable(toTriageFailure(read.observation.failure));
-  if (read.observation.kind === 'absent') return unavailable(ENTRY_ABSENT_FAILURE);
-  if (read.observation.kind !== 'present' || read.facts === null) return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
+  const prefetchedChecks = startPrefetchedPullRequestChecks(admitted, { includeOutput: true });
+  let read: GithubPullRequestReadV1;
+  try {
+    read = await pullRequestRead;
+  } catch (error) {
+    prefetchedChecks?.cancel();
+    throw error;
+  }
+  if (read.observation.kind === 'unresolved') {
+    prefetchedChecks?.cancel();
+    return unavailable(toTriageFailure(read.observation.failure));
+  }
+  if (read.observation.kind === 'absent') {
+    prefetchedChecks?.cancel();
+    return unavailable(ENTRY_ABSENT_FAILURE);
+  }
+  if (read.observation.kind !== 'present' || read.facts === null) {
+    prefetchedChecks?.cancel();
+    return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
+  }
   const headRevision = read.facts.headRevision;
-  if (headRevision === null) return unavailable(HEAD_REVISION_UNREADABLE_FAILURE);
+  if (headRevision === null) {
+    prefetchedChecks?.cancel();
+    return unavailable(HEAD_REVISION_UNREADABLE_FAILURE);
+  }
   // The same head-qualified rollup read, with each check's output, that the Overview
   // states as the detail's checks: one reader and one projector for agents and the UI.
-  const surface = await readGithubPullRequestChecks({ route: admitted.route, headSha: headRevision,
+  const checksOutcome = await resolveOverlappedPullRequestChecks(admitted, read, headRevision, read.facts.number, prefetchedChecks, {
     repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope),
-    includeOutput: true, observation: { pullRequestNumber: read.facts.number, selection: 'all' } }, dependencies);
+    includeOutput: true,
+    dependencies,
+  });
+  if (!checksOutcome.ok) throw checksOutcome.error;
+  const surface = checksOutcome.value;
   const projected = projectGithubCheckRows(surface.observations, GITHUB_DETAIL_BOUNDS_V1);
   return fitActionResultSequenceV1(projected.rows, (rows, omittedByEnvelope) => Object.freeze({
     kind: 'checks' as const,
@@ -1050,7 +1236,10 @@ type GithubPullRequestStatusReadOptionsV1 = Readonly<{ instance?: TriageConfigur
   includeCheckOutput?: boolean;
   readRefreshAfterMs?: () => number | undefined;
   projectEnvelope?: (status: TriagePullRequestStatusV1, capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }>,
-    surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null) => unknown }>;
+    surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null) => unknown;
+  /** Checks read already started in parallel with `readGithubPullRequest` by the caller. */
+  prefetchedChecks?: PrefetchedPullRequestChecksHandle;
+}>;
 
 /** Public status and fresh writes consume the same acquisition as Overview. */
 export async function readGithubPullRequestStatusForAdmittedEntry(
@@ -1070,16 +1259,42 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null;
   capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }> }>> {
   const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
-  const read = freshRead ?? await readGithubPullRequest(admitted.localRef, admitted.route,
-    createGithubRepositoryReader(dependencies), dependencies);
-  if (read.observation.kind === 'unresolved') return { status: unavailable(toTriageFailure(read.observation.failure)) };
-  if (read.observation.kind === 'absent') return { status: unavailable(ENTRY_ABSENT_FAILURE) };
+  let read: GithubPullRequestReadV1;
+  let prefetchedChecks = options.prefetchedChecks;
+  if (freshRead !== undefined) {
+    read = freshRead;
+  } else {
+    const pullRequestRead = readGithubPullRequest(admitted.localRef, admitted.route,
+      createGithubRepositoryReader(dependencies), dependencies);
+    prefetchedChecks ??= startPrefetchedPullRequestChecks(admitted, {
+      includeStatus: true,
+      includeOutput: options.includeCheckOutput === true,
+    });
+    try {
+      read = await pullRequestRead;
+    } catch (error) {
+      prefetchedChecks?.cancel();
+      throw error;
+    }
+  }
+  if (read.observation.kind === 'unresolved') {
+    prefetchedChecks?.cancel();
+    return { status: unavailable(toTriageFailure(read.observation.failure)) };
+  }
+  if (read.observation.kind === 'absent') {
+    prefetchedChecks?.cancel();
+    return { status: unavailable(ENTRY_ABSENT_FAILURE) };
+  }
   if (read.observation.kind !== 'present' || read.overview === null || read.facts === null) {
+    prefetchedChecks?.cancel();
     return { status: unavailable(ENTRY_NOT_OBSERVED_FAILURE) };
   }
   const pullRequestFacts = read.facts;
   const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
-  if (repositoryId === null) return { status: unavailable(INVALID_INPUT_FAILURE) };
+  if (repositoryId === null) {
+    prefetchedChecks?.cancel();
+    return { status: unavailable(INVALID_INPUT_FAILURE) };
+  }
   const baseBranch = read.overview.baseBranch;
   const readBranchRulesSafe = async (branch: string): Promise<
     | Readonly<{ kind: 'rules'; value: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> }>
@@ -1100,18 +1315,14 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   };
   const preflightBranchRules = options.includeBranchRules === true && typeof baseBranch === 'string' && baseBranch.length > 0;
   const [checksOutcome, preflightRulesOutcome] = await Promise.all([
-    (async () => {
-      try {
-        const value = pullRequestFacts.headRevision === null ? null : await readGithubPullRequestChecks({
-          route: admitted.route, headSha: pullRequestFacts.headRevision, repositoryId,
-          includeStatus: true, includeOutput: options.includeCheckOutput === true,
-          observation: { pullRequestNumber: pullRequestFacts.number, selection: 'all' },
-        }, dependencies);
-        return { ok: true as const, value };
-      } catch (error) {
-        return { ok: false as const, failure: toTriageFailure(classifyGithubTransportFailure(error)) };
-      }
-    })(),
+    pullRequestFacts.headRevision === null
+      ? (prefetchedChecks?.cancel(), Promise.resolve({ ok: true as const, value: null }))
+      : resolveOverlappedPullRequestChecks(admitted, read, pullRequestFacts.headRevision, pullRequestFacts.number, prefetchedChecks, {
+        repositoryId,
+        includeStatus: true,
+        includeOutput: options.includeCheckOutput === true,
+        dependencies,
+      }),
     preflightBranchRules ? readBranchRulesSafe(baseBranch) : Promise.resolve(null),
   ]);
   let surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null;

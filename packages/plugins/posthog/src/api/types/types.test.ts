@@ -116,6 +116,11 @@ describe('parsePosthogIssueQueryDetail', () => {
     it('states no sparkline rather than a partial one when a bucket is unreadable', () => {
         expect(parsePosthogIssueQueryDetail({ ...queryIssueDetail, sparkline: [1, 'many', 3] })?.sparkline).toBeNull();
         expect(parsePosthogIssueQueryDetail({ ...queryIssueDetail, sparkline: undefined })?.sparkline).toBeNull();
+        expect(parsePosthogIssueQueryDetail({ ...queryIssueDetail, sparkline: [] })?.sparkline).toBeNull();
+        expect(parsePosthogIssueQueryDetail({
+            ...queryIssueDetail,
+            sparkline: Array.from({ length: 121 }, (_, index) => index),
+        })?.sparkline).toBeNull();
     });
 
     it('never carries severity, which lives only on the CRUD plane', () => {

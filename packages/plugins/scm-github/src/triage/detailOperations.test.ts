@@ -2891,3 +2891,300 @@ describe('Packet 3 performance contracts (PR Files instant expand + PR Activity 
     }
   });
 });
+
+describe('PR detail REST + GraphQL checks overlap', () => {
+  function graphqlChecksBody(headSha: string, overrides: Readonly<Record<string, unknown>> = {}) {
+    return {
+      data: {
+        repository: {
+          databaseId: 4210,
+          isArchived: false,
+          hasIssuesEnabled: true,
+          mergeCommitAllowed: true,
+          squashMergeAllowed: true,
+          rebaseMergeAllowed: true,
+          pullRequest: {
+            id: 'PR_kwDOAA',
+            headRefOid: headSha,
+            mergeStateStatus: 'CLEAN',
+            reviewDecision: 'APPROVED',
+            viewerSubscription: 'SUBSCRIBED',
+            reviews: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+            reviewRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            reviewThreads: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+            commits: {
+              nodes: [{
+                commit: {
+                  oid: headSha,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [{
+                        __typename: 'CheckRun',
+                        id: 'CR_101',
+                        name: 'ci/test',
+                        status: 'COMPLETED',
+                        conclusion: 'SUCCESS',
+                        isRequired: true,
+                        detailsUrl: 'https://ci.example.com/101',
+                        startedAt: '2026-08-12T18:00:00Z',
+                        completedAt: '2026-08-12T18:02:00Z',
+                        title: 'Passed',
+                        summary: 'All tests passed',
+                        text: null,
+                      }],
+                    },
+                  },
+                },
+              }],
+            },
+            ...overrides,
+          },
+        },
+      },
+    };
+  }
+
+  it('overlaps REST PR fetch and GraphQL checks in readGithubOverview and handles head mismatch + PR failure', async () => {
+    let pullResolved = false;
+    let graphqlStartedBeforePullResolved = false;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              pullResolved = true;
+              resolve(jsonResponse(GITHUB_PULL_REQUEST_RESPONSE));
+            }, 20);
+          });
+        }
+        if (pathname === '/graphql') {
+          graphqlStartedBeforePullResolved = !pullResolved;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(jsonResponse(graphqlChecksBody(HEAD_SHA)));
+            }, 20);
+          });
+        }
+        return undefined;
+      },
+    });
+    const result = GithubOverviewResultV1Schema.parse(await readGithubOverview({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, stub.context));
+    expect(result).toMatchObject({
+      kind: 'overview',
+      kindId: 'pull-request',
+      requiredChecks: { state: 'passed', failingCount: 0, pendingCount: 0 },
+    });
+    expect(graphqlStartedBeforePullResolved).toBe(true);
+    expect(maxInFlight).toBe(2);
+
+    // Head SHA mismatch between REST and overlapped GraphQL reports superseded and discards stale rows.
+    const movedHead = 'b'.repeat(40);
+    const mismatchStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return jsonResponse(GITHUB_PULL_REQUEST_RESPONSE);
+        if (pathname === '/graphql') return jsonResponse(graphqlChecksBody(movedHead));
+        return undefined;
+      },
+    });
+    const mismatched = GithubOverviewResultV1Schema.parse(await readGithubOverview({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, mismatchStub.context));
+    expect(mismatched).toMatchObject({
+      kind: 'overview',
+      kindId: 'pull-request',
+      requiredChecks: { state: 'superseded', failingCount: null, pendingCount: null },
+      pullRequestStatus: { branch: { headRevision: movedHead }, checks: { state: 'unknown', rows: [] } },
+    });
+
+    // When REST PR fails (404), return immediately without waiting for a slow/hanging GraphQL request.
+    const failingStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return { status: 404, body: { message: 'Not Found' } };
+        if (pathname === '/graphql') return new Promise(() => {});
+        return undefined;
+      },
+    });
+    await expect(readGithubOverview({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, failingStub.context)).resolves.toEqual({
+      kind: 'unavailable',
+      failure: { class: 'unknown', code: 'github_not_found' },
+    });
+  });
+
+  it('overlaps REST PR fetch and GraphQL checks in readGithubChecks and handles head mismatch + PR failure', async () => {
+    let pullResolved = false;
+    let graphqlStartedBeforePullResolved = false;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              pullResolved = true;
+              resolve(jsonResponse(GITHUB_PULL_REQUEST_RESPONSE));
+            }, 20);
+          });
+        }
+        if (pathname === '/graphql') {
+          graphqlStartedBeforePullResolved = !pullResolved;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(jsonResponse(graphqlChecksBody(HEAD_SHA)));
+            }, 20);
+          });
+        }
+        return undefined;
+      },
+    });
+    const result = GithubChecksResultV1Schema.parse(await readGithubChecks({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, stub.context));
+    expect(result).toMatchObject({ kind: 'checks', headRevision: HEAD_SHA, state: 'resolved', passingCount: 1 });
+    expect(graphqlStartedBeforePullResolved).toBe(true);
+    expect(maxInFlight).toBe(2);
+
+    // Head SHA mismatch discards rows and reports unknown state against the REST head.
+    const movedHead = 'c'.repeat(40);
+    const mismatchStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return jsonResponse(GITHUB_PULL_REQUEST_RESPONSE);
+        if (pathname === '/graphql') return jsonResponse(graphqlChecksBody(movedHead));
+        return undefined;
+      },
+    });
+    const mismatched = GithubChecksResultV1Schema.parse(await readGithubChecks({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, mismatchStub.context));
+    expect(mismatched).toMatchObject({ kind: 'checks', headRevision: HEAD_SHA, state: 'unknown', rows: [] });
+
+    // When REST PR fails (404), return immediately without waiting for a slow/hanging GraphQL request.
+    const failingStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return { status: 404, body: { message: 'Not Found' } };
+        if (pathname === '/graphql') return new Promise(() => {});
+        return undefined;
+      },
+    });
+    await expect(readGithubChecks({
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    }, failingStub.context)).resolves.toEqual({
+      kind: 'unavailable',
+      failure: { class: 'unknown', code: 'github_not_found' },
+    });
+  });
+
+  it('overlaps REST PR fetch and GraphQL checks in readGithubPullRequestStatus and handles head mismatch + PR failure', async () => {
+    let pullResolved = false;
+    let graphqlStartedBeforePullResolved = false;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              pullResolved = true;
+              resolve(jsonResponse(GITHUB_PULL_REQUEST_RESPONSE));
+            }, 20);
+          });
+        }
+        if (pathname === '/graphql') {
+          graphqlStartedBeforePullResolved = !pullResolved;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(jsonResponse(graphqlChecksBody(HEAD_SHA)));
+            }, 20);
+          });
+        }
+        return undefined;
+      },
+    });
+    const statusInputPayload = {
+      v: 1,
+      instance: configuredInstance(),
+      localRef: PULL_REQUEST_REF,
+      lastKnownLocator: {
+        v: 1,
+        webUrl: 'https://github.com/octo-org/example-app/pull/1284',
+        displayPath: 'PR #1284',
+        routingToken: REPOSITORY_KEY,
+      },
+    };
+    const result = TriagePullRequestStatusResultV1Schema.parse(await readGithubPullRequestStatus(statusInputPayload, stub.context));
+    expect(result).toMatchObject({ kind: 'status', checks: { state: 'complete', passed: 1 } });
+    expect(graphqlStartedBeforePullResolved).toBe(true);
+    expect(maxInFlight).toBe(2);
+
+    // Head SHA mismatch discards superseded checks/threads and marks merge state unknown.
+    const movedHead = 'd'.repeat(40);
+    const mismatchStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return jsonResponse(GITHUB_PULL_REQUEST_RESPONSE);
+        if (pathname === '/graphql') {
+          return jsonResponse(graphqlChecksBody(movedHead, {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [{ id: 'PRRT_stale', isResolved: false }],
+            },
+          }));
+        }
+        return undefined;
+      },
+    });
+    const mismatched = TriagePullRequestStatusResultV1Schema.parse(await readGithubPullRequestStatus(statusInputPayload, mismatchStub.context));
+    expect(mismatched).toMatchObject({
+      kind: 'status',
+      branch: { headRevision: movedHead },
+      checks: { state: 'unknown', rows: [] },
+      review: { threads: { rows: [] } },
+      merge: { state: 'unknown' },
+    });
+
+    // When REST PR fails (403), return immediately without waiting for a slow/hanging GraphQL request.
+    const failingStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return { status: 403, body: { message: 'Resource not accessible' } };
+        if (pathname === '/graphql') return new Promise(() => {});
+        return undefined;
+      },
+    });
+    await expect(readGithubPullRequestStatus(statusInputPayload, failingStub.context)).resolves.toEqual({
+      kind: 'unavailable',
+      failure: { class: 'permission', code: 'github_forbidden' },
+    });
+  });
+});

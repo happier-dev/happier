@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "Carregant persones…",
   "plugins.sentry.ui.assignment.failed": "No s’han pogut carregar les persones.",
   "plugins.sentry.ui.assignment.retry": "Torna-ho a provar",
-  "plugins.sentry.ui.assignment.empty": "No hi ha ningú per assignar a {project}"
+  "plugins.sentry.ui.assignment.empty": "No hi ha ningú per assignar a {project}",
+  "plugins.sentry.ui.spread.window14d": "Últims 14 dies",
+  "plugins.sentry.ui.spread.trend14d": "Esdeveniments per dia",
+  "plugins.sentry.ui.spread.volumeSummary": "{total} en total · pic {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "Finestra de volum",
+  "plugins.sentry.ui.spread.toggle24h": "24h",
+  "plugins.sentry.ui.spread.toggle14d": "14d",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} esdeveniment(s)",
+  "plugins.sentry.ui.frameContextLabel": "Context de codi per a {file}",
+  "plugins.sentry.ui.showFrameContext": "Mostra el codi",
+  "plugins.sentry.ui.hideFrameContext": "Amaga el codi"
 }

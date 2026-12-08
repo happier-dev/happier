@@ -1301,7 +1301,7 @@ function posthogSparklineTrend(
 ): Pick<PosthogNativeOverviewResultV1, 'trend'> {
     const fromMs = Date.parse(window.from);
     const toMs = window.to === null ? Date.now() : Date.parse(window.to);
-    if (counts === null || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return {};
+    if (counts === null || counts.length === 0 || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return {};
     const stepMs = (toMs - fromMs) / counts.length;
     return { trend: counts.map((count, index) => ({ atMs: Math.round(fromMs + index * stepMs), count })) };
 }

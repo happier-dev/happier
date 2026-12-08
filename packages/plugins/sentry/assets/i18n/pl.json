@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "Ładowanie osób…",
   "plugins.sentry.ui.assignment.failed": "Nie udało się wczytać osób.",
   "plugins.sentry.ui.assignment.retry": "Spróbuj ponownie",
-  "plugins.sentry.ui.assignment.empty": "Brak osób do przypisania w {project}"
+  "plugins.sentry.ui.assignment.empty": "Brak osób do przypisania w {project}",
+  "plugins.sentry.ui.spread.window14d": "Ostatnie 14 dni",
+  "plugins.sentry.ui.spread.trend14d": "Zdarzenia dziennie",
+  "plugins.sentry.ui.spread.volumeSummary": "{total} łącznie · szczyt {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "Okno wolumenu",
+  "plugins.sentry.ui.spread.toggle24h": "24h",
+  "plugins.sentry.ui.spread.toggle14d": "14d",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} zdarzeń",
+  "plugins.sentry.ui.frameContextLabel": "Kontekst kodu dla {file}",
+  "plugins.sentry.ui.showFrameContext": "Pokaż kod",
+  "plugins.sentry.ui.hideFrameContext": "Ukryj kod"
 }

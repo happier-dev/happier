@@ -67,7 +67,8 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
     const [refreshRevision, refreshRequested] = React.useReducer(revision => revision + 1, 0);
     const refresh = React.useCallback(() => {
         for (const [key, read] of openingReads) {
-            if (read.row === null) openingReads.delete(key);
+            read.controller.abort();
+            openingReads.delete(key);
         }
         refreshRequested();
         return refreshRelation();

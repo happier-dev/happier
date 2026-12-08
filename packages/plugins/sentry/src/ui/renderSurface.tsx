@@ -98,6 +98,9 @@ import {
   type SentryDetailOverviewV1,
 } from './detail/model.js';
 import { SentryIssueAssignment } from './detail/issueAssignment.js';
+import { FrameContextSnippet } from './detail/frameContextSnippet.js';
+import { TagDistributionBars } from './detail/tagDistributionBars.js';
+import { OccurrenceVolumeHistogram } from './detail/volumeHistogram.js';
 import type { SentryAssigneeV1 } from '../detail/assignment.js';
 import {
   useSentryActivityHistory,
@@ -672,6 +675,7 @@ function TagsSection({
         valueKey="plugins.sentry.ui.tagValues.description"
         fallback="Tag values come from the events Sentry retained. Opening one reads its distribution."
       />
+      <TagDistributionBars tags={distribution.value.tags} locale={locale} />
       <ItemGroup accessibilityLabel="Tags on this Sentry issue" accessibilityLabelKey="plugins.sentry.ui.tagsLabel">
         {distribution.value.tags.map((tag) => (
           <Item
@@ -806,8 +810,22 @@ function OverviewPanel({
     return value === null ? [] : [{ id: field.id, entry: { label: factLabel(field), value } satisfies MetadataEntry }];
   });
   const entries: readonly MetadataEntry[] = factEntries.map(({ entry }) => entry);
-  const { tiles, trend } = useSentrySpread(summary, overview.fields, locale);
-  const spread = <TriageDetailSpread tiles={tiles} trend={trend} locale={locale} nowMs={nowMs} />;
+  const { tiles } = useSentrySpread(summary, overview.fields, locale);
+  const liveSummary = summary.kind === 'ready' ? summary.value : null;
+  const volumeHistogram = (
+    <OccurrenceVolumeHistogram
+      eventTrend={liveSummary?.eventTrend}
+      eventTrend14d={liveSummary?.eventTrend14d}
+      locale={locale}
+      nowMs={nowMs}
+    />
+  );
+  const spread = (
+    <Stack gap="small">
+      <TriageDetailSpread tiles={tiles} trend={null} locale={locale} nowMs={nowMs} />
+      {volumeHistogram}
+    </Stack>
+  );
 
   if (story) {
     // The story (lab c7 error, as PostHog's): what happened leads as the exception itself, then the issue's
@@ -1450,12 +1468,16 @@ function StackTracePanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [showSystemFrames, setShowSystemFrames] = React.useState(false);
+  const [expandedFrames, setExpandedFrames] = React.useState<ReadonlySet<string>>(() => new Set());
   const { active } = useTabPanelActivity();
   const { demand, read } = controller;
   const readKind = read.kind;
   React.useEffect(() => {
     if (active && readKind === 'idle') demand();
   }, [active, demand, readKind]);
+  React.useEffect(() => {
+    setExpandedFrames(new Set());
+  }, [controller.selected]);
 
   if (read.kind === 'idle' || read.kind === 'loading') {
     return <LoadingState title="Reading this occurrence" titleKey="plugins.sentry.ui.readingSelectedOccurrence" />;
@@ -1567,23 +1589,55 @@ function StackTracePanel({
             : null}
         </Stack>
       )}
-      renderItem={(row) => row.kind === 'frame'
-        ? (
-          <Item
-            title={frameLabel(row.frame)}
-            {...(row.frame.contextLine === null ? {} : { subtitle: row.frame.contextLine })}
-            {...(row.frame.inApp ? {} : { detail: 'system' })}
-          />
-        )
-        : (
-          <Item
-            title={row.title}
-            {...(row.level === null ? {} : { subtitle: row.level })}
-            {...(row.timestampMs === null
-              ? {}
-              : { detail: formatTimestamp(locale, row.timestampMs, 'relative', nowMs) })}
-          />
-        )}
+      renderItem={(row) => {
+        if (row.kind !== 'frame') {
+          return (
+            <Item
+              title={row.title}
+              {...(row.level === null ? {} : { subtitle: row.level })}
+              {...(row.timestampMs === null
+                ? {}
+                : { detail: formatTimestamp(locale, row.timestampMs, 'relative', nowMs) })}
+            />
+          );
+        }
+        const hasContext = row.frame.inApp
+          && row.frame.context !== undefined
+          && row.frame.context.length > 0;
+        const expanded = hasContext && expandedFrames.has(row.key);
+        if (!hasContext) {
+          return (
+            <Item
+              title={frameLabel(row.frame)}
+              {...(row.frame.contextLine === null ? {} : { subtitle: row.frame.contextLine })}
+              {...(row.frame.inApp ? {} : { detail: 'system' })}
+            />
+          );
+        }
+        return (
+          <Stack gap="xsmall">
+            <Item
+              title={frameLabel(row.frame)}
+              {...(row.frame.contextLine === null ? {} : { subtitle: row.frame.contextLine })}
+              detail={expanded
+                ? text('plugins.sentry.ui.hideFrameContext', 'Hide code')
+                : text('plugins.sentry.ui.showFrameContext', 'Show code')}
+              accessibilityRole="button"
+              accessibilityExpanded={expanded}
+              selected={expanded}
+              onPress={() => {
+                setExpandedFrames((current) => {
+                  const next = new Set(current);
+                  if (next.has(row.key)) next.delete(row.key);
+                  else next.add(row.key);
+                  return next;
+                });
+              }}
+            />
+            {expanded ? <FrameContextSnippet frame={row.frame} /> : null}
+          </Stack>
+        );
+      }}
       footer={(
         <Stack gap="large">
           {projection.omitted.frames === 0

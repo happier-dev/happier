@@ -61,6 +61,8 @@ export const SENTRY_DETAIL_BOUNDS_V1: SentryDetailBoundsV1 = Object.freeze({
 export const SENTRY_MAX_EVENT_ROWS = SENTRY_MAX_DETAIL_PAGE_SIZE;
 /** One provider page of tag values; `[SCHEMA]` the endpoint caps it at 100. */
 export const SENTRY_MAX_TAG_VALUE_ROWS = SENTRY_MAX_DETAIL_PAGE_SIZE;
+/** Bounded bucket count for one detail-only `stats["24h" | "14d"]` series. */
+export const SENTRY_MAX_TREND_POINTS = 64;
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -472,4 +474,46 @@ export function projectSentryReleaseAssociation(
     ...(dateCreatedAtMs === null ? {} : { dateCreatedAtMs }),
     ...(dateReleasedAtMs === null ? {} : { dateReleasedAtMs }),
   });
+}
+
+/* ---------------------------------------------------------- occurrence volume */
+
+/** One time bucket of an issue's detail-only occurrence volume series. */
+export type SentryEventTrendPointV1 = Readonly<{
+  atMs: number;
+  count: number;
+}>;
+
+/**
+ * `[DOC]` The detail issue resource states `stats["24h"]` and `stats["14d"]` as
+ * `[[unixSeconds, count], ...]`, oldest first. A series with any unreadable bucket
+ * is not projected: a partial one would draw a shape Sentry never stated. Oversized
+ * arrays are bounded to the most recent `SENTRY_MAX_TREND_POINTS` buckets.
+ */
+export function projectSentryEventTrend(
+  stats: unknown,
+  window: '24h' | '14d',
+): readonly SentryEventTrendPointV1[] | null {
+  if (!isRecord(stats)) return null;
+  const series = stats[window];
+  if (!Array.isArray(series) || series.length === 0) return null;
+  const points: SentryEventTrendPointV1[] = [];
+  for (const bucket of series) {
+    if (!Array.isArray(bucket) || bucket.length !== 2) return null;
+    const [seconds, count] = bucket as readonly unknown[];
+    if (
+      typeof seconds !== 'number'
+      || !Number.isFinite(seconds)
+      || typeof count !== 'number'
+      || !Number.isSafeInteger(count)
+      || count < 0
+    ) {
+      return null;
+    }
+    points.push(Object.freeze({ atMs: Math.round(seconds * 1000), count }));
+  }
+  const boundedPoints = points.length > SENTRY_MAX_TREND_POINTS
+    ? points.slice(-SENTRY_MAX_TREND_POINTS)
+    : points;
+  return Object.freeze(boundedPoints);
 }

@@ -58,6 +58,14 @@ export type SentryEventBoundsV1 = SentryDetailBoundsV1;
  */
 export const SENTRY_EVENT_BOUNDS_V1: SentryEventBoundsV1 = SENTRY_DETAIL_BOUNDS_V1;
 
+/** Bounded lines projected per in-app stack frame (up to 5 before + crashing line + 5 after). */
+export const SENTRY_MAX_FRAME_CONTEXT_LINES = 11;
+
+export type SentryFrameContextLineV1 = Readonly<{
+  lineNo: number;
+  line: string;
+}>;
+
 export type SentryRedactionReasonV1 = 'providerScrubbed' | 'pluginWithheld';
 
 export type SentryRedactionV1 = Readonly<{
@@ -73,6 +81,8 @@ export type SentryFrameV1 = Readonly<{
   colNo: number | null;
   inApp: boolean;
   contextLine: string | null;
+  /** Bounded surrounding source lines for in-app frames when supplied by Sentry. */
+  context?: readonly SentryFrameContextLineV1[];
   /** Always empty in v1: frame locals are Tier C and are withheld. */
   vars: Readonly<Record<string, never>>;
 }>;
@@ -353,6 +363,112 @@ function readContextLineValue(raw: unknown, lineNo: number | null): unknown {
   return null;
 }
 
+const FRAME_CONTEXT_RADIUS = Math.floor((SENTRY_MAX_FRAME_CONTEXT_LINES - 1) / 2);
+
+function isFieldScrubbed(
+  frames: SentryFramesLocationV1,
+  index: number,
+  name: string,
+  ledger: Ledger,
+): boolean {
+  const path: SentryPathV1 = [...frames.path, index, name];
+  const metaAlias = frames.metaAlias === null ? undefined : [...frames.metaAlias, index, name];
+  if (
+    isProviderScrubbed(ledger.meta, path)
+    || (metaAlias !== undefined && isProviderScrubbed(ledger.meta, metaAlias))
+  ) {
+    record(ledger, formatPath(path), 'providerScrubbed');
+    return true;
+  }
+  return false;
+}
+
+function windowContextLines(
+  lines: readonly SentryFrameContextLineV1[],
+  lineNo: number | null,
+): readonly SentryFrameContextLineV1[] {
+  if (lines.length <= SENTRY_MAX_FRAME_CONTEXT_LINES) return lines;
+  const targetIndex = lineNo === null
+    ? -1
+    : lines.findIndex((entry) => entry.lineNo === lineNo);
+  if (targetIndex === -1) return lines.slice(0, SENTRY_MAX_FRAME_CONTEXT_LINES);
+  const start = Math.max(
+    0,
+    Math.min(targetIndex - FRAME_CONTEXT_RADIUS, lines.length - SENTRY_MAX_FRAME_CONTEXT_LINES),
+  );
+  return lines.slice(start, start + SENTRY_MAX_FRAME_CONTEXT_LINES);
+}
+
+/**
+ * Projects bounded source-context lines for an in-app frame from either Sentry's
+ * REST `context: [[lineNo, line], ...]` array or SDK `pre_context` / `context_line`
+ * / `post_context` fields, honoring `_meta` scrubbing and display text bounds.
+ */
+function projectFrameContext(
+  raw: Readonly<Record<string, unknown>>,
+  index: number,
+  lineNo: number | null,
+  frames: SentryFramesLocationV1,
+  sensitiveStem: string,
+  ledger: Ledger,
+  contextScrubbed: boolean,
+): readonly SentryFrameContextLineV1[] | undefined {
+  const collected: SentryFrameContextLineV1[] = [];
+
+  if (Array.isArray(raw['context']) && !contextScrubbed) {
+    for (const pair of raw['context']) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const pairLineNo = readInteger(pair[0]);
+      if (pairLineNo === null || typeof pair[1] !== 'string') continue;
+      const projected = bounded(pair[1], SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes, ledger);
+      collected.push(Object.freeze({ lineNo: pairLineNo, line: projected.value }));
+    }
+  } else if (
+    Array.isArray(raw['pre_context'])
+    || typeof raw['context_line'] === 'string'
+    || Array.isArray(raw['post_context'])
+  ) {
+    const preRaw = Array.isArray(raw['pre_context']) ? raw['pre_context'] : [];
+    const postRaw = Array.isArray(raw['post_context']) ? raw['post_context'] : [];
+    const preScrubbed = preRaw.length > 0 && isFieldScrubbed(frames, index, 'pre_context', ledger);
+    const lineScrubbed = typeof raw['context_line'] === 'string'
+      && isFieldScrubbed(frames, index, 'context_line', ledger);
+    const postScrubbed = postRaw.length > 0 && isFieldScrubbed(frames, index, 'post_context', ledger);
+    const anchor = lineNo ?? (preRaw.length + 1);
+
+    if (!preScrubbed) {
+      for (let i = 0; i < preRaw.length; i += 1) {
+        const entry = preRaw[i];
+        if (typeof entry !== 'string') continue;
+        const projected = bounded(entry, SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes, ledger);
+        collected.push(Object.freeze({
+          lineNo: anchor - (preRaw.length - i),
+          line: projected.value,
+        }));
+      }
+    }
+    if (!lineScrubbed && typeof raw['context_line'] === 'string') {
+      const projected = bounded(raw['context_line'], SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes, ledger);
+      collected.push(Object.freeze({ lineNo: anchor, line: projected.value }));
+    }
+    if (!postScrubbed) {
+      for (let i = 0; i < postRaw.length; i += 1) {
+        const entry = postRaw[i];
+        if (typeof entry !== 'string') continue;
+        const projected = bounded(entry, SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes, ledger);
+        collected.push(Object.freeze({
+          lineNo: anchor + 1 + i,
+          line: projected.value,
+        }));
+      }
+    }
+  }
+
+  if (collected.length === 0) return undefined;
+  markSensitive(ledger, `${sensitiveStem}.contextLine`);
+  return Object.freeze(windowContextLines(collected, lineNo));
+}
+
 function projectFrame(
   raw: unknown,
   index: number,
@@ -361,6 +477,7 @@ function projectFrame(
 ): SentryFrameV1 | null {
   if (!isRecord(raw)) return null;
   const lineNo = readInteger(raw['lineNo']);
+  const inApp = raw['inApp'] === true;
   const sensitiveStem = `${formatPath(frames.path)}[]`;
   const field = (
     value: unknown,
@@ -382,24 +499,46 @@ function projectFrame(
   if (raw['vars'] !== undefined && raw['vars'] !== null) {
     record(ledger, formatPath([...frames.path, index, 'vars']), 'pluginWithheld');
   }
+  const hasContextArray = Array.isArray(raw['context']);
+  const contextPath: SentryPathV1 = [...frames.path, index, 'context'];
+  const contextMetaAlias = frames.metaAlias === null
+    ? undefined
+    : [...frames.metaAlias, index, 'context'];
+  const contextScrubbed = isProviderScrubbed(ledger.meta, contextPath)
+    || (contextMetaAlias !== undefined && isProviderScrubbed(ledger.meta, contextMetaAlias));
+
+  const contextLine = hasContextArray || raw['context_line'] === undefined
+    ? projectField({
+      raw: readContextLineValue(raw['context'], lineNo),
+      path: contextPath,
+      ...(contextMetaAlias === undefined ? {} : { metaAlias: contextMetaAlias }),
+      maxUtf8Bytes: SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes,
+      sensitiveAs: `${sensitiveStem}.contextLine`,
+      ledger,
+    })
+    : projectField({
+      raw: raw['context_line'],
+      path: [...frames.path, index, 'context_line'],
+      ...(frames.metaAlias === null
+        ? {}
+        : { metaAlias: [...frames.metaAlias, index, 'context_line'] }),
+      maxUtf8Bytes: SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes,
+      sensitiveAs: `${sensitiveStem}.contextLine`,
+      ledger,
+    });
+
+  const context = inApp
+    ? projectFrameContext(raw, index, lineNo, frames, sensitiveStem, ledger, contextScrubbed)
+    : undefined;
+
   return Object.freeze({
     filename: field(raw['filename'], 'filename', SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes),
     function: field(raw['function'], 'function', SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes),
     lineNo,
     colNo: readInteger(raw['colNo']),
-    inApp: raw['inApp'] === true,
-    // The context line's own annotation mirrors the `context` field it was read from;
-    // the disclosure names it `contextLine`, which is what the reader sees.
-    contextLine: projectField({
-      raw: readContextLineValue(raw['context'], lineNo),
-      path: [...frames.path, index, 'context'],
-      ...(frames.metaAlias === null
-        ? {}
-        : { metaAlias: [...frames.metaAlias, index, 'context'] }),
-      maxUtf8Bytes: SENTRY_EVENT_BOUNDS_V1.textUtf8Bytes,
-      sensitiveAs: `${sensitiveStem}.contextLine`,
-      ledger,
-    }),
+    inApp,
+    contextLine,
+    ...(context === undefined ? {} : { context }),
     vars: Object.freeze({}),
   });
 }

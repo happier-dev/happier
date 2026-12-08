@@ -30,6 +30,7 @@ export function getGithubConditionalChecksCache(client: GithubApiClientV1) {
     get: (key: string) => cycle.current.checks.get(key) ?? cycle.previous?.checks.get(key),
     set: (key: string, value: GithubConditionalChecksEntry) => cycle.current.checks.set(key, value),
     delete: (key: string) => cycle.current.checks.delete(key),
+    hasPrior: () => (cycle.previous?.checks.size ?? 0) > 0,
   };
 }
 /** Reuse only a witness already acquired by this admitted read, never a prior cycle. */

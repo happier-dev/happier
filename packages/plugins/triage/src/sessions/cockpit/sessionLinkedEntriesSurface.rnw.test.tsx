@@ -1067,6 +1067,34 @@ describe('the mounted Session cockpit', () => {
         await vi.waitFor(async () => { await expect(fixture.getByText('Recovered linked pull request')).resolves.toBeDefined(); });
     });
 
+    it('renews a stale off-window linked entry exact read on explicit cockpit Refresh', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const link = linkRow();
+        const entryRef = link.entryRef;
+        let title = 'Initial off-window pull request';
+        const baseObservation = testkitObservation({ entryRef, outcome: {
+            kind: 'present', locator: { v: 1, displayPath: link.displayPathAtLink },
+            snapshot: testkitSnapshot({ title }), viewer: { involvement: [] },
+        } });
+        const links = [{ entryRef, sourceInstanceId: baseObservation.sourceInstanceId, sessionId: SESSION_ID,
+            linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink }];
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'partial', links }), () => scope, false, false,
+            renderSessionLinkedEntriesSurface, undefined, async () => {
+                const observation = testkitObservation({ entryRef, outcome: {
+                    kind: 'present', locator: { v: 1, displayPath: link.displayPathAtLink },
+                    snapshot: testkitSnapshot({ title }), viewer: { involvement: [] },
+                } });
+                const { entryRef: observedRef, ...value } = observation;
+                return { kind: 'observed', entryRef: observedRef, observation: value };
+            });
+        await vi.waitFor(async () => { await expect(fixture.getByText('Initial off-window pull request')).resolves.toBeDefined(); });
+        title = 'Updated off-window pull request';
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Refresh' })); });
+        await vi.waitFor(async () => { await expect(fixture.getByText('Updated off-window pull request')).resolves.toBeDefined(); });
+    });
+
     it('shows the typed relation read refusal with one inline Details', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
         const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,

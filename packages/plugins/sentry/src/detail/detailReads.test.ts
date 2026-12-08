@@ -146,18 +146,25 @@ describe('Sentry issue projections', () => {
       if (!result.ok || result.value.kind !== 'overview') throw new Error('expected the overview arm');
       return result.value;
     }
-    // `[DOC]` Retrieve an Issue: `stats: { "24h": [[unixSeconds, count], ...], "30d": [...] }`.
+    // `[DOC]` Retrieve an Issue: `stats: { "24h": [[unixSeconds, count], ...], "14d": [...], "30d": [...] }`.
     const stated = await overviewOf({
       '24h': [[1541451600, 557], [1541455200, 473]],
+      '14d': [[1540339200, 910], [1540425600, 1240]],
       '30d': [[1538870400, 565], [1538956800, 12862]],
     });
     expect(stated.eventTrend).toEqual([
       { atMs: 1_541_451_600_000, count: 557 },
       { atMs: 1_541_455_200_000, count: 473 },
     ]);
+    expect(stated.eventTrend14d).toEqual([
+      { atMs: 1_540_339_200_000, count: 910 },
+      { atMs: 1_540_425_600_000, count: 1240 },
+    ]);
     // A series with an unreadable bucket would draw a shape Sentry never stated.
     expect((await overviewOf({ '24h': [[1541451600, 557], [1541455200, 'many']] })).eventTrend).toBeUndefined();
+    expect((await overviewOf({ '14d': [[1540339200, 'many']] })).eventTrend14d).toBeUndefined();
     expect((await overviewOf(undefined)).eventTrend).toBeUndefined();
+    expect((await overviewOf(undefined)).eventTrend14d).toBeUndefined();
   });
 
   it('keeps the overview arm free of every Tier-B collection', async () => {

@@ -27,29 +27,45 @@ const EMPTY_ROWS: readonly TriageListRowV1[] = Object.freeze([]);
 /**
  * Pure projection of Tasks linked to or claimed/assigned to one exact Session.
  *
- * Reads only the already-projected Task list window (`rows` + `taskProjection`):
+ * Reads only the already-projected Task list window (`readOwner.getRow` / `rows` + `taskProjection`):
  * zero new pollers, zero N+1 reads, zero settings-blob writes.
  */
 export function projectSessionWorkTasksV1(input: Readonly<{
   sessionId: string;
   rows: readonly TriageListRowV1[] | undefined;
+  getRow?: ((key: string) => TriageListRowV1 | null) | undefined;
   taskProjection: InternalTaskListProjection | undefined;
 }>): readonly TriageListRowV1[] {
-  const { sessionId, rows, taskProjection } = input;
-  if (!sessionId || !rows || rows.length === 0 || !taskProjection) return EMPTY_ROWS;
+  const { sessionId, rows, getRow, taskProjection } = input;
+  if (!sessionId || !taskProjection) return EMPTY_ROWS;
 
-  const matchedKeys = new Set<string>();
+  const matchedKeys: string[] = [];
+  const seen = new Set<string>();
   for (const entry of taskProjection.entries) {
     const linked = entry.result.kind !== 'failed'
       && entry.result.links.some((link) => link.sessionId === sessionId);
     const claimed = entry.claim?.attemptBinding.sessionId === sessionId;
-    if (linked || claimed) {
-      matchedKeys.add(triageEntryRowKey(entry.entryRef));
-    }
+    if (!linked && !claimed) continue;
+    const key = triageEntryRowKey(entry.entryRef);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matchedKeys.push(key);
   }
-  if (matchedKeys.size === 0) return EMPTY_ROWS;
+  if (matchedKeys.length === 0) return EMPTY_ROWS;
 
-  return rows.filter((row) => matchedKeys.has(triageEntryRowKey(row.entryRef)));
+  // The Session relation names the entries. The list lens only names which ones
+  // the Triage list is currently displaying, so prefer unfiltered retained truth.
+  if (getRow !== undefined) {
+    const resolved: TriageListRowV1[] = [];
+    for (const key of matchedKeys) {
+      const row = getRow(key);
+      if (row !== null) resolved.push(row);
+    }
+    return resolved;
+  }
+
+  if (!rows || rows.length === 0) return EMPTY_ROWS;
+  return rows.filter((row) => seen.has(triageEntryRowKey(row.entryRef)));
 }
 
 /**
@@ -72,9 +88,10 @@ export function TriageSessionWorkTasksSection(): React.ReactElement | null {
     () => (sessionId === null ? EMPTY_ROWS : projectSessionWorkTasksV1({
       sessionId,
       rows: window.snapshot.window?.rows,
+      getRow: window.readOwner ? (key) => window.readOwner!.getRow(key) : undefined,
       taskProjection: window.snapshot.taskProjection,
     })),
-    [sessionId, window.snapshot.taskProjection, window.snapshot.window?.rows],
+    [sessionId, window.readOwner, window.snapshot],
   );
 
   const openTask = React.useCallback((row: TriageListRowV1) => {

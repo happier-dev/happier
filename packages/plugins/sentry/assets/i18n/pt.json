@@ -293,5 +293,15 @@
   "plugins.sentry.ui.assignment.loading": "A carregar pessoas…",
   "plugins.sentry.ui.assignment.failed": "Não foi possível carregar as pessoas.",
   "plugins.sentry.ui.assignment.retry": "Tentar novamente",
-  "plugins.sentry.ui.assignment.empty": "Ninguém para atribuir em {project}"
+  "plugins.sentry.ui.assignment.empty": "Ninguém para atribuir em {project}",
+  "plugins.sentry.ui.spread.window14d": "Últimos 14 dias",
+  "plugins.sentry.ui.spread.trend14d": "Eventos por dia",
+  "plugins.sentry.ui.spread.volumeSummary": "{total} no total · pico {peak}",
+  "plugins.sentry.ui.spread.windowSelector": "Janela de volume",
+  "plugins.sentry.ui.spread.toggle24h": "24h",
+  "plugins.sentry.ui.spread.toggle14d": "14d",
+  "plugins.sentry.ui.tagDistributionTotal": "{count} evento(s)",
+  "plugins.sentry.ui.frameContextLabel": "Contexto de código para {file}",
+  "plugins.sentry.ui.showFrameContext": "Mostrar código",
+  "plugins.sentry.ui.hideFrameContext": "Ocultar código"
 }

@@ -6,7 +6,7 @@ import React, { act } from 'react';
 import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TRIAGE_SOURCE_FAILURE_COPY_V1, TriageDetailSurfaceInputV1Schema, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
@@ -19,6 +19,9 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
+import { activate as activateAccount } from '../accountRuntime.js';
+import { activate } from '../activate.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
 
 import { renderSurface } from './renderSurface.js';
@@ -313,6 +316,80 @@ afterEach(async () => {
 });
 
 describe('the mounted Sentry issue detail body', () => {
+  it.each(['on the release trigger', 'outside the detail'] as const)(
+    'settles a provider Release removal while focus is %s',
+    async (focusLocation) => {
+      let input = DETAIL_INPUT;
+      let hasRelease = true;
+      const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+        connectedAccounts: {
+          async materializeListedAccount() {
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer test-only-placeholder' } };
+          },
+        },
+        http: createPluginHttpFixture({
+          async request(request) {
+            return {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+              finalUrl: request.url,
+              body: new TextEncoder().encode(JSON.stringify({
+                id: input.observation.entryRef.entryId,
+                status: 'unresolved',
+                count: '1',
+                ...(hasRelease ? { lastRelease: { version: 'checkout@4.12.0' } } : {}),
+              })),
+            };
+          },
+        }),
+      } });
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      try {
+        const harness = createHarness({ readSummary: async (signal) => {
+          const { entryRef } = input.observation;
+          const result = await plugin.invokeAction(SENTRY_ACTION_IDS.readIssue, {
+            v: 1,
+            instance: input.instance,
+            localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
+            projection: 'overview',
+          }, { surface: 'ui', signal });
+          expect(result).toMatchObject({ kind: 'overview' });
+          if (hasRelease) expect(result).toHaveProperty('lastRelease.version', 'checkout@4.12.0');
+          else expect(result).not.toHaveProperty('lastRelease');
+          return result ?? null;
+        } });
+        const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, undefined, false, () => input);
+        await selectTab(page, 'Release association');
+        await expect(page.getByText('checkout@4.12.0')).resolves.toBeDefined();
+        const release = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'))
+          .find((tab) => tab.textContent === 'Release association');
+        expect(release).toBeDefined();
+        const focused = focusLocation === 'on the release trigger' ? release! : outside;
+        await act(async () => { focused.focus(); });
+        expect(document.activeElement).toBe(focused);
+
+        hasRelease = false;
+        input = TriageDetailSurfaceInputV1Schema.parse({
+          ...input,
+          instance: { ...input.instance, binding: {
+            ...INSTANCE.binding,
+            account: { ...INSTANCE.binding.account, accountId: 'account-2' },
+          } },
+        });
+        await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
+        await expect(page.queryByRole('tab', { name: 'Release association' })).resolves.toBeUndefined();
+        const overview = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'))
+          .find((tab) => tab.textContent === 'Overview');
+        expect(overview?.getAttribute('aria-selected')).toBe('true');
+        expect(document.activeElement).toBe(focusLocation === 'on the release trigger' ? overview : outside);
+      } finally {
+        outside.remove();
+        await plugin.dispose();
+      }
+    },
+  );
+
   it.each([
     ['denied', TRIAGE_SOURCE_FAILURE_COPY_V1.permission],
     ['timeout', 'Sentry could not complete this read.'],
@@ -1011,5 +1088,128 @@ describe('the mounted Sentry issue detail body', () => {
     // still there, and no Stack Trace tab claims a trace nobody read.
     await expect(page.getByRole('tab', { name: 'Occurrences' })).resolves.toBeDefined();
     await expect(page.queryByRole('tab', { name: 'Stack Trace' })).resolves.toBeUndefined();
+  });
+
+  it('renders a 24h/14d mini bar volume histogram with toggle and zero extra requests', async () => {
+    const harness = createHarness({
+      readSummary: async () => ({
+        ...(ISSUE_BODY as Readonly<Record<string, JsonValue>>),
+        eventTrend: [
+          { atMs: 1_760_000_000_000 - 3_600_000, count: 15 },
+          { atMs: 1_760_000_000_000, count: 45 },
+        ],
+        eventTrend14d: [
+          { atMs: 1_759_000_000_000, count: 120 },
+          { atMs: 1_759_086_400_000, count: 280 },
+        ],
+      }),
+    });
+    const page = await mountDetail(harness);
+
+    await expect(page.getByText('Last 24 hours')).resolves.toBeDefined();
+    await expect(page.getByText('60 total · peak 45')).resolves.toBeDefined();
+    const issueReadsBeforeToggle = harness.countOf(SENTRY_ACTION_IDS.readIssue);
+
+    const toggle14d = await page.getByRole('radio', { name: '14d' });
+    await act(async () => {
+      await page.press(toggle14d);
+    });
+
+    await expect(page.getByText('Last 14 days')).resolves.toBeDefined();
+    await expect(page.getByText('400 total · peak 280')).resolves.toBeDefined();
+    expect(harness.countOf(SENTRY_ACTION_IDS.readIssue)).toBe(issueReadsBeforeToggle);
+  });
+
+  it('renders compact tag distribution bars prioritizing environment, release, browser and os with 0 extra requests', async () => {
+    const harness = createHarness({
+      tags: {
+        kind: 'tags',
+        tags: [
+          { key: 'custom_tag', name: 'Custom', totalValues: 10, topValues: [{ value: 'alpha', count: 10 }] },
+          {
+            key: 'environment',
+            name: 'Environment',
+            totalValues: 100,
+            topValues: [
+              { value: 'production', count: 75 },
+              { value: 'staging', count: 25 },
+            ],
+          },
+          {
+            key: 'browser',
+            name: 'Browser',
+            totalValues: 50,
+            topValues: [
+              { value: 'Chrome', count: 40 },
+              { value: 'Safari', count: 10 },
+            ],
+          },
+        ],
+        omittedTagCount: 0,
+        projectionTruncated: false,
+      },
+    });
+    const page = await mountDetail(harness);
+
+    await expect(page.getByText('These tag values are unclassified')).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="sentry-tag-distribution-environment"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sentry-tag-distribution-browser"]')).not.toBeNull();
+    await expect(page.getByText('75%')).resolves.toBeDefined();
+    await expect(page.getByText('25%')).resolves.toBeDefined();
+    await expect(page.getByText('80%')).resolves.toBeDefined();
+    expect(harness.countOf(SENTRY_ACTION_IDS.listTagValues)).toBe(0);
+  });
+
+  it('renders collapsible inline monospace code-context snippets in Stack Trace frames highlighting the crashing line', async () => {
+    const harness = createHarness({
+      event: eventProjection({
+        sections: [{
+          kind: 'exception',
+          type: 'ChargeDeclined',
+          value: 'card was declined',
+          frames: [{
+            filename: 'app/checkout.ts',
+            function: 'submitOrder',
+            lineNo: 42,
+            colNo: 7,
+            inApp: true,
+            contextLine: 'await charge(card, total);',
+            context: [
+              { lineNo: 41, line: 'const total = cart.total;' },
+              { lineNo: 42, line: 'await charge(card, total);' },
+              { lineNo: 43, line: 'return receipt;' },
+            ],
+            vars: {},
+          }],
+        }],
+      }),
+    });
+    const page = await mountDetail(harness);
+
+    await selectTab(page, 'Stack Trace');
+    await expect(page.queryByText('const total = cart.total;')).resolves.toBeUndefined();
+
+    const buttons = await page.queryAllByRole('button');
+    const frameButton = buttons.find((entry) => entry.name?.includes('submitOrder — app/checkout.ts:42') === true);
+    expect(frameButton).toBeDefined();
+    if (frameButton === undefined) return;
+    await act(async () => {
+      await page.press(frameButton);
+    });
+
+    await expect(page.getByText('const total = cart.total;')).resolves.toBeDefined();
+    await expect(page.getByText('return receipt;')).resolves.toBeDefined();
+    const crashLine = document.querySelector('[data-testid="sentry-frame-crash-line"]');
+    expect(crashLine).not.toBeNull();
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
+
+    const expandedButtons = await page.queryAllByRole('button');
+    const collapseButton = expandedButtons.find((entry) => entry.name?.includes('submitOrder — app/checkout.ts:42') === true);
+    expect(collapseButton).toBeDefined();
+    if (collapseButton === undefined) return;
+    await act(async () => {
+      await page.press(collapseButton);
+    });
+    await expect(page.queryByText('const total = cart.total;')).resolves.toBeUndefined();
   });
 });

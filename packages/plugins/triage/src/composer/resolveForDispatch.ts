@@ -233,22 +233,81 @@ export async function resolveTriageEntryForDispatch(
         const configured = new Map(sourceView?.configured.rows.map((row) => [row.configured.instance.sourceInstanceId, row.configured]) ?? []);
         const admittedByQualifiedId = sourceView?.sources ?? new Map<string, TriageAdmittedSourceV1>();
 
-        const attachments: TriageEntryDispatchOutcomeV1[] = [];
+        const attachments = new Array<TriageEntryDispatchOutcomeV1>(request.attachments.length);
+        type ReadWork = Readonly<{
+            index: number;
+            attachment: TriageEntryDispatchAttachmentV1;
+            entryRef: TriageEntryRefV1;
+            lastKnownLocator: TriageEntryLocatorV1 | undefined;
+            contribution: TriageAdmittedSourceV1;
+            instance: TriageConfiguredSourceInstanceV1;
+        }>;
+        type PendingMerge = Readonly<{
+            index: number;
+            attachment: TriageEntryDispatchAttachmentV1;
+            entryRef: TriageEntryRefV1;
+            contribution: TriageAdmittedSourceV1;
+            successor: Extract<TriageGetResultV1, { kind: 'merged' }>['successor'];
+        }>;
+        const byConnection = new Map<string, ReadWork[]>();
+        const pendingMerges = new Map<number, PendingMerge>();
         for (const [index, attachment] of request.attachments.entries()) {
             throwIfAborted(signal);
             const selectedEvidence = evidence[index];
             if (selectedEvidence != null) {
-                attachments.push({ instanceId: attachment.instanceId, status: 'ready', forgeEvidence: selectedEvidence });
+                attachments[index] = { instanceId: attachment.instanceId, status: 'ready', forgeEvidence: selectedEvidence };
                 continue;
             }
-            attachments.push(await resolveOne(attachment, {
-                configured,
-                admittedByQualifiedId,
-                executeGet: deps.executeGet,
+            const prepared = prepareOne(attachment, { configured, admittedByQualifiedId });
+            if (prepared.kind === 'blocked') {
+                attachments[index] = prepared.outcome;
+                continue;
+            }
+            const connectionId = prepared.instance.instance.sourceInstanceId;
+            const queue = byConnection.get(connectionId);
+            const work: ReadWork = {
+                index,
+                attachment,
+                entryRef: prepared.entryRef,
+                lastKnownLocator: prepared.lastKnownLocator,
+                contribution: prepared.contribution,
+                instance: prepared.instance,
+            };
+            if (queue === undefined) byConnection.set(connectionId, [work]);
+            else queue.push(work);
+        }
+        // Overlap exact reads across independent source connections while
+        // preserving same-connection sequentiality, cancellation, deterministic
+        // output order, and ordered merge-effect application.
+        await Promise.all([...byConnection.values()].map(async (queue) => {
+            for (const work of queue) {
+                throwIfAborted(signal);
+                const settled = await executeOneRead(work, {
+                    executeGet: deps.executeGet,
+                    options,
+                });
+                if (settled.kind === 'merged') {
+                    pendingMerges.set(work.index, {
+                        index: work.index,
+                        attachment: work.attachment,
+                        entryRef: work.entryRef,
+                        contribution: work.contribution,
+                        successor: settled.successor,
+                    });
+                } else {
+                    attachments[work.index] = settled.outcome;
+                }
+            }
+        }));
+        for (let index = 0; index < request.attachments.length; index += 1) {
+            const merge = pendingMerges.get(index);
+            if (merge === undefined) continue;
+            throwIfAborted(signal);
+            attachments[index] = await applyMergedOutcome(merge, {
                 sessionLinks: deps.sessionLinks,
                 sourceRelations: deps.sourceRelations,
                 options,
-            }));
+            });
         }
         return { attachments };
     })();
@@ -259,22 +318,29 @@ export async function resolveTriageEntryForDispatch(
     }
 }
 
-async function resolveOne(
+function prepareOne(
     attachment: TriageEntryDispatchAttachmentV1,
     context: Readonly<{
         configured: ReadonlyMap<string, TriageConfiguredSourceInstanceV1>;
         admittedByQualifiedId: ReadonlyMap<string, TriageAdmittedSourceV1>;
-        executeGet: TriageAdmittedGetExecutorV1;
-        sessionLinks: CorpusCollectionsV1['sessionLinks'];
-        sourceRelations: TriageEntryDispatchDepsV1['sourceRelations'];
-        options: PluginCancellationOptions | undefined;
     }>,
-): Promise<TriageEntryDispatchOutcomeV1> {
+):
+    | Readonly<{ kind: 'blocked'; outcome: TriageEntryDispatchOutcomeV1 }>
+    | Readonly<{
+        kind: 'read';
+        entryRef: TriageEntryRefV1;
+        lastKnownLocator: TriageEntryLocatorV1 | undefined;
+        contribution: TriageAdmittedSourceV1;
+        instance: TriageConfiguredSourceInstanceV1;
+    }> {
     const parsed = parseTriageComposerEntryAttachmentValue(attachment.value);
     if (parsed.status !== 'valid') {
-        return blocked(attachment.instanceId, 'invalid', false, parsed.reason === 'sourceMismatch'
-            ? 'This entry was attached under a connection to a different source.'
-            : 'This attachment can no longer be read.');
+        return {
+            kind: 'blocked',
+            outcome: blocked(attachment.instanceId, 'invalid', false, parsed.reason === 'sourceMismatch'
+                ? 'This entry was attached under a connection to a different source.'
+                : 'This attachment can no longer be read.'),
+        };
     }
     const { entryRef, sourceInstance, lastKnownLocator } = parsed.value;
 
@@ -282,7 +348,7 @@ async function resolveOne(
     //    Triage-local source registry and never a source-id branch.
     const contribution = context.admittedByQualifiedId.get(renderSourceQualifiedId(entryRef.source));
     if (contribution === undefined) {
-        return blocked(attachment.instanceId, 'unavailable', false, 'Its source is no longer installed.');
+        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its source is no longer installed.') };
     }
 
     // 2. The exact attached connection, reauthorized by the source itself when
@@ -295,8 +361,28 @@ async function resolveOne(
         || instance.instance.source.pluginId !== entryRef.source.pluginId
         || instance.instance.source.localId !== entryRef.source.localId
     ) {
-        return blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.');
+        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.') };
     }
+    return { kind: 'read', entryRef, lastKnownLocator, contribution, instance };
+}
+
+async function executeOneRead(
+    work: Readonly<{
+        attachment: TriageEntryDispatchAttachmentV1;
+        entryRef: TriageEntryRefV1;
+        lastKnownLocator: TriageEntryLocatorV1 | undefined;
+        contribution: TriageAdmittedSourceV1;
+        instance: TriageConfiguredSourceInstanceV1;
+    }>,
+    context: Readonly<{
+        executeGet: TriageAdmittedGetExecutorV1;
+        options: PluginCancellationOptions | undefined;
+    }>,
+): Promise<
+    | Readonly<{ kind: 'outcome'; outcome: TriageEntryDispatchOutcomeV1 }>
+    | Readonly<{ kind: 'merged'; successor: Extract<TriageGetResultV1, { kind: 'merged' }>['successor'] }>
+> {
+    const { attachment, entryRef, lastKnownLocator, contribution, instance } = work;
 
     // 3. The source's authoritative read. No handle is retained past this call.
     //
@@ -329,7 +415,7 @@ async function resolveOne(
         // An invocation that never produced an observation is a failure of the
         // read, not a conclusion about the entry — it is retryable precisely
         // because nothing was learned.
-        return blocked(attachment.instanceId, 'failed', true, 'This entry could not be read.');
+        return { kind: 'outcome', outcome: blocked(attachment.instanceId, 'failed', true, 'This entry could not be read.') };
     }
 
     // 4. Typed outcomes only. Nothing here rebinds, follows or repairs.
@@ -342,62 +428,87 @@ async function resolveOne(
     //    is refused with the one remedy that actually repairs it: read the list
     //    again and attach the entry from its current route.
     if (!sameLocalRef(observation.localRef, entryRef)) {
-        return blocked(
-            attachment.instanceId,
-            'invalid',
-            false,
-            'Its source answered about a different entry. Refresh and attach it again.',
-        );
+        return {
+            kind: 'outcome',
+            outcome: blocked(
+                attachment.instanceId,
+                'invalid',
+                false,
+                'Its source answered about a different entry. Refresh and attach it again.',
+            ),
+        };
     }
     switch (observation.kind) {
         case 'present': {
             return {
-                instanceId: attachment.instanceId,
-                status: 'ready',
-                context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot, locator: observation.locator,
-                    body: observation.taskFields?.body }),
-                ...(observation.dispatchEvidence === undefined ? {} : { forgeEvidence: observation.dispatchEvidence }),
+                kind: 'outcome',
+                outcome: {
+                    instanceId: attachment.instanceId,
+                    status: 'ready',
+                    context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot, locator: observation.locator,
+                        body: observation.taskFields?.body }),
+                    ...(observation.dispatchEvidence === undefined ? {} : { forgeEvidence: observation.dispatchEvidence }),
+                },
             };
         }
         case 'absent':
-            return blocked(attachment.instanceId, 'notFound', false, 'It no longer exists in its source.');
-        case 'merged': {
-            // The one durable effect of this answer, run before it is reported
-            // so the evidence and its consequence stay in one invocation.
-            const successor = qualifyEntryLocalRef({
-                source: entryRef.source,
-                declaredKindIds: contribution.descriptor?.kinds.map((kind) => kind.id) ?? [],
-                localRef: observation.successor,
-            });
-            // A successor the invoked descriptor does not declare is not a
-            // successor this aggregate can address, and a merge nobody can
-            // qualify moves nothing. The dispatch answer is the same either way.
-            if (successor.status === 'qualified') {
-                const moved = await reconcileMergedSuccessor({
-                    collections: { sessionLinks: context.sessionLinks },
-                    sourceRelations: context.sourceRelations,
-                    entryRef,
-                    successorEntryRef: successor.entryRef,
-                    ...(context.options?.signal ? { signal: context.options.signal } : {}),
-                });
-                if (moved.status !== 'reconciled') return blocked(attachment.instanceId, 'failed', moved.status === 'incomplete',
-                    moved.status === 'unsupported' ? 'Its source does not support moving Session links to the successor.'
-                        : 'Its Session links could not be moved to the successor.');
-            }
-            // The successor is a different entry. Resolving it would send the
-            // model something the user never attached; the user removes and
-            // reattaches deliberately.
-            return blocked(attachment.instanceId, 'notFound', false, 'It was merged into another entry.');
-        }
+            return { kind: 'outcome', outcome: blocked(attachment.instanceId, 'notFound', false, 'It no longer exists in its source.') };
+        case 'merged':
+            return { kind: 'merged', successor: observation.successor };
         case 'unresolved': {
             const { failure } = observation;
             // An exact lookup miss cannot establish deletion or a merge.
             if (failure.code === 'posthog/not-found') {
-                return blocked(attachment.instanceId, 'notFound', false, 'Its source could not find this entry.');
+                return { kind: 'outcome', outcome: blocked(attachment.instanceId, 'notFound', false, 'Its source could not find this entry.') };
             }
             const status = failure.class === 'permission' || failure.class === 'authentication' ? 'unavailable' : 'failed';
-            return blocked(attachment.instanceId, status, retryableFailure(failure),
-                describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'));
+            return {
+                kind: 'outcome',
+                outcome: blocked(attachment.instanceId, status, retryableFailure(failure),
+                    describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en')),
+            };
         }
     }
+}
+
+async function applyMergedOutcome(
+    merge: Readonly<{
+        attachment: TriageEntryDispatchAttachmentV1;
+        entryRef: TriageEntryRefV1;
+        contribution: TriageAdmittedSourceV1;
+        successor: Extract<TriageGetResultV1, { kind: 'merged' }>['successor'];
+    }>,
+    context: Readonly<{
+        sessionLinks: CorpusCollectionsV1['sessionLinks'];
+        sourceRelations: TriageEntryDispatchDepsV1['sourceRelations'];
+        options: PluginCancellationOptions | undefined;
+    }>,
+): Promise<TriageEntryDispatchOutcomeV1> {
+    const { attachment, entryRef, contribution } = merge;
+    // The one durable effect of this answer, run before it is reported
+    // so the evidence and its consequence stay in one invocation.
+    const successor = qualifyEntryLocalRef({
+        source: entryRef.source,
+        declaredKindIds: contribution.descriptor?.kinds.map((kind) => kind.id) ?? [],
+        localRef: merge.successor,
+    });
+    // A successor the invoked descriptor does not declare is not a
+    // successor this aggregate can address, and a merge nobody can
+    // qualify moves nothing. The dispatch answer is the same either way.
+    if (successor.status === 'qualified') {
+        const moved = await reconcileMergedSuccessor({
+            collections: { sessionLinks: context.sessionLinks },
+            sourceRelations: context.sourceRelations,
+            entryRef,
+            successorEntryRef: successor.entryRef,
+            ...(context.options?.signal ? { signal: context.options.signal } : {}),
+        });
+        if (moved.status !== 'reconciled') return blocked(attachment.instanceId, 'failed', moved.status === 'incomplete',
+            moved.status === 'unsupported' ? 'Its source does not support moving Session links to the successor.'
+                : 'Its Session links could not be moved to the successor.');
+    }
+    // The successor is a different entry. Resolving it would send the
+    // model something the user never attached; the user removes and
+    // reattaches deliberately.
+    return blocked(attachment.instanceId, 'notFound', false, 'It was merged into another entry.');
 }
