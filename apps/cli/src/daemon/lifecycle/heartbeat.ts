@@ -94,6 +94,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   fileState: DaemonLocallyPersistedState;
   currentCliVersion: string;
   isShuttingDown?: () => boolean;
+  renewCredentials?: () => Promise<boolean>;
   requestSelfRestart?: RequestDaemonSelfRestart;
 }>): NodeJS.Timeout {
   const {
@@ -323,12 +324,15 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       if (isShuttingDown?.() === true) {
         return;
       }
-      if (projectVersion && projectVersion !== currentCliVersion) {
-        logger.debug('[DAEMON RUN] Daemon is outdated, triggering self-restart with latest version');
+      const credentialRenewed = await params.renewCredentials?.() ?? false;
+      if (credentialRenewed || (projectVersion && projectVersion !== currentCliVersion)) {
+        logger.debug(credentialRenewed
+          ? '[DAEMON RUN] Account credential renewed, handing over to a fresh daemon connection'
+          : '[DAEMON RUN] Daemon is outdated, triggering self-restart with latest version');
 
         await requestSelfRestart({
           runtimeId: fileState.runtimeId,
-          expectedCliVersion: projectVersion,
+          expectedCliVersion: projectVersion ?? currentCliVersion,
           ownPid: process.pid,
           timeoutMs: restartVerifyTimeoutMs,
           pollMs: restartVerifyPollMs,

@@ -10,6 +10,7 @@ export type HappierSocketRole =
   | Readonly<{ clientType: 'machine-scoped'; machineId: string }>;
 export type CreateHappierSocketParams = HappierSocketRole & Readonly<{
   endpoint: string; token: string; clientPurpose?: string;
+  resolveToken?: () => Promise<string>;
   authExtras?: Readonly<Record<string, unknown>>;
   transports?: readonly string[];
   websocketFactory?: HappierWebSocketFactory;
@@ -38,5 +39,14 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
   // Manager.timeout supports false; constructor options only type numbers.
   // autoConnect is disabled, so configure the caller's bound before any attempt.
   socket.io.timeout(params.connectTimeoutMs ?? false);
-  return { socket, transport: createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs }) };
+  const socketTransport = createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs });
+  const resolveToken = params.resolveToken;
+  const transport: ManagedConnectionTransport = resolveToken ? {
+    ...socketTransport,
+    async connect() {
+      socket.auth = { ...auth, token: await resolveToken() };
+      await socketTransport.connect();
+    },
+  } : socketTransport;
+  return { socket, transport };
 }

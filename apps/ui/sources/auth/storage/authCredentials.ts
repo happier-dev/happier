@@ -1,5 +1,6 @@
 export type TokenOnlyAuthCredentials = Readonly<{
     token: string;
+    refreshCredential?: string;
 }>;
 
 /**
@@ -13,6 +14,7 @@ export type AccountE2eeMaterialCustody = Readonly<{ custody?: 'historical' }>;
 
 export type LegacyAuthCredentials = Readonly<{
     token: string;
+    refreshCredential?: string;
     secret: string;
     recoveryLocator?: string;
     /** Original content key recovered from the signed history of a tagged sign-in. */
@@ -21,6 +23,7 @@ export type LegacyAuthCredentials = Readonly<{
 
 export type DataKeyAuthCredentials = Readonly<{
     token: string;
+    refreshCredential?: string;
     encryption: Readonly<{
         publicKey: string;
         machineKey: string;

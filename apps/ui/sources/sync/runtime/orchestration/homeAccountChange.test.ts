@@ -15,10 +15,26 @@ import {
     publishHomeAccountChange,
     publishHomeAccountChangeForRouting,
     publishHomeAccountChangeWake,
+    retainsHomeAccountCredential,
     subscribeHomeAccountChange,
 } from './homeAccountChange';
 
 describe('Home Account change subscriptions', () => {
+    it('retains the same sign-in when its refresh credential rotates, but refuses another sign-in', () => {
+        const token = (sid: string, signature: string) => `e30.${Buffer.from(JSON.stringify({
+            sub: 'account-a', sid, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.${signature}`;
+        const previous = { token: token('sign-in-a', 'first'), refreshCredential: 'old-refresh' };
+        expect(retainsHomeAccountCredential(previous,
+            { token: token('sign-in-a', 'second'), refreshCredential: 'new-refresh' })).toBe(true);
+        expect(retainsHomeAccountCredential(previous,
+            { token: token('sign-in-b', 'second'), refreshCredential: 'new-refresh' })).toBe(false);
+        expect(retainsHomeAccountCredential({ token: token('sign-in-a', 'first') },
+            { token: token('sign-in-a', 'second'), refreshCredential: 'new-refresh' })).toBe(true);
+        expect(retainsHomeAccountCredential(previous,
+            { token: token('sign-in-a', 'second') })).toBe(false);
+    });
     it('scopes early and consumed Artifact changes while retaining coarse recovery and legacy wakes', () => {
         const observer = vi.fn();
         const template = deriveArtifactStoredKindV1({ kind: BOT_TEMPLATE_ARTIFACT_KIND_V1 });

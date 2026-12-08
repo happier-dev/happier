@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
+import { spawnSleepyDetachedProcess } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import {
   requestDaemonSelfRestart,
@@ -156,6 +157,7 @@ describe('daemon self-restart machine connection handover (composed lock handoff
     const child = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
     await once(child, 'spawn');
     if (!child.pid) throw new Error('Missing successor PID');
+    const activeRunner = spawnSleepyDetachedProcess();
     const connection = createMachineConnection(true);
     const events: string[] = [];
     const lock = { current: 'incumbent-lock' as string | null };
@@ -170,16 +172,19 @@ describe('daemon self-restart machine connection handover (composed lock handoff
       // The successor is ready but has not claimed the machine socket: the incumbent keeps serving.
       await new Promise((resolve) => setTimeout(resolve, 60));
       expect(exitProcess).not.toHaveBeenCalled();
+      expect(isAlive(activeRunner.pid)).toBe(true);
       expect(events).toEqual(['quiesce', 'release']);
 
       connection.setOnline(false);
       await expect(restarting).resolves.toEqual({ status: 'exited' });
       expect(exitProcess).toHaveBeenCalledWith(0);
+      expect(isAlive(activeRunner.pid)).toBe(true);
       // Handover does not reacquire the lock, resume the incumbent, or stop Sessions.
       expect(events).toEqual(['quiesce', 'release', 'exit:0']);
       expect(lock.current).toBeNull();
       expect(connection.listenerCount).toBe(0);
     } finally {
+      await activeRunner.kill();
       const exited = once(child, 'exit');
       child.kill();
       await exited;

@@ -1194,6 +1194,12 @@ model AccountSignIn {
     label      String?
     createdAt  DateTime @default(now())
     lastSeenAt DateTime?
+    refreshCredentialDigest String?
+    refreshCredentialGeneration Int @default(0)
+    refreshCredentialHistory Json?
+    refreshCredentialSwappedAt DateTime?
+    refreshCredentialGraceSealed Bytes?
+    refreshCredentialContext String?
     account    Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
     @@index([accountId, createdAt])

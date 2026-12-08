@@ -1,4 +1,5 @@
 import { projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveConnectedAccountStatusConsentContext } from './connectedServices/consent/connectedAccountStatusConsent';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
@@ -5314,6 +5315,10 @@ export async function startDaemon(
       fileState,
       currentCliVersion: configuration.currentCliVersion,
       isShuttingDown: admissionDrain.isPublicationQuiescing,
+      renewCredentials: async () => {
+        const renewed = await renewStoredCredentialsForActiveHome();
+        return renewed !== null && renewed.token !== credentials.token;
+      },
       requestSelfRestart: async (selfRestartParams) =>
         await requestDaemonSelfRestartWithLockHandoff({
           getCurrentDaemonLockHandle: () => daemonLockHandle,

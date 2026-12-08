@@ -101,6 +101,12 @@ describe('runtime diagnostic sensitive-value leases', () => {
 });
 
 describe('constructible credential shapes in diagnostic text', () => {
+  it('redacts an unlabelled Happier refresh credential in diagnostic text', () => {
+    const credential = `hpr1.sign-in-a.${'A'.repeat(43)}`;
+    expect(redactBugReportSensitiveText(`refresh failed for ${credential}`))
+      .toBe('refresh failed for [REDACTED]');
+  });
+
   it('redacts auth key material in quoted and unquoted diagnostics without hiding public facts', () => {
     for (const key of ['recovery_secret', 'recoveryKey', 'machineKey', 'secretKey', 'claimSecret', 'pairingSecret']) {
       const secret = `private-material-for-${key}`;

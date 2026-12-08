@@ -716,6 +716,34 @@ async function requestAtEndpoint<T>(
         issued = true;
     };
     try {
+        // A write cannot be retried after a 401: the server may already have
+        // acted on it. Renew a bearer nearing expiry before issuing that write.
+        if (usedToken && !idempotentRead && recoversStoredCredentials
+            && !isCrossOrigin && context.serverId) {
+            const { refreshStoredCredentialsForServer, tokenExpiresSoon } =
+                await import('@/auth/storage/refreshStoredCredentials');
+            if (tokenExpiresSoon(usedToken)) {
+                try {
+                    const renewed = await refreshStoredCredentialsForServer({
+                        serverUrl: context.endpointUrl,
+                        serverId: context.serverId,
+                        credentials: { token: usedToken },
+                    });
+                    assertRequestContextCurrent(context);
+                    if (renewed?.token && renewed.token !== usedToken) {
+                        if (context.onRecoveredCredentials && !context.onRecoveredCredentials(renewed)) {
+                            throw new StaleServerGenerationError();
+                        }
+                        usedToken = renewed.token;
+                        headers.set('Authorization', `Bearer ${renewed.token}`);
+                    }
+                } catch (error) {
+                    if (error instanceof StaleServerGenerationError) throw error;
+                    // Temporary renewal failure leaves the stored refresh
+                    // credential available for the next request.
+                }
+            }
+        }
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
                 if (isSupervisedOrigin && retryMode !== 'none') {
@@ -811,6 +839,35 @@ async function requestAtEndpoint<T>(
 
             if (!usedToken || response.status !== 401 || !recoversStoredCredentials || isCrossOrigin) {
                 break;
+            }
+
+            if (context.serverId) {
+                // The separate refresh credential survives an expired bearer. Use
+                // the one storage owner before the 401 path retires that bearer.
+                const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+                let renewed: Awaited<ReturnType<typeof refreshStoredCredentialsForServer>>;
+                try {
+                    renewed = await refreshStoredCredentialsForServer({
+                        serverUrl: context.endpointUrl,
+                        serverId: context.serverId,
+                        credentials: { token: usedToken },
+                        force: true,
+                    });
+                } catch {
+                    // A reachable Home can still have a temporary refresh
+                    // failure. Keep the separate credential for the next try.
+                    break;
+                }
+                assertRequestContextCurrent(context);
+                if (renewed?.token && renewed.token !== usedToken) {
+                    if (context.onRecoveredCredentials && !context.onRecoveredCredentials(renewed)) {
+                        throw new StaleServerGenerationError();
+                    }
+                    usedToken = renewed.token;
+                    headers.set('Authorization', `Bearer ${renewed.token}`);
+                    if (attempt === 0 && idempotentRead) continue;
+                    break;
+                }
             }
 
             if (context.onAuthenticationRefusal) {

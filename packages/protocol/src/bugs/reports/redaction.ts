@@ -8,6 +8,7 @@ import {
   ACCOUNT_API_TOKEN_BEARER_V1_SOURCE,
   ACCOUNT_API_TOKEN_CREDENTIAL_V1_PREFIX,
 } from '../../auth/accountApiTokenFormatV1.js';
+import { ACCOUNT_REFRESH_CREDENTIAL_V1_SOURCE } from '../../auth/refreshCredential.js';
 
 // A provider transcript carries a tool result JSON-escaped, so a secret, or the
 // label naming one, that starts a line follows the literal `\n`, `\t` or `\r`,
@@ -29,6 +30,7 @@ function startsSecretText(text: string, index: number): boolean {
 // quoted-field nor the `token:` rule can reach them.
 const ACCOUNT_API_TOKEN_BEARER_V1_TEXT_PATTERN = secretTextPattern(ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, 'g');
 const ACCOUNT_API_TOKEN_CREDENTIAL_V1_TEXT_PATTERN = secretTextPattern(`${ACCOUNT_API_TOKEN_CREDENTIAL_V1_PREFIX}[A-Za-z0-9_-]+`, 'g');
+const ACCOUNT_REFRESH_CREDENTIAL_V1_TEXT_PATTERN = secretTextPattern(`${ACCOUNT_REFRESH_CREDENTIAL_V1_SOURCE}(?![A-Za-z0-9_-])`, 'g');
 
 // The labels the label rules below name. A quoted value under one of them is
 // redacted by the assignment scanner too, because a quote, escaped or not,
@@ -433,6 +435,7 @@ function redactKnownSensitiveText(input: string): string {
     )
     .replace(ACCOUNT_API_TOKEN_BEARER_V1_TEXT_PATTERN, '[REDACTED]')
     .replace(ACCOUNT_API_TOKEN_CREDENTIAL_V1_TEXT_PATTERN, '[REDACTED]')
+    .replace(ACCOUNT_REFRESH_CREDENTIAL_V1_TEXT_PATTERN, '[REDACTED]')
     .replace(secretTextPattern(String.raw`(A3T[A-Z0-9]{16}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})\b`, 'g'), '[REDACTED]')
     .replace(secretTextPattern(String.raw`gh[pousr]_[A-Za-z0-9]{20}[A-Za-z0-9]*\b`, 'g'), '[REDACTED]')
     .replace(secretTextPattern(String.raw`github_pat_[A-Za-z0-9_]{20}[A-Za-z0-9_]*\b`, 'g'), '[REDACTED]')

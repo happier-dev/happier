@@ -37,6 +37,16 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         restoreWebLocks = null;
     });
 
+    it('persists a paired device refresh credential with its scoped bearer', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const target = { serverId: 'srv_refresh_storage' };
+        const endpoint = 'https://refresh-storage.test';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.sig`,
+            refreshCredential: 'hpr1.sign-in.random-secret' };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, credentials)).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(credentials);
+    });
+
     it('retains genuine same-Account history on refresh while exact replacement can forget it', async () => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const token = (sub: string, nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString('base64url')}.sig`;

@@ -129,6 +129,20 @@ describe('shared Socket.IO transport', () => {
     await transport.disconnect({ intentional: true });
     expect(await disconnected).toMatchObject({ intentional: true });
   });
+  it('resolves a rotated credential on a live socket reconnect', async () => {
+    const endpoint = await start();
+    const handshakes: string[] = [];
+    server.on('connection', socket => { handshakes.push(String(socket.handshake.auth.token)); });
+    let currentToken = 'first';
+    const { transport } = createHappierSocket({ endpoint, token: 'first', clientType: 'session-scoped',
+      sessionId: 'live-session', resolveToken: async () => currentToken });
+    disposers.push(() => transport.destroy());
+    await transport.connect();
+    await transport.disconnect({ intentional: true });
+    currentToken = 'rotated';
+    await transport.connect();
+    expect(handshakes).toEqual(['first', 'rotated']);
+  });
   it('routes pre-connect errors to the connection attempt only', async () => {
     const endpoint = await start();
     server.use((_socket, next) => next(new Error('refused')));

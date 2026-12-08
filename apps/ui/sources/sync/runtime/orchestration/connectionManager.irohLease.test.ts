@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTokenStorageModuleMock } from '@/dev/testkit';
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { IrohError } from '@happier-dev/iroh-native';
 
 function createIrohRuntimeMock() {
@@ -11,6 +12,8 @@ function createIrohRuntimeMock() {
             key: 'test',
             remoteHostId: 'srv_home_a',
             localUrl: 'http://127.0.0.1:46101',
+            runtimeOrigin: 'http://127.0.0.1:46101',
+            release: vi.fn(async () => undefined),
             channelMode: 'loopback-port',
             purpose: 'home',
             status: 'ready',
@@ -96,14 +99,20 @@ function mockProfile(profile: Record<string, unknown> | null): void {
     }));
 }
 
-function mockTokenStorage(credentials: { token: string; secret: string } | null): void {
+function mockTokenStorage(credentials: AuthCredentials | null): () => AuthCredentials | null {
+    let stored = credentials;
     vi.doMock('@/auth/storage/tokenStorage', async (importOriginal) => await createTokenStorageModuleMock({
         importOriginal,
         tokenStorage: {
-            getCredentials: vi.fn(async () => credentials),
-            getCredentialsForServerUrl: vi.fn(async () => credentials),
+            getCredentials: vi.fn(async () => stored),
+            getCredentialsForServerUrl: vi.fn(async () => stored),
+            setCredentialsForServerUrl: vi.fn(async (_url: string, _options: unknown, next: AuthCredentials) => {
+                stored = next;
+                return true;
+            }),
         },
     }));
+    return () => stored;
 }
 
 function mockSyncInfra(): {
@@ -126,7 +135,33 @@ function mockSyncInfra(): {
 }
 
 describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
-    afterEach(() => {
+    it('renews an expired paired app through a native Iroh lease before authenticated use', async () => {
+        const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', exp })).toString('base64url')}.signature`;
+        const expired = token(Math.floor(Date.now() / 1000) - 45 * 86_400);
+        const renewed = token(Math.floor(Date.now() / 1000) + 86_400);
+        mockActiveSnapshot({ serverId: 'srv_home_a', serverUrl: 'https://iroh-home.example.test', kind: 'custom', generation: 42 });
+        mockProfile({ id: 'profile-a', serverIdentityId: 'srv_home_a', serverUrl: 'https://iroh-home.example.test',
+            irohEndpoint: { endpointId: 'endpoint-a', relayUrls: ['https://relay.example.test'] }, connectionDescriptorRevision: 7 });
+        const readStored = mockTokenStorage({ token: expired, refreshCredential: 'hpr1.signin.original' });
+        mockSyncInfra();
+        vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({ getIrohHomeTunnelRuntime: () => irohRuntimeMock }));
+        vi.doMock('@/sync/runtime/nativeLoopbackTunnels/runtime', () => ({
+            startNativeLoopbackTunnelRuntimeAppStateLifecycle: startLifecycleSpy,
+        }));
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async input => new URL(String(input)).pathname === '/v1/auth/refresh-credential'
+            ? Response.json({ token: renewed, refreshCredential: 'hpr1.signin.rotated' })
+            : Response.json({}));
+        const { switchConnectionToActiveServer } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(irohRuntimeMock.ensureHomeTunnel).toHaveBeenNthCalledWith(1,
+            expect.objectContaining({ verification: { kind: 'enrollment' } }));
+        expect(irohRuntimeMock.ensureHomeTunnel).toHaveBeenNthCalledWith(2,
+            expect.objectContaining({ verification: { kind: 'authenticated', token: renewed } }));
+        expect(readStored()?.token).toBe(renewed);
+    });
+    afterEach(async () => {
+        (await import('@/utils/system/runtimeFetch')).resetRuntimeFetch();
         vi.resetModules();
         vi.clearAllMocks();
         irohRuntimeMock.ensureHomeTunnel.mockClear();

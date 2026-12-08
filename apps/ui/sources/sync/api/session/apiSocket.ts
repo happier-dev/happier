@@ -1852,10 +1852,28 @@ class ApiSocket {
 
     private createSocketTransport(target: ReturnType<ApiSocket['readSocketTransportTarget']>) {
         const { transportEndpoint, token, socketRole, carrier, homeCarrier } = target;
+        const config = this.config;
+        const credentials = config?.credentials;
+        const serverId = config?.serverId;
         return createHappierSocket({
             endpoint: transportEndpoint,
             connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
             token,
+            ...(socketRole.clientType === 'user-scoped' && config && credentials && serverId ? {
+                resolveToken: async () => {
+                    const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+                    const current = await refreshStoredCredentialsForServer({
+                        serverUrl: config.endpoint,
+                        serverId,
+                        credentials: { ...credentials, token: config.token },
+                    });
+                    if (!current || this.config !== config || config.isCurrent?.() === false
+                        || !isHomeCredentialCurrent(serverId, { ...credentials, token: config.token })) {
+                        throw createNotAuthenticatedError();
+                    }
+                    return current.token;
+                },
+            } : {}),
             ...socketRole,
             clientPurpose: 'sync',
             authExtras: {

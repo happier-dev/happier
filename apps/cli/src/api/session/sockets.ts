@@ -40,7 +40,7 @@ export function createSessionScopedSocket(opts: { token: string; sessionId: stri
     return createSessionScopedSocketConnection(opts).socket;
 }
 
-export function createUserScopedSocketConnection(opts: { token: string; serverUrl?: string; connectTimeoutMs?: number; authorityCeiling?: 'account_automation'; clientPurpose?: string;
+export function createUserScopedSocketConnection(opts: { token: string; resolveToken?: () => Promise<string>; serverUrl?: string; connectTimeoutMs?: number; authorityCeiling?: 'account_automation'; clientPurpose?: string;
     /** The Account change kinds this connection consumes: its wakes then carry those rows, authorized by the server. */
     accountChangeRows?: readonly ChangeKind[] }): SessionSocketConnection {
     const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
@@ -48,6 +48,7 @@ export function createUserScopedSocketConnection(opts: { token: string; serverUr
     return createHappierSocket({
         endpoint: serverUrl,
         token: opts.token,
+        ...(opts.resolveToken ? { resolveToken: opts.resolveToken } : {}),
         clientType: 'user-scoped',
         clientPurpose: opts.clientPurpose,
         authExtras: {
@@ -62,7 +63,7 @@ export function createUserScopedSocketConnection(opts: { token: string; serverUr
     }) as SessionSocketConnection;
 }
 
-export function createUserScopedSocket(opts: { token: string; serverUrl?: string; accountChangeRows?: readonly ChangeKind[] }): AccountUpdatesSocket {
+export function createUserScopedSocket(opts: { token: string; resolveToken?: () => Promise<string>; serverUrl?: string; accountChangeRows?: readonly ChangeKind[] }): AccountUpdatesSocket {
     const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
     return openAccountUpdatesSocket(`${serverUrl}\n${opts.token}`, bindToHostedSessionScope(() =>
         createUserScopedSocketConnection({ ...opts, serverUrl })));

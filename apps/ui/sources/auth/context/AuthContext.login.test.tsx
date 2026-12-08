@@ -99,6 +99,7 @@ const network = {
     requests: [] as string[],
     beforeDelete: null as ((url: URL) => Promise<void>) | null,
     beforeAccountMode: null as (() => Promise<void>) | null,
+    refreshBootstrap: null as ((headers: Headers) => Response) | null,
     accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
 };
 
@@ -113,6 +114,9 @@ function installHomesNetwork() {
             return Response.json({ success: true });
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        if (url.pathname === '/v1/auth/refresh/bootstrap' && network.refreshBootstrap) {
+            return network.refreshBootstrap(new Headers(init?.headers));
+        }
         if (url.pathname === '/v1/account/encryption') {
             return Response.json({ mode: network.accountCurrentness.mode, updatedAt: 1 });
         }
@@ -197,6 +201,7 @@ describe('AuthContext.login', () => {
         network.requests = [];
         network.beforeDelete = null;
         network.beforeAccountMode = null;
+        network.refreshBootstrap = null;
         network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
         installHomesNetwork();
         setCurrentAuth(null);
@@ -210,6 +215,31 @@ describe('AuthContext.login', () => {
         setCurrentAuth(null);
         vi.unstubAllGlobals();
         desktopEvents.clear();
+    });
+
+    it('stores the refresh credential before a new keyless sign-in completes', async () => {
+        const { refresh: home } = await prepareHomes('refresh');
+        await focusHome(home);
+        const issue = (generation: number) => `hdr.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a',
+            generation, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.sig`;
+        const old = issue(0);
+        const next = issue(1);
+        let bootstrapAuthorization: string | null = null;
+        network.refreshBootstrap = headers => {
+            bootstrapAuthorization = headers.get('Authorization');
+            return Response.json({ token: next, refreshCredential: 'hpr1.sign-in-a.secret' });
+        };
+        const screen = await mountAuth(null);
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials({ token: old })).resolves.toEqual({ kind: 'completed' });
+            });
+            expect(bootstrapAuthorization).toBe(`Bearer ${old}`);
+            await expect(readCredentials(home)).resolves.toMatchObject({ token: next,
+                refreshCredential: 'hpr1.sign-in-a.secret' });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps non-selected Home requests at zero across explicit web bootstrap and sign-in with a historical descriptor endpoint', async () => {

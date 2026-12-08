@@ -3,6 +3,7 @@ import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import type { MachineMetadata } from '@/api/types';
 import { acquireDaemonLock, readStoredCredentials } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
+import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import { logger } from '@/ui/logger';
 import { authAndPrepareDaemonMachineIfNeeded } from '@/ui/auth';
 
@@ -46,7 +47,10 @@ export async function prepareDaemonBootstrapContext(
     const persistedCredentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     await params.prepareServerTransport?.({ persistedCredentials });
 
-    const auth = await authAndPrepareDaemonMachineIfNeeded(persistedCredentials);
+    const currentCredentials = persistedCredentials
+        ? await renewStoredCredentialsForActiveHome().catch(() => persistedCredentials)
+        : null;
+    const auth = await authAndPrepareDaemonMachineIfNeeded(currentCredentials);
     const credentials = auth.credentials;
     let machineId = auth.machineId;
     logger.debug('[DAEMON RUN] Auth and local machine identity preparation complete');

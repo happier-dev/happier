@@ -30,7 +30,8 @@ import {
 } from '@/sync/runtime/homeCarrierPolicy';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
-import type { IrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/types';
+import type { IrohHomeTunnelRuntime, IrohHomeTunnelAcquireInput, IrohHomeRuntimeOriginLease } from '@/sync/runtime/nativeIrohTunnels/types';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshDegradedHomeDescriptor } from './refreshDegradedHomeDescriptor';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
@@ -206,15 +207,61 @@ function startActiveIrohRecoveryLifecycle(runtime: IrohHomeTunnelRuntime): void 
         });
     });
 }
-async function resolveCredentialsForActiveServer(
+export async function resolveCredentialsForActiveServer(
     snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
 ): Promise<AuthCredentials | null> {
-    if (!snapshot.serverUrl) {
+    if (!snapshot.serverUrl || !snapshot.serverId) {
         return await TokenStorage.getCredentials();
     }
-    return await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, {
+    const stored = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, {
         serverId: snapshot.serverId,
     });
+    if (!stored || 'secret' in stored) return stored;
+    const profile = getServerProfileById(snapshot.serverId);
+    const descriptor = profile?.homeConnectionDescriptor;
+    try {
+        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+        return await refreshStoredCredentialsForServer({
+            serverUrl: snapshot.serverUrl,
+            serverId: snapshot.serverId,
+            credentials: stored,
+            request: async (path, init) => {
+                if (!descriptor) return await runtimeFetch(new URL(path, snapshot.serverUrl!).toString(), init);
+                const provisional = await acquireEligibleHomeCarrier({
+                    descriptor,
+                    verification: { kind: 'enrollment' },
+                    acquireNative: acquireNativeHomeTunnel,
+                });
+                try {
+                    if (provisional.kind === 'browser_iroh') {
+                        return await provisional.carrier.request(new URL(path, descriptor.canonicalServerUrl).toString(), init);
+                    }
+                    if (provisional.kind === 'native_iroh') {
+                        return await runtimeFetch(new URL(path, provisional.lease.runtimeOrigin).toString(), init);
+                    }
+                    if (provisional.kind === 'https') {
+                        return await runtimeFetch(new URL(path, provisional.runtimeOrigin).toString(), init);
+                    }
+                    throw new ServerScopedTransportUnavailableError();
+                } finally {
+                    if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
+                        await provisional.release().catch(() => undefined);
+                    }
+                }
+            },
+        }) ?? stored;
+    } catch {
+        // The bearer remains held for a later renewal; a transient carrier or
+        // Home failure must not discard the separate refresh credential.
+        return stored;
+    }
+}
+
+async function acquireNativeHomeTunnel(input: IrohHomeTunnelAcquireInput): Promise<IrohHomeRuntimeOriginLease> {
+    startNativeLoopbackTunnelRuntimeAppStateLifecycle();
+    const irohRuntime = getIrohHomeTunnelRuntime();
+    startActiveIrohRecoveryLifecycle(irohRuntime);
+    return await irohRuntime.ensureHomeTunnel(input);
 }
 
 function isActiveSwitchTargetCurrent(
@@ -348,15 +395,8 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         verification: { kind: 'authenticated', token },
         credentials,
         ...(onReadyLease ? { onReadyLease } : {}),
-        acquireNative: async (input) => {
-            // The focused lifecycle retains its established publication and
-            // recovery duties; the shared primitive decides only which carrier
-            // is eligible and whether HTTPS fallback is allowed.
-            startNativeLoopbackTunnelRuntimeAppStateLifecycle();
-            const irohRuntime = getIrohHomeTunnelRuntime();
-            startActiveIrohRecoveryLifecycle(irohRuntime);
-            return await irohRuntime.ensureHomeTunnel(input);
-        },
+        // The focused lifecycle retains publication and recovery duties.
+        acquireNative: acquireNativeHomeTunnel,
     });
     onCarrierVerdict?.(acquired);
     if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {

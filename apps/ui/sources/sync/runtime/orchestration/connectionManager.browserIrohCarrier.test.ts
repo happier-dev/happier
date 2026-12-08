@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTokenStorageModuleMock } from '@/dev/testkit';
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { IrohError } from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
@@ -56,10 +57,13 @@ function mockEnvironment(options: Readonly<{
     profile?: Record<string, unknown> | null;
     browserHost?: boolean;
     snapshot?: Record<string, unknown>;
+    credentials?: Readonly<{ token: string; refreshCredential?: string }>;
 }> = {}): Readonly<{
     syncSwitchServer: ReturnType<typeof vi.fn>;
     retryNow: ReturnType<typeof vi.fn>;
+    readCredentials: () => AuthCredentials;
 }> {
+    let storedCredentials: AuthCredentials = options.credentials ?? { token: 'home-token', secret: 'home-secret' };
     const snapshot = options.snapshot ?? {
         serverId: 'srv_home_a',
         serverUrl: CANONICAL_URL,
@@ -91,8 +95,12 @@ function mockEnvironment(options: Readonly<{
     vi.doMock('@/auth/storage/tokenStorage', async (importOriginal) => await createTokenStorageModuleMock({
         importOriginal,
         tokenStorage: {
-            getCredentials: vi.fn(async () => ({ token: 'home-token', secret: 'home-secret' })),
-            getCredentialsForServerUrl: vi.fn(async () => ({ token: 'home-token', secret: 'home-secret' })),
+            getCredentials: vi.fn(async () => storedCredentials),
+            getCredentialsForServerUrl: vi.fn(async () => storedCredentials),
+            setCredentialsForServerUrl: vi.fn(async (_url: string, _options: unknown, credentials: AuthCredentials) => {
+                storedCredentials = credentials;
+                return true;
+            }),
         },
     }));
     const syncSwitchServer = vi.fn(async () => {});
@@ -119,7 +127,7 @@ function mockEnvironment(options: Readonly<{
         >();
         return { ...actual, acquireBrowserIrohHomeCarrier: acquireBrowserCarrierSpy };
     });
-    return { syncSwitchServer, retryNow };
+    return { syncSwitchServer, retryNow, readCredentials: () => storedCredentials };
 }
 
 afterEach(() => {
@@ -146,6 +154,46 @@ async function serveDeclaredHome(serverIdentityId: string | null): Promise<Array
 }
 
 describe('focused-Home browser Iroh carrier selection', () => {
+    it('claims a refresh credential for a paired app over its sole Iroh carrier on first use', async () => {
+        const issue = (generation: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a',
+            generation })).toString('base64url')}.signature`;
+        const old = issue(0);
+        const renewed = issue(1);
+        const enrollment = { ...createBrowserCarrier('enrollment-lease'),
+            request: vi.fn(async () => Response.json({ token: renewed, refreshCredential: 'hpr1.signin.first' })) };
+        const authenticated = createBrowserCarrier('authenticated-lease');
+        acquireBrowserCarrierSpy.mockImplementation(async request => request.purpose === 'enrollment' ? enrollment : authenticated);
+        const { readCredentials } = mockEnvironment({ credentials: { token: old } });
+        const { switchConnectionToActiveServer } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(enrollment.request).toHaveBeenCalledWith(
+            `${CANONICAL_URL}/v1/auth/refresh/bootstrap`, expect.objectContaining({ method: 'POST' }),
+        );
+        expect(readCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.signin.first' });
+    });
+    it('renews a 45-day dormant paired app through the sole Iroh carrier before authenticated publication', async () => {
+        const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', exp })).toString('base64url')}.signature`;
+        const expired = token(Math.floor(Date.now() / 1000) - 45 * 86_400);
+        const renewed = token(Math.floor(Date.now() / 1000) + 86_400);
+        const enrollment = { ...createBrowserCarrier('enrollment-lease'),
+            request: vi.fn(async () => Response.json({ token: renewed, refreshCredential: 'hpr1.signin.rotated' })) };
+        const authenticated = createBrowserCarrier('authenticated-lease');
+        acquireBrowserCarrierSpy.mockImplementation(async request => request.purpose === 'enrollment' ? enrollment : authenticated);
+        const { readCredentials, syncSwitchServer } = mockEnvironment({
+            credentials: { token: expired, refreshCredential: 'hpr1.signin.original' },
+        });
+        const { switchConnectionToActiveServer } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(enrollment.request).toHaveBeenCalledWith(
+            `${CANONICAL_URL}/v1/auth/refresh-credential`, expect.objectContaining({ method: 'POST' }),
+        );
+        expect(enrollment.release).toHaveBeenCalled();
+        expect(acquireBrowserCarrierSpy).toHaveBeenCalledWith(expect.objectContaining({
+            purpose: 'authenticated_home', credentials: expect.objectContaining({ token: renewed }),
+        }));
+        expect(readCredentials().token).toBe(renewed);
+        expect(syncSwitchServer).toHaveBeenCalled();
+    });
     it('releases the focused Iroh carrier and reselects HTTPS when this device switches to Standard only', async () => {
         const carrier = createBrowserCarrier('browser-lease-before-policy-change');
         acquireBrowserCarrierSpy.mockResolvedValue(carrier);

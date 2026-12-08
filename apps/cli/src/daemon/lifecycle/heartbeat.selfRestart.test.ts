@@ -39,6 +39,8 @@ import { projectPath } from '@/projectPath';
 import { readDaemonState } from '@/persistence';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
 import { spawnSleepyDetachedProcess } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { isPidPresent } from '@happier-dev/cli-common/process';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('startDaemonHeartbeatLoop daemon self-restart', () => {
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
@@ -68,6 +70,41 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
     }
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('requests a credential handoff while an active runner remains alive', async () => {
+    happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-renew-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    mkdirSync(join(happyHomeDir, 'logs'), { recursive: true });
+    vi.resetModules();
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation(((handler: () => Promise<void>) => {
+      tick = handler;
+      return 1 as unknown as NodeJS.Timeout;
+    }) as typeof setInterval);
+    installVersion(happyHomeDir, '1.0.0');
+    const activeRunner = spawnSleepyDetachedProcess();
+    const trackingKey = legacyPidSessionTrackingKey(activeRunner.pid);
+    const trackedSessionsByKey = new Map([[trackingKey, { trackingKey, startedBy: 'daemon' as const, pid: activeRunner.pid }]]);
+    const requestSelfRestart = vi.fn(async () => ({ status: 'replacement_not_confirmed' as const }));
+    try {
+      const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+      startDaemonHeartbeatLoop({
+        trackedSessionsByKey, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        getApiMachineForSessions: () => null,
+        fileState: { pid: process.pid, httpPort: 8765, startedAt: Date.now(), startedWithCliVersion: '1.0.0',
+          runtimeId: 'runtime-renew' },
+        currentCliVersion: '1.0.0',
+        renewCredentials: async () => true,
+        requestSelfRestart,
+      });
+      expect(tick).toBeTypeOf('function');
+      await tick!();
+      expect(requestSelfRestart).toHaveBeenCalledOnce();
+      expect(isPidPresent(activeRunner.pid)).toBe(true);
+    } finally {
+      await activeRunner.kill();
+    }
   });
 
   it('uses the daemon startup budget for replacement verification by default', async () => {

@@ -870,6 +870,7 @@ export type AccountDirectoryCredentialRetention = Readonly<{
 const CredentialStringSchema = z.string().check(z.minLength(1), z.refine((value) => value.trim() === value));
 const AuthCredentialsSchema = z.pipe(z.strictObject({
     token: CredentialStringSchema,
+    refreshCredential: z.optional(CredentialStringSchema),
     secret: z.optional(CredentialStringSchema),
     recoveryLocator: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))),
     legacyContentKey: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))),
@@ -893,12 +894,13 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
     }
 })), z.transform((record): AuthCredentials => {
     const custody = record.custody ? { custody: record.custody } : {};
+    const refresh = record.refreshCredential ? { refreshCredential: record.refreshCredential } : {};
     return record.secret !== undefined
-        ? { token: record.token, secret: record.secret, ...custody,
+        ? { token: record.token, secret: record.secret, ...refresh, ...custody,
             ...(record.recoveryLocator ? { recoveryLocator: record.recoveryLocator } : {}),
             ...(record.legacyContentKey ? { legacyContentKey: record.legacyContentKey } : {}) }
-        : record.encryption !== undefined ? { token: record.token, encryption: record.encryption, ...custody }
-            : { token: record.token };
+        : record.encryption !== undefined ? { token: record.token, encryption: record.encryption, ...refresh, ...custody }
+            : { token: record.token, ...refresh };
 }));
 const StoredAuthCredentialsSchema = createStoredReadSchema(AuthCredentialsSchema);
 
@@ -2004,6 +2006,7 @@ function parseCredentialsRaw(raw: string | null): AuthCredentials | null {
 
 export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCredentials): boolean {
     if (!left || left.token !== right.token) return false;
+    if (left.refreshCredential !== right.refreshCredential) return false;
     if (readAccountE2eeCustody(left) !== readAccountE2eeCustody(right)) return false;
     if (isLegacyAuthCredentials(left) || isLegacyAuthCredentials(right)) {
         return isLegacyAuthCredentials(left)

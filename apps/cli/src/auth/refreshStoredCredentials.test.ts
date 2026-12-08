@@ -1,0 +1,89 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stat } from 'node:fs/promises';
+import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+
+const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired-terminal', exp })).toString('base64url')}.signature`;
+
+describe('stored CLI refresh credential', () => {
+  const env = snapshotEnvValues(['HAPPIER_HOME_DIR']);
+  let home: string;
+  beforeEach(async () => {
+    home = await createTempDir('happier-cli-renew-');
+    applyEnvValues({ HAPPIER_HOME_DIR: home });
+    vi.resetModules();
+  });
+  afterEach(async () => {
+    restoreEnvValues(env);
+    vi.resetModules();
+    await removeTempDir(home);
+  });
+
+  it('silently rotates a paired daemon after 60 days and preserves its private file', async () => {
+    const { configuration } = await import('@/configuration');
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const old = token(Math.floor(Date.now() / 1000) - 60 * 24 * 60 * 60);
+    const next = token(Math.floor(Date.now() / 1000) + 24 * 60 * 60);
+    await writeCredentialsTokenOnly({ token: old, refreshCredential: 'hpr1.signin.old' });
+    const requests: Array<{ path: string; headers: Headers; body: unknown }> = [];
+    const result = await renewStoredCredentialsForActiveHome({
+      request: async (path, init) => {
+        requests.push({ path, headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+        return Response.json({ token: next, refreshCredential: 'hpr1.signin.next' });
+      },
+    });
+    expect(result?.token).toBe(next);
+    expect(requests).toMatchObject([{ path: '/v1/auth/refresh-credential', body: { refreshCredential: 'hpr1.signin.old' } }]);
+    expect(requests[0]?.headers.has('Authorization')).toBe(false);
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: next, refreshCredential: 'hpr1.signin.next',
+      encryption: null, credentialProvenance: 'stored_session' });
+    if (process.platform !== 'win32') expect((await stat(configuration.privateKeyFile)).mode & 0o077).toBe(0);
+  });
+
+  it('does not replace a newer credential committed while a refresh request is in flight', async () => {
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const old = token(Math.floor(Date.now() / 1000) - 60);
+    const other = token(Math.floor(Date.now() / 1000) + 3600);
+    await writeCredentialsTokenOnly({ token: old, refreshCredential: 'hpr1.signin.old' });
+    const result = await renewStoredCredentialsForActiveHome({ request: async () => {
+      await writeCredentialsTokenOnly({ token: other, refreshCredential: 'hpr1.signin.other' });
+      return Response.json({ token: token(Math.floor(Date.now() / 1000) + 86400), refreshCredential: 'hpr1.signin.stale' });
+    } });
+    expect(result?.token).toBe(other);
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: other, refreshCredential: 'hpr1.signin.other' });
+  });
+
+  it('claims a separate refresh credential from a still-valid paired bearer on first use', async () => {
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const old = token(Math.floor(Date.now() / 1000) + 3600);
+    const next = token(Math.floor(Date.now() / 1000) + 86400);
+    await writeCredentialsTokenOnly({ token: old });
+    let authorization: string | null = null;
+    const result = await renewStoredCredentialsForActiveHome({ request: async (path, init) => {
+      expect(path).toBe('/v1/auth/refresh/bootstrap');
+      authorization = new Headers(init.headers).get('Authorization');
+      return Response.json({ token: next, refreshCredential: 'hpr1.signin.first' });
+    } });
+    expect(authorization).toBe(`Bearer ${old}`);
+    expect(result?.refreshCredential).toBe('hpr1.signin.first');
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: next, refreshCredential: 'hpr1.signin.first' });
+  });
+  it('lets a live Session reuse its rotated sign-in without adopting another Account', async () => {
+    const { writeCredentialsTokenOnly } = await import('@/persistence');
+    const { createAccountSessionClientTransport } = await import('@/api/client/createAccountSessionClientTransport');
+    const issue = (subject: string, signInId: string, generation: number) => `e30.${Buffer.from(JSON.stringify({ sub: subject,
+      sid: signInId, generation, session: 'paired-terminal', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`;
+    const original = issue('account-a', 'sign-in-a', 0);
+    const rotated = issue('account-a', 'sign-in-a', 1);
+    const other = issue('account-b', 'sign-in-b', 0);
+    await writeCredentialsTokenOnly({ token: original, refreshCredential: 'hpr1.signin.first' });
+    const transport = createAccountSessionClientTransport(original);
+    await writeCredentialsTokenOnly({ token: rotated, refreshCredential: 'hpr1.signin.next' });
+    await expect(transport.resolveToken?.()).resolves.toBe(rotated);
+    await writeCredentialsTokenOnly({ token: other, refreshCredential: 'hpr1.other' });
+    await expect(transport.resolveToken?.()).resolves.toBe(original);
+  });
+});

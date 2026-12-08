@@ -75,6 +75,62 @@ async function restorePreparedSocketHome() {
 }
 
 describe('serverFetch auth invalidation', () => {
+    it('renews an expiring bearer before a non-idempotent write is issued', async () => {
+        const parts = rejectedToken.split('.');
+        const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
+        const expiring = `${parts[0]}.${Buffer.from(JSON.stringify({ ...payload,
+            exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url')}.${parts[2]}`;
+        await TokenStorage.setCredentials({ token: expiring, refreshCredential: 'hpr1.signin.secret' });
+        const requests: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            requests.push(path);
+            if (path === '/v1/auth/refresh-credential') {
+                return Response.json({ token: replacementToken, refreshCredential: 'hpr1.signin.next' });
+            }
+            return new Response(null, { status: new Headers(init?.headers).get('authorization')
+                === `Bearer ${replacementToken}` ? 200 : 401 });
+        });
+        const { serverFetch } = await import('./client');
+        expect((await serverFetch('/v1/account/settings', { method: 'POST', body: '{}' })).status).toBe(200);
+        expect(requests).toEqual(['/v1/auth/refresh-credential', '/v1/account/settings']);
+        expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken,
+            refreshCredential: 'hpr1.signin.next' });
+    });
+    it('renews a paired device on 401 before removing its sign-in', async () => {
+        await TokenStorage.setCredentials({ token: rejectedToken, refreshCredential: 'hpr1.signin.secret' });
+        const requests: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            requests.push(path);
+            if (path === '/v1/auth/refresh-credential') return Response.json({ token: replacementToken, refreshCredential: 'hpr1.signin.new-secret' });
+            return new Response(null, { status: new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}` ? 200 : 401 });
+        });
+        const { serverFetch } = await import('./client');
+        expect((await serverFetch('/v1/machines')).status).toBe(200);
+        expect(requests).toEqual(['/v1/machines', '/v1/auth/refresh-credential', '/v1/machines']);
+        expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken, refreshCredential: 'hpr1.signin.new-secret' });
+        expect(events).toEqual([]);
+    });
+    it('retains the refresh credential when renewal is temporarily unavailable', async () => {
+        const credentials = { token: rejectedToken, refreshCredential: 'hpr1.signin.secret' };
+        await TokenStorage.setCredentials(credentials);
+        setRuntimeFetch(async (input) => {
+            const path = new URL(String(input)).pathname;
+            if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/auth/refresh-credential') return new Response(null, { status: 503 });
+            return new Response(null, { status: 401 });
+        });
+        const { serverFetch } = await import('./client');
+        expect((await serverFetch('/v1/machines')).status).toBe(401);
+        expect(await TokenStorage.getCredentials()).toEqual(credentials);
+        expect(events).toEqual([]);
+    });
     it.each([
         { transport: 'endpoint', recoverStoredCredentials: true },
         { transport: 'endpoint', recoverStoredCredentials: false },

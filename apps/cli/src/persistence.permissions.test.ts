@@ -47,15 +47,18 @@ describe('persistence file permissions (posix)', () => {
 
   it('persists and reads token-only credentials without Account encryption material', async () => {
     if (process.platform === 'win32') return;
+    const { configuration } = await import('@/configuration');
     const { writeCredentialsTokenOnly, readStoredCredentials } = await import('@/persistence');
 
-    await writeCredentialsTokenOnly({ token: 'plain-account-token' });
+    await writeCredentialsTokenOnly({ token: 'plain-account-token', refreshCredential: 'hpr1.sign-in.random-secret' });
 
     await expect(readStoredCredentials()).resolves.toEqual({
       token: 'plain-account-token',
+      refreshCredential: 'hpr1.sign-in.random-secret',
       encryption: null,
       credentialProvenance: 'stored_session',
     });
+    expect((await stat(configuration.privateKeyFile)).mode & 0o077).toBe(0);
   });
 
   it('writes daemon state with no group/other permissions', async () => {

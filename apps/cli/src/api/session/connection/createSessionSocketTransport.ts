@@ -16,6 +16,7 @@ import {
 
 export function createSessionSocketTransport(params: Readonly<{
     token: string;
+    resolveToken?: () => Promise<string>;
     sessionId: string;
     machineId?: string;
     serverUrl?: string;
@@ -36,6 +37,7 @@ export function createSessionSocketTransport(params: Readonly<{
     const { socket: sharedSocket, transport: socketTransport } = createHappierSocket({
         endpoint: serverUrl,
         token: params.token,
+        ...(params.resolveToken ? { resolveToken: params.resolveToken } : {}),
         clientType: 'session-scoped',
         sessionId: params.sessionId,
         ...(params.machineId ? { machineId: params.machineId } : {}),
@@ -54,7 +56,7 @@ export function createSessionSocketTransport(params: Readonly<{
             if (params.accessKeyBinding !== 'preestablished') {
                 await ensureSessionMachineAccessKeyBinding({
                     serverUrl,
-                    token: params.token,
+                    token: params.resolveToken ? await params.resolveToken() : params.token,
                     sessionId: params.sessionId,
                     machineId: params.machineId,
                 });

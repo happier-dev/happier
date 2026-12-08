@@ -641,6 +641,7 @@ export async function updateSettings(
 
 const credentialsSchema = lazyZodSchema(() => z.object({
   token: z.optional(z.string()),
+  refreshCredential: z.optional(z.string()),
   secret: z.nullish(z.string().check(z.base64())), // Legacy
   recoveryLocator: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
   legacyContentKey: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
@@ -691,6 +692,7 @@ type CredentialProvenanceMarker = Readonly<{
 
 export type Credentials = CredentialProvenanceMarker & {
   token: string,
+  refreshCredential?: string,
   encryption: AccountEncryptionCredentials,
   /**
    * Only this computer's explicit custody write bound to the expected
@@ -702,6 +704,7 @@ export type Credentials = CredentialProvenanceMarker & {
 
 export type TokenOnlyCredentials = CredentialProvenanceMarker & {
   token: string;
+  refreshCredential?: string;
   encryption: null;
 }
 
@@ -774,9 +777,11 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
             recoveryLocator: decodeBase64(credentials.rotatedContent.recoveryLocator) }
         : null;
   return encryption
-    ? { token: credentials.token, encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
+    ? { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+        encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
         credentialProvenance: 'stored_session' }
-    : { token: credentials.token, encryption: null, credentialProvenance: 'stored_session' };
+    : { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+        encryption: null, credentialProvenance: 'stored_session' };
 }
 
 /** Any in-hand credential: custody is read from what the caller holds, not from disk. */
@@ -825,23 +830,24 @@ export async function writeAccountE2eeCustodyForServerId(
 
 export function encodeStoredCredentials(credentials: StoredCredentials): z.infer<typeof credentialsSchema> & Pick<StoredCredentials, 'token'> {
   const custody = credentials.encryption && credentials.accountE2eeCustody === 'historical' ? { custody: 'historical' as const } : {};
+  const refresh = credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {};
   if (credentials.encryption?.type === 'rotatedContent') {
     return { token: credentials.token, rotatedContent: {
       contentRoot: encodeBase64(credentials.encryption.contentRoot),
       recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator),
-    }, ...custody };
+    }, ...refresh, ...custody };
   }
   return credentials.encryption?.type === 'legacy'
     ? { token: credentials.token, secret: encodeBase64(credentials.encryption.secret),
         ...(credentials.encryption.recoveryLocator ? { recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator),
           ...(credentials.encryption.legacyContentKey ? { legacyContentKey: encodeBase64(credentials.encryption.legacyContentKey) } : {}) } : {}),
-        ...custody }
+        ...refresh, ...custody }
     : credentials.encryption?.type === 'dataKey'
       ? { token: credentials.token, encryption: {
           publicKey: encodeBase64(credentials.encryption.publicKey), machineKey: encodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: encodeBase64(credentials.encryption.contentRoot) } : {}),
-        }, ...custody }
-      : { token: credentials.token };
+        }, ...refresh, ...custody }
+      : { token: credentials.token, ...refresh };
 }
 
 /**
@@ -883,7 +889,8 @@ export function sameStoredCredentials(
   left: StoredCredentials,
   right: StoredCredentials | null | undefined,
 ): boolean {
-  if (!right || left.token !== right.token || left.credentialProvenance !== right.credentialProvenance) return false;
+  if (!right || left.token !== right.token || left.refreshCredential !== right.refreshCredential
+    || left.credentialProvenance !== right.credentialProvenance) return false;
   if (left.requesterSessionCredentialScope?.serverId !== right.requesterSessionCredentialScope?.serverId
     || left.requesterSessionCredentialScope?.serverHttpBaseUrl !== right.requesterSessionCredentialScope?.serverHttpBaseUrl) return false;
   if (left.encryption === null || right.encryption === null) return left.encryption === right.encryption;
@@ -1119,11 +1126,13 @@ async function readStoredProfileCredentials(serverIdRaw: string, purpose: Stored
   return await readStoredProfileCredentialFile(serverId, primaryPath, purpose);
 }
 
-export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string, recoveryLocator?: Uint8Array, legacyContentKey?: Uint8Array }): Promise<void> {
+export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string, refreshCredential?: string, recoveryLocator?: Uint8Array, legacyContentKey?: Uint8Array }): Promise<void> {
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token: credentials.token, encryption: { type: 'legacy', secret: credentials.secret,
+    await writeProfileCredentialFile(path, { token: credentials.token,
+      ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+      encryption: { type: 'legacy', secret: credentials.secret,
       ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator,
         ...(credentials.legacyContentKey ? { legacyContentKey: credentials.legacyContentKey } : {}) } : {}) } });
     await removeMigratedCloudCredentials(serverId, path);
@@ -1135,13 +1144,15 @@ export async function writeCredentialsDataKey(credentials: {
   machineKey: Uint8Array;
   contentRoot?: Uint8Array;
   token: string;
+  refreshCredential?: string;
 }): Promise<void> {
-  const { token, ...material } = credentials;
+  const { token, refreshCredential, ...material } = credentials;
   if (material.contentRoot && material.contentRoot.length !== 32) throw new Error('Invalid Account content root length');
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token, encryption: { ...material, type: 'dataKey' } });
+    await writeProfileCredentialFile(path, { token, ...(refreshCredential ? { refreshCredential } : {}),
+      encryption: { ...material, type: 'dataKey' } });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }
@@ -1173,33 +1184,34 @@ export type TokenOnlyCredentialRefreshOptions = Readonly<{ previousAccountId?: s
 
 export async function prepareCredentialsTokenOnlyForServerId(
   serverIdRaw: string,
-  credentials: Readonly<{ token: string }>,
+  credentials: Readonly<{ token: string; refreshCredential?: string }>,
   options: TokenOnlyCredentialRefreshOptions = {},
 ): Promise<StoredCredentials> {
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
+  const refresh = credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {};
   if (!isServerIdFilesystemSafe(serverId) || !token) throw new Error('Invalid server credential target.');
   const accountId = decodeJwtPayload(token)?.sub;
   const primaryPath = join(configuration.serversDir, serverId, 'access.key');
   const path = existsSync(primaryPath) ? primaryPath
     : serverId === 'cloud' && existsSync(configuration.legacyPrivateKeyFile) ? configuration.legacyPrivateKeyFile : null;
-  if (!path) return { token, encryption: null };
+  if (!path) return { token, ...refresh, encryption: null };
   // A failed storage read must not silently erase the retained key.
   const raw = await readFile(path, 'utf8');
   let value: unknown;
-  try { value = JSON.parse(raw); } catch { return { token, encryption: null }; }
+  try { value = JSON.parse(raw); } catch { return { token, ...refresh, encryption: null }; }
   const parsed = credentialsSchema.safeParse(value);
-  if (!parsed.success) return { token, encryption: null };
+  if (!parsed.success) return { token, ...refresh, encryption: null };
   const previous = parsed.data;
   const retained = decodeStoredCredentials({ ...previous, token });
-  if (!retained?.encryption) return { token, encryption: null };
+  if (!retained?.encryption) return { token, ...refresh, encryption: null };
   const encryption = retained.encryption;
   if (encryption.type === 'legacy') {
-    if (encryption.secret.length !== 32) return { token, encryption: null };
+    if (encryption.secret.length !== 32) return { token, ...refresh, encryption: null };
   } else if (encryption.type === 'dataKey') {
-    if (encryption.machineKey.length !== 32 || encryption.publicKey.length !== 32) return { token, encryption: null };
+    if (encryption.machineKey.length !== 32 || encryption.publicKey.length !== 32) return { token, ...refresh, encryption: null };
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(encryption.machineKey).publicKey;
-    if (!sameCredentialBytes(publicKey, encryption.publicKey)) return { token, encryption: null };
+    if (!sameCredentialBytes(publicKey, encryption.publicKey)) return { token, ...refresh, encryption: null };
   }
   const previousAccountId = previous.token === undefined
     ? options.previousAccountId !== undefined ? options.previousAccountId
@@ -1209,15 +1221,15 @@ export async function prepareCredentialsTokenOnlyForServerId(
     || typeof previousAccountId !== 'string' || !previousAccountId.trim()) {
     throw new HistoricalEncryptionIdentityUnavailableError();
   }
-  if (previousAccountId.trim() !== accountId.trim()) return { token, encryption: null };
+  if (previousAccountId.trim() !== accountId.trim()) return { token, ...refresh, encryption: null };
   // A keyless sign-in to the same Account keeps the keys and their custody:
   // an active pin stays active (a Home steering a keyless flow must not
   // reclassify it); only writeAccountE2eeCustodyForServerId does that.
-  return { token, encryption, ...(previous.custody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {}) };
+  return { token, ...refresh, encryption, ...(previous.custody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {}) };
 }
 
 export async function writeCredentialsTokenOnly(
-  credentials: { token: string },
+  credentials: { token: string; refreshCredential?: string },
   options: TokenOnlyCredentialRefreshOptions = {},
 ): Promise<void> {
   await ensureHappyHomeDirExists();
@@ -1231,7 +1243,7 @@ export async function writeCredentialsTokenOnly(
 /** Refresh a profile bearer, preserving genuine same-Account key material and its custody. */
 export async function writeCredentialsTokenOnlyForServerId(
   serverIdRaw: string,
-  credentials: Readonly<{ token: string }>,
+  credentials: Readonly<{ token: string; refreshCredential?: string }>,
   options: TokenOnlyCredentialRefreshOptions = {},
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
@@ -1249,6 +1261,21 @@ export async function writeStoredCredentialsForServerId(
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
   await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(path, { ...credentials, token }));
+}
+
+/** Rotate one stored sign-in only while its exact token and refresh credential still match. */
+export async function replaceStoredCredentialsForServerIdIfCurrent(
+  serverIdRaw: string,
+  expected: StoredCredentials,
+  replacement: StoredCredentials,
+): Promise<StoredCredentials | null> {
+  const serverId = String(serverIdRaw ?? '').trim();
+  return await withProfileCredentialMutation(serverId, async (path) => {
+    const current = await readStoredProfileCredentialFile(serverId, path, 'custody');
+    if (!sameStoredCredentials(expected, current)) return current;
+    await writeProfileCredentialFile(path, replacement);
+    return replacement;
+  });
 }
 
 export async function removeStoredCredentialsForServerId(serverIdRaw: string): Promise<void> {

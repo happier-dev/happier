@@ -24,6 +24,24 @@ vi.mock('socket.io-client', () => ({
 }));
 
 describe('createSessionSocketTransport', () => {
+    it('uses the renewed bearer for AccessKey binding and a reconnected Session socket', async () => {
+        const socket = createApiSessionSocketStub();
+        bindApiSessionSocketMock(mockIo, socket);
+        vi.mocked(axios.get).mockReset();
+        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { accessKey: { id: 'existing-key' } } } as never);
+        let currentToken = 'rotated';
+        const { createSessionSocketTransport } = await import('./createSessionSocketTransport');
+        const { transport } = createSessionSocketTransport({ token: 'first', sessionId: 'live', machineId: 'machine',
+            serverUrl: 'http://127.0.0.1:4321', resolveToken: async () => currentToken });
+        await transport.connect();
+        await transport.disconnect({ intentional: true });
+        currentToken = 'later';
+        await transport.connect();
+        expect(vi.mocked(axios.get).mock.calls.at(-1)?.[1]).toMatchObject({
+            headers: { Authorization: 'Bearer rotated' },
+        });
+        expect((socket as typeof socket & { auth?: unknown }).auth).toMatchObject({ token: 'later' });
+    });
     it('retains the Account transport Session proxy when a callback creates its socket outside scope', async () => {
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
         const transports = await Promise.all(['http://proxy-a.test:8080', 'http://proxy-b.test:8080'].map((proxy, index) =>

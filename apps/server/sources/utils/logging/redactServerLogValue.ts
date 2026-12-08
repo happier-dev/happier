@@ -1,4 +1,5 @@
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 const REDACTED = '[redacted]';
 const CREDENTIAL_KEY_VARIANTS = [
@@ -48,7 +49,8 @@ function isCredentialKey(key: string): boolean {
 }
 
 export function redactServerLogText(text: string): string {
-    return text.includes('/') ? redactPublicShareCapabilityUrl(text) : text;
+    const withRefreshRedacted = text.includes('hpr1.') ? redactBugReportSensitiveText(text) : text;
+    return withRefreshRedacted.includes('/') ? redactPublicShareCapabilityUrl(withRefreshRedacted) : withRefreshRedacted;
 }
 
 export function isPlainLogRecord(value: unknown): value is Record<string, unknown> {

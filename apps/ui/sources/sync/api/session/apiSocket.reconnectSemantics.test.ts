@@ -528,6 +528,32 @@ describe('apiSocket reconnect semantics', () => {
         expect(socket.connected).toBe(false);
     });
 
+    it('renews an expiring Account bearer before reconnecting its live socket', async () => {
+        const accessToken = (exp: number, signature: string) => `e30.${Buffer.from(JSON.stringify({
+            sub: 'account-a', sid: 'sign-in-a', exp, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.${signature}`;
+        const initialTime = Date.now();
+        const oldToken = accessToken(Math.floor(initialTime / 1000) + 60 * 60, 'old');
+        const newToken = accessToken(Math.floor(initialTime / 1000) + 24 * 60 * 60, 'new');
+        const initialCredentials = { token: oldToken, refreshCredential: 'old-refresh' };
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint,
+            { serverId: 'refresh-home' }, initialCredentials)).toBe(true);
+        setRuntimeFetch(async (url) => new URL(String(url)).pathname === '/v1/auth/refresh-credential'
+            ? Response.json({ token: newToken, refreshCredential: 'new-refresh' })
+            : Response.json({}));
+        const { apiSocket, socket } = await boot({ serverId: 'refresh-home', credentials: initialCredentials });
+        await connect(socket);
+        vi.spyOn(Date, 'now').mockReturnValue(initialTime + 56 * 60_000);
+        apiSocket.disconnect();
+        const next = createSocketIoBoundaryStub(); ioSpy.mockReturnValue(next.socket);
+        apiSocket.connect(); await connect(next.socket);
+        expect((next.socket as typeof next.socket & { auth?: { token?: string } }).auth?.token).toBe(newToken);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: 'refresh-home' }))
+            .toMatchObject({ token: newToken, refreshCredential: 'new-refresh' });
+    });
+
     it('rejects Session RPC before emission when reachability is auth_failed', async () => {
         const { apiSocket, socket } = await boot(); await connect(socket); emitReachability('auth_failed');
         const { readRpcRequestDisposition } = await import('@happier-dev/sync-client');

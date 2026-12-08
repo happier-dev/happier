@@ -7929,6 +7929,16 @@ the server starts. Use distinct secrets for auth signing and storage sealing,
 including retained keys. Self-hosted Homes can continue to use legacy
 master-secret protection and get a startup warning when either keyring is absent.
 
+Paired and keyless sign-ins can upgrade an active bearer once through the Home's
+refresh bootstrap route. Thereafter, the device stores a separate opaque refresh
+credential and uses it to renew a 24-hour access token without a sign-in screen.
+`AccountSignIn` stores only the credential digest, generation, recent retired
+digests, and a sealed copy of the current credential for a 60-second lost-response
+retry. The sealed copy uses the storage keyring and is cleared after the grace
+window. Reusing a retired credential outside that window revokes the sign-in;
+an unknown credential does not. A sign-in unused for one year must authenticate
+again. Existing bearers remain accepted during the upgrade window.
+
 In 0.3 development, Direct Team recipient material for plain Accounts uses the
 same credential sealing setting and storage owner as Saved Secrets. The at-rest
 key binds the material to its resource, recipient Account, and source member.

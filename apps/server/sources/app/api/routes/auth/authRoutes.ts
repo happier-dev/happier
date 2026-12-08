@@ -2,6 +2,7 @@ import { registerAccountSignInRoutes } from "./registerAccountSignInRoutes";
 import { type Fastify } from "../../types";
 import { registerTerminalAuthRequestRoutes } from "./registerTerminalAuthRequestRoutes";
 import { registerAccountAuthRoutes } from "./registerAccountAuthRoutes";
+import { registerRefreshCredentialRoute } from './registerRefreshCredentialRoute';
 import { registerPairingAuthRoutes } from "./registerPairingAuthRoutes";
 import { registerApiTokenIntrospectionRoute } from "./registerApiTokenIntrospectionRoute";
 import { registerAccountApiTokenManagementRoutes } from "./registerAccountApiTokenManagementRoutes";
@@ -76,6 +77,7 @@ export function authRoutes(app: Fastify, params: Readonly<{
     }
     registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy, isTerminalAuthExpired });
     registerAccountAuthRoutes(app);
+    registerRefreshCredentialRoute(app);
     registerPairingAuthRoutes(app);
     registerHomeLoginApprovalRoutes(app);
     registerHomeLoginRoute(app, {

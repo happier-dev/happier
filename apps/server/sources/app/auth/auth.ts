@@ -1,5 +1,6 @@
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
+import { issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
@@ -145,6 +146,7 @@ type OAuthStatePayload = Readonly<{
 type DecodedAuthToken = Readonly<{
     userId: string;
     extras?: unknown;
+    expiresAt?: number;
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
     signInId?: string;
@@ -1467,6 +1469,34 @@ class AuthModule {
         extras: unknown | undefined,
         options: CreateTokenOptions,
     ): Promise<string> {
+        return (await this.createTokenInternalInTx(tx, userId, extras, options)).token;
+    }
+
+    async createRefreshableTokenInTx(
+        tx: Tx,
+        userId: string,
+        extras: unknown | undefined,
+        options: CreateTokenOptions,
+    ): Promise<Readonly<{ token: string; refreshCredential: string }>> {
+        const issued = await this.createTokenInternalInTx(tx, userId, extras, options, 24 * 60 * 60);
+        if (!issued.signInId) throw new AccountSignInMissingError();
+        return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, issued.signInId, issued.refreshContext) };
+    }
+
+    async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext): Promise<string> {
+        return (await this.createTokenInternalInTx(tx, userId, context.extras, {
+            signIn: { existing: signInId }, kind: context.provenance.kind, authority: context.provenance.authority,
+            ...(context.provenance.v === 2 ? { authenticationEvidence: context.provenance.evidence } : {}),
+        }, 24 * 60 * 60)).token;
+    }
+
+    private async createTokenInternalInTx(
+        tx: Tx,
+        userId: string,
+        extras: unknown | undefined,
+        options: CreateTokenOptions,
+        expiresInSeconds?: number,
+    ): Promise<Readonly<{ token: string; signInId?: string; refreshContext: RefreshCredentialMintContext }>> {
         const account = await tx.account.findUnique({
             where: { id: userId },
             select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
@@ -1480,7 +1510,7 @@ class AuthModule {
             && "replaces" in options.signIn && !options.signIn.replaces.signInId) {
             throw new AccountSignInMissingError();
         }
-        return this.createTokenWithEpoch(tx, userId, account.tokenEpoch, extras, options);
+        return this.createTokenWithEpoch(tx, userId, account.tokenEpoch, extras, options, expiresInSeconds);
     }
 
     private async createTokenWithEpoch(
@@ -1489,7 +1519,8 @@ class AuthModule {
         tokenEpoch: number,
         extras: unknown,
         options: CreateTokenOptions,
-    ): Promise<string> {
+        expiresInSeconds?: number,
+    ): Promise<Readonly<{ token: string; signInId?: string; refreshContext: RefreshCredentialMintContext }>> {
         if (!this.tokens) {
             throw new Error('Auth module not initialized');
         }
@@ -1542,8 +1573,9 @@ class AuthModule {
             });
         }
 
-        return await this.tokens.generator.new({
+        const token = await this.tokens.generator.new({
             user: userId,
+            ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
             extras: {
                 ...this.asTokenExtras(extras),
                 // `provenance` is a JWT top-level claim emitted by the token
@@ -1556,6 +1588,8 @@ class AuthModule {
                     ? true : undefined,
             },
         });
+        return { token, ...(sid === undefined ? {} : { signInId: sid }),
+            refreshContext: { provenance, extras: this.asTokenExtras(extras) ?? {} } };
     }
 
     /**
@@ -2018,6 +2052,8 @@ class AuthModule {
         }
 
         if (decoded.legacy !== options.allowLegacyHome) return null;
+        // A cached signature must retain the verifier's expiry boundary.
+        if (decoded.expiresAt !== undefined && decoded.expiresAt <= Math.floor(Date.now() / 1000)) return null;
 
         if (decoded.provenance.kind === "community_index_publisher") {
             const claims = CommunityIndexPublisherCredentialClaimsV1Schema.safeParse(
@@ -2335,6 +2371,7 @@ class AuthModule {
             && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
             userId,
+            ...(typeof payload.expiresAt === 'number' ? { expiresAt: payload.expiresAt } : {}),
             ...(sid !== undefined ? { signInId: sid } : {}),
             legacySignIn,
             extras: this.withoutProvenance(

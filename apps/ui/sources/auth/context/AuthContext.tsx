@@ -22,6 +22,7 @@ import {
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     disconnectActiveServerConnectionIfCurrent,
+    resolveCredentialsForActiveServer,
     retireAppliedActiveServerCredentialAuthorityIfChanged,
     switchConnectionToActiveServer,
 } from '@/sync/runtime/orchestration/connectionManager';
@@ -293,7 +294,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (!isSameServerTarget(target, getActiveServerSnapshot())) {
             return { kind: 'completed' };
         }
-        setCredentials(effectiveCredentials);
+        const publishedCredentials = !('secret' in effectiveCredentials) && !effectiveCredentials.refreshCredential
+            ? await resolveCredentialsForActiveServer(getActiveServerSnapshot()) ?? effectiveCredentials
+            : effectiveCredentials;
+        if (!isSameServerTarget(target, getActiveServerSnapshot())) {
+            return { kind: 'completed' };
+        }
+        setCredentials(publishedCredentials);
         setIsAuthenticated(true);
         isLoginSyncInFlightRef.current = true;
         loginSyncServerKeyRef.current = resolveActiveServerKey(getActiveServerSnapshot());
