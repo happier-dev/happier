@@ -453,7 +453,7 @@ const hstackWebArtifactExportBlockList = /[\\/]\.expo[\\/]hstack[\\/]web-artifac
 // Package builders and the packer publish transient siblings of canonical output trees.
 // Exclude those siblings at Metro's crawl boundary so a removed backup cannot remain watched.
 const packTransientPublicationBlockList =
-  /[\\/](?:\.tmp\.|\.backup\.|\.restore\.|\.dist\.build\.|\.dist\.backup\.|\.dist\.hstack-|\.happier-plugin-ui-stage-|\.happier-plugin-ui-staging(?:[\\/]|$)|dist\.staging\.|dist\.probe\.|dist\.__finalize_backup__\.)[^\\/]*(?:[\\/]|$)/;
+  /[\\/](?:\.tmp\.|\.backup\.|\.restore\.|\.dist\.build\.|\.dist\.backup\.|\.dist\.hstack-|\.happier-plugin-ui-stage-|\.happier-plugin-ui-staging(?:[\\/]|$)|\.happier-plugin-ui-publications(?:[\\/]|$)|dist\.staging\.|dist\.probe\.|dist\.__finalize_backup__\.)[^\\/]*(?:[\\/]|$)/;
 // Repository metadata is never a bundle input. Excluding it at the crawl boundary also prevents
 // Metro's fallback watcher from racing short-lived nested checkout and agent-instruction paths.
 const repositoryMetadataBlockList = /[\\/](?:\.git|\.agents|\.codex)(?:[\\/]|$)/;

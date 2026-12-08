@@ -798,6 +798,7 @@ describe('metro.config.js (web)', () => {
             'dist.__finalize_backup__.publish-1',
             '.happier-plugin-ui-stage-publish-1',
             '.happier-plugin-ui-staging',
+            '.happier-plugin-ui-publications',
         ]) {
             expect(
                 isBlocked(join(packageRoot, transientDirectoryName, 'src/index.ts')),
@@ -831,6 +832,11 @@ describe('metro.config.js (web)', () => {
         expect(isBlocked(join(packageRoot, 'dist/index.js'))).toBe(true);
         expect(isBlocked(join(packageRoot, '.tmp/index.ts'))).toBe(false);
         expect(isBlocked(join(packageRoot, 'dist.staging/index.js'))).toBe(false);
+        // A plugin UI publish swaps its retained previous publication away under Metro's watcher.
+        expect(isBlocked(join(
+            repoRoot,
+            'packages/plugins/asciinema/dist/.happier-plugin-ui-publications/publication-1.previous',
+        ))).toBe(true);
         for (const scratch of [
             resolve(repoRoot, 'node_modules/packages/skia/artifacts'),
             String.raw`C:\repo\node_modules\packages\skia\artifacts`,
