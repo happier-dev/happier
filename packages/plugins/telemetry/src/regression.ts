@@ -111,7 +111,7 @@ export const telemetryRegressionActions = {
             const admitted = await admit({ serverId: input.serverId, environmentId: input.environmentId });
             const inconclusive = (reason: string) => ({ status: 'inconclusive' as const, reasons: [reason] });
             const product = isAnalyticsComparison(input);
-            const analytics = product ? await admitted.readProductAnalytics?.() : undefined;
+            const analytics = product && input.measure.kind !== 'events' ? await admitted.readProductAnalytics?.() : undefined;
             const disabled = product ? (analytics?.eventsEnabled ?? admitted.capabilities.events) === true ? undefined : 'events_disabled'
                 : keyFlowCapabilityDisabledReason(input.measure, admitted.capabilities);
             if (disabled) return inconclusive(disabled);

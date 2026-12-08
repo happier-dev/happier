@@ -50,6 +50,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
     let now = 3000;
     let previousAt = 900;
     let previous = true;
+    let productContentUnavailable = false;
     const steps = [{ event: 'view' }, { event: 'buy' }];
     const docsSteps = [{ event: 'docs' }, { event: 'cli' }];
     type Funnel = { revision: number; steps: typeof steps; funnels?: { id: string; name: string; steps: typeof steps }[] };
@@ -60,6 +61,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         return { environment: { ...input, revision: 1 }, collectorMachineId: 'collector', capabilities: { events: true },
             readProductAnalytics: async () => {
                 privateReads.push(input.environmentId);
+                if (productContentUnavailable) throw new PluginError({ code: 'deployment_content_unavailable' });
                 return { eventsEnabled: true, funnel };
             } };
     } } as PluginServices['deploymentDatabases'];
@@ -147,8 +149,11 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
             return host.invokeAction('capture/regressions/compare', { ...address, windowMs: 1000,
                 serviceName: 'app', measure: { kind }, ...(funnelId ? { funnelId } : {}) });
         };
+        productContentUnavailable = true;
         expect(await compare('events')).toMatchObject({ status: 'comparable', change: 1, liveDeploymentId: 'repeat',
             previousDeploymentId: 'previous', before: { measurements: { window: { since: 1000, until: 2000 } } } });
+        await expect(compare('funnelConversion')).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+        productContentUnavailable = false;
         expect(await compare('funnelConversion')).toMatchObject({ status: 'comparable', change: 1 });
         seen.length = 0;
         historyReads.length = 0;
