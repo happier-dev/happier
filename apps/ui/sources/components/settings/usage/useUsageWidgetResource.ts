@@ -191,11 +191,19 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
         value: UsageWidgetQueryIdentity }> | null>(null);
     const getSnapshot = React.useMemo(() => {
         let previous: UsageWidgetBodySnapshot | undefined;
+        let lastInput: Readonly<{ snapshot: PluginUiResourceSnapshot; presentationReady: boolean;
+            scopeCurrent: boolean; allowancePending: boolean }> | undefined;
+        const readsAllowance = rows.some(row => row.query?.includeAccounting === false);
         return (): UsageWidgetBodySnapshot => {
             const snapshot = entry?.getSnapshot() ?? EMPTY_SNAPSHOT;
-            const authorityLost = isUsageQueryResourceAuthorityLost(snapshot);
             const presentationReady = entry?.isPresentationReady() !== false;
-            const slices = presentationReady && lifetime?.isCurrent() === true && !authorityLost && snapshot.value
+            const scopeCurrent = lifetime?.isCurrent() === true;
+            const allowancePending = readsAllowance && entry?.isAllowanceReadPending() === true;
+            // Readiness and scope can change independently of the Resource value.
+            if (previous && lastInput?.snapshot === snapshot && lastInput.presentationReady === presentationReady
+                && lastInput.scopeCurrent === scopeCurrent && lastInput.allowancePending === allowancePending) return previous;
+            const authorityLost = isUsageQueryResourceAuthorityLost(snapshot);
+            const slices = presentationReady && scopeCurrent && !authorityLost && snapshot.value
                 ? decodeUsageQueryResource(snapshot.value).results : [];
             const matchedSlice = slices.find(value => acceptsSlice(value) && rows.some(row => row.key === value.key));
             const projectedSlice = matchedSlice && projectSlice(matchedSlice, previous?.slice);
@@ -208,12 +216,12 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
                 ?? rows[0];
             const query = row?.query;
             const key = row?.key;
-            const current = lifetime?.isCurrent() === true && query !== undefined && key !== undefined;
+            const current = scopeCurrent && query !== undefined && key !== undefined;
             // Source-only progress belongs to page chrome until this body has facts.
             const slice = projectedSlice?.pending && !projectedSlice.accounting && !projectedSlice.quota?.length
                 && !projectedSlice.sources.some(source => source.asOfMs !== undefined || source.status === 'error')
                 ? undefined : projectedSlice;
-            const allowanceReadPending = query?.includeAccounting === false && entry?.isAllowanceReadPending() === true;
+            const allowanceReadPending = query?.includeAccounting === false && allowancePending;
             // Keep the Resource's admitted freshness during a sibling-only
             // read. Transport failures and authority changes still use its
             // current snapshot; an unchanged slice does not manufacture fresh.
@@ -231,6 +239,7 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
             const readActivity = current && snapshot.pending !== 'idle' && shownReadPending;
             const pending = current && (!presentationReady || slice?.pending === true || readActivity || !slice && snapshot.pending !== 'idle')
                 && !(hasSettledRead && slices.some(value => value.key === key && hasSettledRead(value)));
+            lastInput = { snapshot, presentationReady, scopeCurrent, allowancePending };
             // The Resource retains unchanged slice references. Select before React
             // renders so sibling progress cannot repeat this body's model work.
             if (previous && previous.slice === slice && previous.current === current && previous.authorityLost === authorityLost

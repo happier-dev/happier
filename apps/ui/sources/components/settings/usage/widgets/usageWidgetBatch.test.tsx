@@ -19,7 +19,8 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
-import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import {
   UsageWidgetBatchProvider,
   useUsageWidgetBatchSlices,
@@ -31,7 +32,7 @@ import {
   useUsageWidgetPageHasCoverageDetail,
   buildUsageWidgetQueryPlan,
 } from './usageWidgetBatch';
-import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
+import { useUsageWidgetQueryModel, type UsageWidgetBodyModel, type UsageWidgetSliceProjection } from '../useUsageWidgetResource';
 import { readUsageWidgetQueryOverrides, resolveUsageWidgetPageInitialQuery } from '../usageWidgetPageContext';
 import { resolveUsagePageInitialFilters } from '../usageRouteParams';
 import { buildUsageAnalyticsViewModel } from '@/sync/api/account/usageAnalytics';
@@ -46,7 +47,7 @@ import { readUsagePageFreshness, useUsageAnalyticsView } from './usageBodyKit';
 import { createUsageWidgetPresets } from '@happier-dev/protocol/widgets/usageWidgetPresetsV1';
 import { flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -1701,6 +1702,46 @@ describe('Usage page batch', () => {
       });
     } finally { await screen.unmount(); }
   });
+  it('does zero widget projection work on a rerender of a settled unchanged accounting snapshot', async () => {
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-stable-widget.test', accountId: 'account-a' }],
+      route: request => request.path === '/v2/usage/query' ? Response.json(accounting)
+        : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+    storage.setState({ profileScope: { serverId: server.id, accountId: 'account-a' },
+      profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+    const { captureUiUsageQueryAccountContext, getUsageQueryResourceStore } = await import('@/sync/api/account/usageQueryResource');
+    const context = captureUiUsageQueryAccountContext(credentials)!;
+    const query = normalizeUsageQuery({ includeComparison: false, includeQuota: false, includeSessionEvidence: false,
+      includeWorkEvidence: false, includeQuotaHistory: false });
+    const entry = getUsageQueryResourceStore(context).getEntry({
+      hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport({ queries: [query] }),
+    });
+    const resource = { entry, lifetime: context.accountLifetime };
+    const rows = [{ query, key: getUsageQueryKey(query) }];
+    const project = vi.fn<UsageWidgetSliceProjection>(slice => slice);
+    let shownTokens: number | null | undefined;
+    function Probe({ revision }: Readonly<{ revision: number }>) {
+      const { slice } = useUsageWidgetQueryModel(resource, 'stable-widget', rows, undefined, project);
+      shownTokens = slice?.accounting?.totals.tokens.total;
+      return <React.Fragment key={revision} />;
+    }
+    const screen = await renderScreen(<Probe revision={0} />);
+    try {
+      await expect.poll(() => shownTokens).toBe(15);
+      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      expect(project).toHaveBeenCalled();
+      const settled = entry.getSnapshot();
+      project.mockClear();
+      await screen.update(<Probe revision={1} />);
+      expect(entry.getSnapshot()).toBe(settled);
+      expect(shownTokens).toBe(15);
+      expect(project).toHaveBeenCalledTimes(0);
+    } finally { await screen.unmount(); }
+  });
+
   it('keeps raw contribution bytes out of non-Work bodies despite inherited page detail clauses', async () => {
     const rich: UsageAnalyticsQueryResponse = { ...accounting, contributions: Array.from({ length: 1000 }, (_, index) => ({
       id: `detail-event-${index}`, observedAtMs: 500, sessionId: null, turnId: null, agentId: 'codex', modelId: null,
