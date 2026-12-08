@@ -249,6 +249,12 @@ plaintext Session access does not establish that encrypted Machine control is us
 The development-only plain Machine contract below is not a claim of availability
 in those released clients or servers.
 
+In development, the UI only advances the applied daemon-state revision after it
+opens the payload or the relay explicitly clears the field. An unreadable
+payload can be retried at the same revision. A refresh can retain the previously
+opened state and its revision while the same machine key still applies. Heartbeat
+timestamps update independently of encrypted daemon state.
+
 Development source records `rpc_params_decryption_failed` in the target's normal
 file log when RPC parameters cannot be decrypted, with the unprefixed method and
 encryption variant; it excludes payloads, ciphertext, keys, and Machine/Session
