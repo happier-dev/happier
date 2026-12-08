@@ -396,6 +396,8 @@ export type SystemToolResolveRequestV1 = Readonly<{
 export type SystemToolDiagnosticV1 = ExecRuntimeDiagnosticV1;
 
 export type SystemToolLaunchGrantV1 = Readonly<{
+    /** Host-owned GitHub CLI selection for an admitted Agent. */
+    githubCliFallback?: Readonly<{ memberExecutable?: string }>;
     providerExitOwnership?: 'direct';
     grantId: string;
     toolId: string;

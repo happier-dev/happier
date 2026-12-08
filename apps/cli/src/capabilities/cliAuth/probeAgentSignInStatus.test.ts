@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { probeAgentSignInStatus as readAgentSignInStatus } from './agentSignIn';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { registerMachineAgentSignInRpcHandlers } from '@/api/machine/rpcHandlers.agentSignIn';
@@ -106,6 +108,23 @@ describe('on-demand native sign-in status', () => {
     } finally {
       await runtime.dispose();
     }
+  });
+  it.skipIf(process.platform !== 'linux')('reports the existing shared-user CLI installation without reading credentials as the daemon', async () => {
+    const home = createTempDirSync('agent-sign-in-shared-'); directories.push(home);
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    mkdirSync(join(home, '.copilot'));
+    writeFileSync(join(home, '.copilot', 'config.json'), '{"loggedInUsers":[{"login":"daemon-fixture"}]}');
+    writeExecutableShimSync({ dir: bin, fileName: 'copilot', contents: '#!/bin/sh\nexit 0\n' });
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.copilot'] } });
+    try {
+      await expect(readAgentSignInStatus('copilot', {
+        agentIsolation: { read: () => ({ enabled: true,
+          status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
+        cwd: home, processEnv: { HOME: home, PATH: bin }, signal: new AbortController().signal,
+      })).resolves.toMatchObject({ installed: true, status: 'unknown', credentialSource: null });
+    } finally { await runtime.dispose(); }
   });
   it('retains a selected connected source for Use without claiming native login or exposing Account identity', async () => {
     const consumer = { pluginId: 'acme.cli', localId: 'helper' };

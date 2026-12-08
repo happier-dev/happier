@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { COPILOT_NATIVE_HOME } from '../auth/services/copilotAuth.js';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 
 const DISCOVERY_CONCURRENCY = 16;
@@ -34,7 +35,7 @@ export async function resolveCopilotSource(source: AgentExternalSessionSource, e
   if (source.kind !== 'copilotHome') throw new Error('source_invalid');
   const home = await canonicalizePath(typeof source.homeDir === 'string'
     ? resolveConfiguredPath(source.homeDir, { homeDir: resolveHomeDirFromEnvironment(env) })
-    : resolveConfiguredNativeHomePath({ environmentKey: 'COPILOT_HOME', defaultRelativePath: '.copilot' }, env));
+    : resolveConfiguredNativeHomePath(COPILOT_NATIVE_HOME, env));
   return { home, root: join(home, 'session-state'), source: { kind: 'copilotHome', homeDir: home } };
 }
 

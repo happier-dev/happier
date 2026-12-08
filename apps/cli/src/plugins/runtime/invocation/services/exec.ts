@@ -19,6 +19,7 @@ import type {
     ExecProcessHandleV1,
     ExecRunResultV1,
     ExecSystemToolServiceV1,
+    SystemToolLaunchGrantV1,
 } from '../../exec/privateContract';
 
 import { createJsonRpcProcessClient } from '../../exec/jsonRpc';
@@ -57,6 +58,8 @@ import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUser
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
 import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity, type HostRequesterLaunchAdmission } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { githubCliPathEnvironment, resolveGithubCliFallback } from '@/capabilities/cliAuth/githubCliFallback';
+import { buildMemberAgentExecutionPath } from '@/capabilities/installJobs/memberAgentExecutionPath';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -178,7 +181,7 @@ const INTERNAL_NATIVE_OPERATIONS = new WeakMap<object, Readonly<{
     admission?: HostAgentIsolationLaunchContext;
 }>>();
 type HostResolvedAgentLaunchAuthorizer = (
-    launch: ResolvedHostExecLaunch,
+    launch: ResolvedAgentExecLaunch,
     signal?: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
     agentLaunchKind?: HostAgentIsolationLaunchKind,
@@ -195,7 +198,7 @@ const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, Read
 export type HostAgentNativeLaunchAuthority = Readonly<{
     signal: AbortSignal;
     admit(signal?: AbortSignal): Promise<void>;
-    authorize(launch: ResolvedHostExecLaunch, signal?: AbortSignal): Promise<HostAuthorizedPluginExecLaunch>;
+    authorize(launch: ResolvedAgentExecLaunch, signal?: AbortSignal): Promise<HostAuthorizedPluginExecLaunch>;
 }>;
 
 export function requireAgentNativeLaunchAuthorityForHost(authority: HostAgentNativeLaunchAuthority | null | undefined,
@@ -301,7 +304,7 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
 /** Resolved native transports still consume this exact service's preparation and finalizer. */
 export async function authorizeResolvedAgentNativeExecLaunchForHost(
     service: ExecService,
-    launch: ResolvedHostExecLaunch,
+    launch: ResolvedAgentExecLaunch,
     signal?: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
     agentLaunchKind: HostAgentIsolationLaunchKind = 'exec',
@@ -319,6 +322,7 @@ export async function authorizeResolvedAgentNativeExecLaunchForHost(
 
 export type ResolvedPluginExecutable = Readonly<{
     command: string;
+    githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
     args?: readonly string[];
     env?: Readonly<Record<string, string>>;
     allowedArguments?: readonly string[];
@@ -464,6 +468,9 @@ export type HostResolvedManagedDependencyExecutable = Readonly<{
 
 export type HostResolvedSystemToolExecutable = Awaited<ReturnType<PluginSystemToolsService['resolve']>> & Readonly<{
     command: string;
+    /** Carry the exact grant through resolved native transports when finalization needs it. */
+    requiresNativeSystemToolGrant?: true;
+    readGithubCliFallback?(launch: Readonly<{ command: string; args: readonly string[] }>): SystemToolLaunchGrantV1['githubCliFallback'];
     args?: readonly string[];
     env?: Readonly<Record<string, string>>;
 }>;
@@ -729,6 +736,7 @@ export function createStableRunnerPluginExecService(
                 PluginSystemToolsService['resolve']
             >>;
             resolutionId: string;
+            requiresNativeSystemToolGrant?: true;
             launch: ResolvedPluginExecutable;
         }>>;
         resolveExecutable(
@@ -746,6 +754,7 @@ export function createStableRunnerPluginExecService(
             launch: ResolvedHostExecLaunch,
             options?: Readonly<{ signal?: AbortSignal; agentLaunchKind?: HostAgentIsolationLaunchKind; sessionMcpContext?: SessionMcpLocalContext;
                 mcpLaunchMaterial?: McpLaunchMaterial }>,
+            systemToolResolutionId?: string,
         ): Promise<HostAuthorizedPluginExecLaunch>;
         admitAgentNativeLaunch?(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<void>;
         transformAgentChildLaunchEnvironment?(
@@ -816,7 +825,9 @@ export function createStableRunnerPluginExecService(
     });
     INTERNAL_SYSTEM_TOOL_RESOLVERS.set(service, async request => {
         const resolved = await resolveSystemTool(request);
-        return Object.freeze({ ...resolved.result, ...resolved.launch });
+        return Object.freeze({ ...resolved.result, ...resolved.launch,
+            ...(resolved.requiresNativeSystemToolGrant ? { requiresNativeSystemToolGrant: true as const } : {}),
+        });
     });
     INTERNAL_EXECUTABLE_RESOLVERS.set(service, params.resolveExecutable);
     INTERNAL_OWNER_REBINDERS.set(service, (owner, signal) => createStableRunnerPluginExecService({ ...params,
@@ -846,10 +857,16 @@ export function createStableRunnerPluginExecService(
             if (!params.authorizeResolvedAgentNativeLaunch) fail('plugin_exec_native_launch_unavailable', 'Daemon native Agent launch authority is unavailable');
             const processOwnerTag = params.processOwner
                 ? formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: params.processOwner }) : readHostProcessOwnerTag(sessionProcessEnvironment());
-            authorized = await params.authorizeResolvedAgentNativeLaunch({ ...launch,
+            const { systemToolExecutable, ...resolvedLaunch } = launch;
+            const systemToolResolutionId = systemToolExecutable && systemToolResolutionIds.get(systemToolExecutable);
+            if (systemToolExecutable && !systemToolResolutionId) {
+                fail('plugin_exec_system_tool_resolution_invalid', 'Resolved native launch does not own this system-tool grant');
+            }
+            authorized = await params.authorizeResolvedAgentNativeLaunch({ ...resolvedLaunch,
                 ...(processOwnerTag ? { processOwnerTag } : {}) }, { signal, agentLaunchKind,
                   ...(nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
-                    mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : { mcpLaunchMaterial }) });
+                    mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : { mcpLaunchMaterial }) },
+                systemToolResolutionId);
             try { assertCurrent(); }
             catch (error) { await authorized.release(); throw error; }
         } catch (error) {
@@ -938,8 +955,13 @@ type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerba
     & Readonly<{
         /** Explicit invocation keys selected before merging the ambient environment. */
         launchEnvironmentKeys?: readonly string[];
+        githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
         release?: () => void;
     }>;
+
+type ResolvedAgentExecLaunch = ResolvedHostExecLaunch & Readonly<{
+    systemToolExecutable?: ManagedExecutableRef;
+}>;
 
 function validateExecLaunchInput(input: Readonly<{
     maxStdoutBytes?: number; maxStderrBytes?: number; timeoutMs?: number; stdin?: Uint8Array; cwd?: unknown;
@@ -1076,7 +1098,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
-    const { launchEnvironmentKeys, ...resolvedLaunch } = input.launch;
+    const { launchEnvironmentKeys, githubCliFallback, ...resolvedLaunch } = input.launch;
     let released = false;
     let nativeExecutable: ResolvedPluginExecutable | undefined;
     let secretRedactionLease = input.launch.secretRedactionLease;
@@ -1114,6 +1136,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
         let cwd = input.launch.cwd;
         let launcherCwd: string | undefined;
         let stdinPreamble = input.launch.stdinPreamble;
+        const hasProjectNativeAdapter = input.projectLaunch?.status === 'ready' && Boolean(input.projectLaunch.nativeAdapter);
         if (input.projectLaunch?.status === 'ready') {
             const native = await produceHostProjectEnvironment({
                 cwd: cwd ?? '', env: environment, projectLaunch: input.projectLaunch,
@@ -1186,8 +1209,16 @@ async function finalizeHostExecLaunch(input: Readonly<{
                 selectedMaterials: material.selectedMaterials, requiredFiles: input.launch.requiredFiles, signal: input.signal,
             }) : { args, environment: { ...environment, ...material.environment }, selectedMaterials: material.selectedMaterials };
             assertCurrent();
+            let nativeEnvironment = withGitIdentity(selectedFiles.environment);
+            const memberIdentity = isolated.snapshot.memberIdentity;
+            if (githubCliFallback?.memberExecutable && !hasProjectNativeAdapter) {
+                if (nativeEnvironment.PATH === undefined && memberIdentity) {
+                    nativeEnvironment = { ...nativeEnvironment, PATH: buildMemberAgentExecutionPath({ HOME: memberIdentity.home }) };
+                }
+                nativeEnvironment = { ...nativeEnvironment, ...githubCliPathEnvironment(nativeEnvironment, githubCliFallback.memberExecutable) };
+            }
             const launch = createUnixAgentIdentityLaunch({ ...material, ...selectedFiles, executable: command, cwd: isolated.cwd,
-                environment: withHostProcessOwnerEnvironment(withGitIdentity(selectedFiles.environment),
+                environment: withHostProcessOwnerEnvironment(nativeEnvironment,
                     input.launch.processOwnerTag ?? readHostProcessOwnerTag(sessionProcessEnvironment())),
                 // The admitted Project result is a complete environment. The
                 // identity adapter still excludes source/control credentials.
@@ -1206,7 +1237,17 @@ async function finalizeHostExecLaunch(input: Readonly<{
             launcherCwd = process.cwd();
             stdinPreamble = launch.stdinPreamble;
         }
-        if (!isolated) environment = withGitIdentity(environment);
+        if (!isolated) {
+            environment = withGitIdentity(environment);
+            // Resolve host tools from the final local Project environment. A native
+            // adapter supplies its own target environment and owns tool discovery there.
+            if (githubCliFallback && !githubCliFallback.memberExecutable && requesterIdentity?.kind !== 'isolated'
+                && !hasProjectNativeAdapter) {
+                const gh = await resolveGithubCliFallback(environment, cwd ?? input.requestedCwd, sessionProcessEnvironment());
+                assertCurrent();
+                environment = { ...environment, ...gh.pathEnvironment };
+            }
+        }
         const invocation = resolveStablePluginExecInvocation({
             command, args, env: environment,
         });
@@ -1633,6 +1674,27 @@ export function createStablePluginExecService(params: Readonly<{
     const preauthorizedSpawns =
         new WeakMap<object, PreauthorizedPluginExecSpawn>();
 
+    function readCurrentSystemToolLaunch(executable: ManagedExecutableRef): ResolvedPluginExecutable | undefined {
+        const preResolved = preResolvedSystemTools.get(executable);
+        if (!preResolved) return undefined;
+        if (preResolved.expiresAt !== null && preResolved.expiresAt <= Date.now()) {
+            preResolvedSystemTools.delete(executable);
+            fail('plugin_exec_system_tool_resolution_expired', 'Pre-resolved system-tool launch has expired');
+        }
+        return preResolved.launch;
+    }
+
+    function readNativeSystemToolGithubCliFallback(executable: ManagedExecutableRef,
+        launch: Readonly<{ command: string; args: readonly string[] }>,
+    ): SystemToolLaunchGrantV1['githubCliFallback'] {
+        const tool = readCurrentSystemToolLaunch(executable);
+        // A transport may append arguments without changing the admitted wrapper.
+        if (!tool || tool.command !== launch.command || (tool.args ?? []).some((arg, index) => arg !== launch.args[index])) {
+            fail('plugin_exec_system_tool_resolution_invalid', 'System-tool resolution is unavailable or does not match the launch');
+        }
+        return tool.githubCliFallback;
+    }
+
     function guard(signal?: AbortSignal, lifetime?: ManagedPluginExecLifetimeForHost): void {
         if (!(lifetime ? lifetime.isOccurrenceCurrent() : params.isOccurrenceCurrent())
             || !lifetime && params.retirementSignal?.aborted) {
@@ -1710,6 +1772,7 @@ export function createStablePluginExecService(params: Readonly<{
                         command: resolved.launch.executablePath,
                         args: Object.freeze([...(resolved.launch.args ?? [])]),
                         env: Object.freeze({ ...(resolved.launch.env ?? {}) }),
+                        ...(resolved.githubCliFallback ? { githubCliFallback: resolved.githubCliFallback } : {}),
                         ...(resolved.allowedArguments ? {
                             allowedArguments: Object.freeze([...resolved.allowedArguments]),
                         } : {}),
@@ -1950,13 +2013,9 @@ export function createStablePluginExecService(params: Readonly<{
             preauthorizedSpawns.delete(request);
             resolved = preauthorized.launch;
         } else {
-            const preResolved = preResolvedSystemTools.get(request.executable);
+            const preResolved = readCurrentSystemToolLaunch(request.executable);
             if (preResolved) {
-            if (preResolved.expiresAt !== null && preResolved.expiresAt <= Date.now()) {
-                preResolvedSystemTools.delete(request.executable);
-                return fail('plugin_exec_system_tool_resolution_expired', 'Pre-resolved system-tool launch has expired');
-            }
-            resolved = preResolved.launch;
+                resolved = preResolved;
             } else {
                 try {
                     resolved = await params.resolveExecutable(request.executable);
@@ -2066,6 +2125,7 @@ export function createStablePluginExecService(params: Readonly<{
                 ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                 env: environment,
                 launchEnvironmentKeys,
+                ...(resolved.githubCliFallback ? { githubCliFallback: resolved.githubCliFallback } : {}),
                 ...(cwd ? { cwd } : {}),
                 ...(request.stdin ? { stdin: new Uint8Array(request.stdin) } : {}),
                 ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
@@ -2759,8 +2819,13 @@ export function createStablePluginExecService(params: Readonly<{
         const combinedSignal = signal ? AbortSignal.any([params.signal, signal]) : params.signal;
         const nativeIsolation = nativeLaunch ? INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch) : undefined;
         const agentNativeLaunch = nativeLaunch !== undefined && !nativeIsolation?.operation;
+        const { systemToolExecutable, ...resolvedLaunch } = launch;
+        let githubCliFallback = resolvedLaunch.githubCliFallback;
         try {
             guard(combinedSignal);
+            if (systemToolExecutable) {
+                githubCliFallback = readNativeSystemToolGithubCliFallback(systemToolExecutable, resolvedLaunch);
+            }
             assertNativeLaunchQualifier(nativeLaunchQualifiers, nativeLaunch);
             if (agentNativeLaunch && !params.prepareAgentNativeLaunch) {
                 fail('plugin_exec_native_launch_unavailable', 'Native Agent launch preparation is unavailable');
@@ -2770,7 +2835,7 @@ export function createStablePluginExecService(params: Readonly<{
             throw error;
         }
         return await authorizeResolvedProjectExecLaunchForHost({
-            launch: { ...launch, ...(processOwnerTag ? { processOwnerTag } : {}) },
+            launch: { ...resolvedLaunch, githubCliFallback, ...(processOwnerTag ? { processOwnerTag } : {}) },
             signal: combinedSignal, assertCurrent: () => guard(combinedSignal),
             ...(!nativeIsolation?.operation && (!mcpLaunchMaterial || nativeLaunch !== undefined)
                 ? { prepareAgentNativeLaunch: params.prepareAgentNativeLaunch } : {}),
@@ -2800,32 +2865,16 @@ export function createStablePluginExecService(params: Readonly<{
     });
     INTERNAL_SYSTEM_TOOL_RESOLVERS.set(service, async (request) => {
         const resolved = await systemTools.resolve(request);
-        const preResolved = preResolvedSystemTools.get(resolved.executable);
-        if (!preResolved) {
-            fail(
-                'plugin_exec_system_tool_resolution_unavailable',
-                'The invocation-local system-tool launch is unavailable',
-            );
+        const launch = readCurrentSystemToolLaunch(resolved.executable);
+        if (!launch) {
+            fail('plugin_exec_system_tool_resolution_unavailable', 'The invocation-local system-tool launch is unavailable');
         }
-        if (
-            preResolved.expiresAt !== null
-            && preResolved.expiresAt <= Date.now()
-        ) {
-            preResolvedSystemTools.delete(resolved.executable);
-            fail(
-                'plugin_exec_system_tool_resolution_expired',
-                'Pre-resolved system-tool launch has expired',
-            );
-        }
-        return Object.freeze({
-            ...resolved,
-            command: preResolved.launch.command,
-            ...(preResolved.launch.args
-                ? { args: preResolved.launch.args }
-                : {}),
-            ...(preResolved.launch.env
-                ? { env: preResolved.launch.env }
-                : {}),
+        const { command, args, env, githubCliFallback } = launch;
+        return Object.freeze({ ...resolved, command, args, env,
+            ...(githubCliFallback ? { requiresNativeSystemToolGrant: true as const,
+                readGithubCliFallback: (nativeLaunch: Readonly<{ command: string; args: readonly string[] }>) =>
+                    readNativeSystemToolGithubCliFallback(resolved.executable, nativeLaunch),
+            } : {}),
         });
     });
     return service;

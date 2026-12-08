@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, access, writeFile, chmod } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, access, writeFile, chmod } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { RequestOptions } from 'node:https';
 import { createHash } from 'node:crypto';
@@ -118,4 +118,33 @@ test.skipIf(process.platform !== 'linux')('member vendor verification failure re
       t: 'outcome', outcome: expect.objectContaining({ kind: 'failed', code: 'verification_failed' }),
     }));
   } finally { input.destroy(); output.destroy(); await rm(home, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform === 'win32')('returns only the selected member sign-in state from the native effect', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'happier-member-copilot-auth-'));
+  const owner = await mkdtemp(join(tmpdir(), 'happier-owner-copilot-auth-'));
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const records: unknown[] = [];
+  output.on('data', chunk => { records.push(JSON.parse(String(chunk))); input.end(); });
+  vi.stubEnv('HOME', owner);
+  vi.stubEnv('COPILOT_GITHUB_TOKEN', 'owner-token');
+  try {
+    const bin = join(home, '.local', 'bin');
+    const config = join(home, '.copilot');
+    await mkdir(bin, { recursive: true });
+    await mkdir(config);
+    await writeFile(join(bin, 'fixture-member'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await writeFile(join(config, 'config.json'), '{"loggedInUsers":[]}');
+    input.write(`${JSON.stringify({ kind: 'probeAuth', runtimeSpec: vendorSpec(''), auth: {
+      support: 'status_only', loginLaunches: [], environmentVariables: ['COPILOT_GITHUB_TOKEN'],
+      nativeLoginRecord: { nativeHome: { environmentKey: 'COPILOT_HOME', defaultRelativePath: '.copilot' },
+        filename: 'config.json', accountsField: 'loggedInUsers', loginField: 'login' },
+    } })}\n`);
+    await runMemberAgentInstallEffect(input, output, new AbortController().signal, buildMemberAgentInstallEnvironment(home));
+    expect(records).toEqual([{ t: 'auth', installed: true, state: 'logged_out' }]);
+  } finally {
+    input.destroy(); output.destroy();
+    await rm(home, { recursive: true, force: true }); await rm(owner, { recursive: true, force: true });
+  }
 });

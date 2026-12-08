@@ -164,6 +164,20 @@ export const PluginAgentCliAuthMetadataSchema = lazyZodSchema(() => z.strictObje
   environmentVariables: z.optional(UniqueNonEmptyStringsSchema),
   /** Host-owned JSON credential-file presence facts. */
   credentialPaths: z.optional(UniqueNonEmptyStringsSchema),
+  /** An account list records native sign-in without containing its credentials. The host reports presence only. */
+  nativeLoginRecord: z.optional(z.strictObject({
+    nativeHome: z.strictObject({
+      environmentKey: NonEmptyStringSchema,
+      defaultRelativePath: NonEmptyStringSchema,
+    }),
+    filename: z.string().check(z.regex(/^[\w.-]+\.json$/u)),
+    accountsField: NonEmptyStringSchema,
+    loginField: NonEmptyStringSchema,
+  })),
+  /** The vendor CLI uses GitHub CLI on PATH if its own credentials are absent. */
+  githubCliFallback: z.optional(z.strictObject({
+    hostEnvironmentVariables: UniqueNonEmptyStringsSchema,
+  })),
   /**
    * The declared status command is a bounded, noninteractive system-tool
    * probe. This is a scheduling fact only: the host still owns executable
@@ -183,6 +197,10 @@ export const PluginAgentCliAuthMetadataSchema = lazyZodSchema(() => z.strictObje
       path: ['loginLaunches'],
       message: 'Login-terminal support requires a primary login launch.',
     });
+  }
+  if ((value.nativeLoginRecord || value.githubCliFallback) && (value.credentialPaths || value.nonInteractiveStatusProbe)) {
+    ctx.addIssue({ code: 'custom', path: ['nativeLoginRecord'],
+      message: 'Native login sources cannot be combined with a separate credential probe.' });
   }
   if (value.support !== 'login_terminal' && value.loginLaunches.length > 0) {
     ctx.addIssue({
@@ -206,6 +224,8 @@ export function isPluginAgentCliAuthBackgroundCheckSafe(
       environmentVariables?: readonly string[];
       credentialPaths?: readonly string[];
       nonInteractiveStatusProbe?: boolean;
+      nativeLoginRecord?: PluginAgentCliAuthMetadata['nativeLoginRecord'];
+      githubCliFallback?: Readonly<{ hostEnvironmentVariables: readonly string[] }>;
     }>;
   }>,
 ): boolean {
@@ -214,6 +234,8 @@ export function isPluginAgentCliAuthBackgroundCheckSafe(
     && value.every((entry) => typeof entry === 'string' && entry.trim().length > 0);
   return hasNonEmptyString(cli.auth.environmentVariables)
     || hasNonEmptyString(cli.auth.credentialPaths)
+    || cli.auth.nativeLoginRecord !== undefined
+    || cli.auth.githubCliFallback !== undefined
     || cli.auth.nonInteractiveStatusProbe === true;
 }
 
