@@ -13,7 +13,7 @@
 
   **Open source · Self-hostable · End-to-end encrypted**
 
-  <p><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a></p>
+  <p><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.tr.md">Türkçe</a></p>
 
   <p>
     <a href="#get-started">Get started</a> ·
@@ -100,6 +100,13 @@ Fetch that file raw (for example with curl) and follow it step by step with me.
 ```
 
 It asks what it needs to know, confirms each change, and leaves the sign-in approval and your agent's own login to you. [Set up with your coding agent](https://docs.happier.dev/getting-started/agent-setup)
+
+</details>
+
+<details>
+<summary><b>Use Grok Bot?</b> Install and manage Happier through Grok on X</summary>
+
+Install the [Happier session control Grok Bot](https://x.ai/bot/eI3Gm7MjAxV_bgJ_MB0pk) on X. On first run it installs the Happier CLI on its own computer, pairs with your Happier Cloud account or self-hosted relay, and starts the daemon. You control how hands-on it is: watch only, assist, or drive sessions. [Grok Bot integration](https://docs.happier.dev/extending/grok-bot-integration)
 
 </details>
 
@@ -282,6 +289,7 @@ Either way, the session shows up everywhere at once: keep typing in the terminal
 - **Session handoff.** Move a live Claude Code or OpenCode session to another machine and bring the working tree along if you want it. [Session handoff](https://docs.happier.dev/sessions/session-handoff)
 - **Session sharing.** Invite someone with view or edit access, or publish a read-only public link. [Session sharing](https://docs.happier.dev/accounts/session-sharing)
 - **Happier as an MCP server.** `happier mcp serve` lets any MCP host create sessions, send messages and run session actions. [Happier as an MCP server](https://docs.happier.dev/extending/happier-as-mcp-server) · [CLI](https://docs.happier.dev/apps/cli)
+- **Grok Bot integration.** Install and manage Happier sessions through Grok on X — setup, monitoring, and session control in one shareable bot. [Grok Bot integration](https://docs.happier.dev/extending/grok-bot-integration)
 - **MCP servers, configured once.** Use them with every agent on every machine. [MCP servers](https://docs.happier.dev/extending/mcp-servers)
 - **Add a machine over SSH** from the app or the CLI. [Machines and the daemon](https://docs.happier.dev/apps/daemon)
 - **Self-hosting.** The self-hosted relay runs the same apps, encryption and features. [Self-hosting](https://docs.happier.dev/self-hosting)
@@ -411,6 +419,16 @@ Happier is built in the open, and it grows through real feedback. If something f
 - Code, docs and development setup: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 A clear issue is often worth more than a pull request: say what you did, what you expected, and what happened instead.
+
+## Supporters
+
+Happier is independent and open source. These are the people who help keep it going. [Become a supporter](https://happier.dev/plans).
+
+<p align="center">
+  <a href="https://happier.dev/supporters">
+    <img alt="Happier supporters" src="https://stats.happier.dev/supporters.svg" />
+  </a>
+</p>
 
 ## Why “Happier”?
 

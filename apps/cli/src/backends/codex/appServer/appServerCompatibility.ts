@@ -105,11 +105,13 @@ export function isCodexAppServerInvalidRequestForMethodError(error: unknown, met
     return readMessage(error).includes(method);
 }
 
-export function isCodexAppServerInvalidRequestMapExpectedStringError(error: unknown): boolean {
-    if (readCode(error) !== -32600) return false;
-    const message = readMessage(error);
-    return /invalid\s+request/i.test(message)
-        && /invalid\s+type:\s*map,\s*expected\s+a\s*string/i.test(message);
+/**
+ * `thread/resume` of a thread whose rollout Codex no longer has (deleted or never written).
+ * Observed on codex-cli 0.174.0 app-server: `-32600 "no rollout found for thread id <id>"`. The
+ * code alone is generic invalid-request (an active writer shares it), so the message decides.
+ */
+export function isCodexAppServerThreadRolloutMissingError(error: unknown): boolean {
+    return readCode(error) === -32600 && /\bno rollout found for thread id\b/i.test(readMessage(error));
 }
 
 export function isCodexAppServerExperimentalApiUnavailableError(error: unknown): boolean {

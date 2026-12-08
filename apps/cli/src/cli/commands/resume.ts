@@ -1,5 +1,6 @@
 import { requireEncryptedSessionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import chalk from 'chalk';
+import { randomUUID } from 'node:crypto';
 
 import { readCredentials, readSettings, type Credentials } from '@/persistence';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
@@ -20,10 +21,12 @@ import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSession
 import { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { buildContinueSelectionModel } from '@/cli/commands/resumeInteractiveSelection';
 import { RESUME_COMMAND_USAGE } from '@/cli/commandSurfaceManifest';
+import { argvBeforeOptionTerminator, hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { handleAttachCommand } from '@/cli/commands/attach';
 import { readTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerActive';
 import { evaluateCliSessionAttachEligibility } from '@/session/attach/evaluateCliSessionAttachEligibility';
+import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { configuration } from '@/configuration';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { hostname } from 'node:os';
@@ -121,7 +124,15 @@ export async function handleResumeCommand(
     console.log(RESUME_COMMAND_USAGE);
     console.log('');
     console.log('Attaches to a running session, or resumes a stopped session when supported.');
+    console.log('Use --background with a session ID or prefix to resume through the daemon.');
     return;
+  }
+
+  const background = hasFlag(argvBeforeOptionTerminator(argv), '--background');
+  const positionals = background ? readCommandPositionals(argv) : argv;
+  const rawInput = positionals[0]?.trim() ?? '';
+  if (background && (!rawInput || positionals.length !== 1)) {
+    throw new Error('Use --background with exactly one session ID or unambiguous prefix.');
   }
 
   const readCredentialsFn = deps?.readCredentialsFn ?? readCredentials;
@@ -140,7 +151,6 @@ export async function handleResumeCommand(
     process.exit(1);
   }
 
-  const rawInput = argv[0]?.trim() ?? '';
   const isInteractive = rawInput.length === 0;
 
   const accountSettings = await readAccountSettingsFn({ credentials }).catch(() => accountSettingsParse({}));
@@ -194,6 +204,23 @@ export async function handleResumeCommand(
   if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
 
   const sessionMetadata = tryDecryptSessionMetadata({ credentials, rawSession });
+  if (background) {
+    if (!sessionMetadata) {
+      throw new Error('Failed to read session metadata needed to resume in the background.');
+    }
+    const result = await requestInactiveSessionResume({
+      credentials,
+      sessionId: rawSession.id,
+      localId: randomUUID(),
+      rawSession,
+      metadata: sessionMetadata,
+      waitForReady: true,
+    });
+    if (!result.ok) throw new Error(result.message);
+    console.log(`Session is running in the background: ${rawSession.id}`);
+    return;
+  }
+
   const rowModel = buildCliSessionRowModel({ credentials, rawSession, accountSettings });
 
   if (rowModel.archivedAt !== null) {

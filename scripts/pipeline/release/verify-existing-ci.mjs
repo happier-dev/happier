@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { projectSourceSuiteReuse } from './source-suite-evidence.mjs';
 import { getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
 
 const CANONICAL_RELEASE_CI_WORKFLOW = 'tests.yml';
@@ -60,7 +61,7 @@ function isAllowedPromotionChainCiBranch(runBranch, sourceBranch) {
 
 /**
  * @param {unknown} runValue
- * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string }} expected
+ * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected
  */
 export function validateCanonicalCiRun(runValue, expected) {
   const run = requireRecord(runValue);
@@ -68,7 +69,9 @@ export function validateCanonicalCiRun(runValue, expected) {
     String(run.id ?? '') !== expected.runId
     || run.path !== `.github/workflows/${CANONICAL_RELEASE_CI_WORKFLOW}`
     || run.head_sha !== expected.sourceSha
-    || !isAllowedPromotionChainCiBranch(run.head_branch, expected.sourceBranch)
+    || !(isAllowedPromotionChainCiBranch(run.head_branch, expected.sourceBranch)
+      || (expected.sourceProfile === 'hotfix' && typeof run.head_branch === 'string'
+        && run.head_branch.startsWith('hotfix/') && run.head_branch.length > 'hotfix/'.length))
     || run.event !== 'push'
     || requireRecord(run.head_repository).full_name !== expected.repository
     || run.status !== 'completed'
@@ -112,6 +115,9 @@ export function validateCiLaneSummary(summaryValue, expected) {
       || Object.keys(CLASSIFIED_CI_LANE_GROUPS).some((selection) => outputs[selection] !== 'false')) {
       throw new Error('CI notes-only source basis is invalid');
     }
+    if (outputs.run_build_smoke !== 'true' || lanes.get('build-smoke')?.result !== 'success') {
+      throw new Error('CI metadata child requires successful versioned build-smoke');
+    }
   }
   for (const laneId of notesOnly ? ['ci_plan', 'trusted_ref_guard'] : expected.requiredLanes) {
     if (lanes.get(laneId)?.result !== 'success') throw new Error(`CI lane summary required lane ${laneId} did not succeed`);
@@ -138,20 +144,22 @@ function runGh(args) {
 }
 
 /** Verify the existing exact-run artifact, without selecting a different source.
- * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean}} expected
+ * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]}} expected
  */
 export async function verifyCanonicalCiEvidence(expected) {
   const run = JSON.parse(runGh(['api', `repos/${expected.repository}/actions/runs/${expected.runId}`]));
   validateCanonicalCiRun(run, expected);
+  let sourceSuiteReuse = {};
   const evidenceRoot = await mkdtemp(join(tmpdir(), 'happier-ci-evidence-'));
   try {
     runGh(['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', evidenceRoot]);
     const summary = JSON.parse(await readFile(join(evidenceRoot, 'ci-summary.json'), 'utf8'));
     validateCiLaneSummary(summary, expected);
+    if (expected.sourceProfile) sourceSuiteReuse = projectSourceSuiteReuse(summary, { ...expected, profile: expected.sourceProfile, requiredGates: expected.requiredGates });
   } finally {
     await rm(evidenceRoot, { recursive: true, force: true });
   }
-  return run;
+  return expected.sourceProfile ? { ...run, sourceSuiteReuse } : run;
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -164,15 +172,24 @@ export async function main(argv = process.argv.slice(2)) {
       'run-id': { type: 'string' },
       'required-lanes': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
+      'source-profile': { type: 'string', default: '' },
+      'require-mysql': { type: 'boolean', default: false },
+      'require-platform': { type: 'boolean', default: false },
+      'require-trust-roots': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
+  const sourceProfile = String(values['source-profile'] ?? '').trim();
+  if (sourceProfile && !['integrated', 'stable', 'hotfix'].includes(sourceProfile)) throw new Error('Unsupported source validation profile');
+  const requiredGates = ['mysql', 'platform', 'trust_roots'].filter((gate) => values[`require-${gate.replaceAll('_', '-')}`] === true);
   const repository = String(values.repository ?? '').trim();
   const sourceSha = String(values['source-sha'] ?? '').trim();
   const sourceBranch = String(values['source-branch'] ?? '').trim();
   const runId = String(values['run-id'] ?? '').trim();
   const selectedRequiredLanes = String(values['required-lanes'] ?? '').split(',').map((value) => value.trim()).filter(Boolean);
-  const requiredLanes = selectedRequiredLanes.length > 0 ? selectedRequiredLanes : [...DEFAULT_RELEASE_CI_LANES];
+  const requiredLanes = sourceProfile === 'hotfix'
+    ? ['ci_plan', 'trusted_ref_guard']
+    : selectedRequiredLanes.length > 0 ? selectedRequiredLanes : [...DEFAULT_RELEASE_CI_LANES];
   if (!/^[^/\s]+\/[^/\s]+$/u.test(repository)) throw new Error('--repository must be owner/repo');
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
   if (!PUBLIC_RELEASE_PROMOTION_BRANCHES.includes(sourceBranch)) throw new Error('--source-branch must be dev, preview, or main');
@@ -180,11 +197,12 @@ export async function main(argv = process.argv.slice(2)) {
   if (!/^[1-9][0-9]*$/u.test(runId)) throw new Error('--run-id must be a positive integer');
   if (new Set(requiredLanes).size !== requiredLanes.length) throw new Error('--required-lanes must not contain duplicates');
 
-  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes });
+  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes, sourceProfile, requiredGates });
 
+  const sourceSuiteReuse = sourceProfile ? requireRecord(run).sourceSuiteReuse : {};
   const output = { runId: Number(runId), runUrl: String(requireRecord(run).html_url ?? ''), sourceSha, sourceBranch };
   const githubOutput = String(values['github-output'] ?? '').trim();
-  if (githubOutput) await appendFile(githubOutput, `ci_run_id=${output.runId}\nci_run_url=${output.runUrl}\n`, 'utf8');
+  if (githubOutput) await appendFile(githubOutput, `ci_run_id=${output.runId}\nci_run_url=${output.runUrl}\n${Object.entries(sourceSuiteReuse).map(([key, value]) => `${key}=${value}\n`).join('')}`, 'utf8');
   else process.stdout.write(`${JSON.stringify(output)}\n`);
   return output;
 }

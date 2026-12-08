@@ -166,17 +166,20 @@ function isSwitchableGroupIssue(kind: ConnectedServiceRecoveryPolicyIssue['kind'
     || kind === 'unknown';
 }
 
-function isAccountScopedCapacityIssue(issue: ConnectedServiceRecoveryPolicyIssue): boolean {
-  return issue.kind === 'capacity'
-    && 'quotaScope' in issue
-    && issue.quotaScope === 'account';
+function isAccountScopedIssue(issue: ConnectedServiceRecoveryPolicyIssue): boolean {
+  return 'quotaScope' in issue && issue.quotaScope === 'account';
 }
 
+/**
+ * Capacity and rate limits are member-local only when their evidence says so. Without an
+ * account scope (a bare 429, a provider-wide or shared workspace limiter) switching members
+ * cannot escape the limiter, so the same account waits and retries instead.
+ */
 export function isTemporaryRetryOwnedConnectedServiceRuntimeFailure(
   issue: ConnectedServiceRecoveryPolicyIssue,
 ): boolean {
   return issue.kind === 'temporary_throttle'
-    || (issue.kind === 'capacity' && !isAccountScopedCapacityIssue(issue));
+    || ((issue.kind === 'capacity' || issue.kind === 'rate_limit') && !isAccountScopedIssue(issue));
 }
 
 function hasProviderSharedStateRecoveryAction(issue: ConnectedServiceRecoveryPolicyIssue): boolean {

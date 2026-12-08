@@ -288,4 +288,22 @@ export interface TransportHandler {
    */
   sanitizeToolUpdateContent?<T extends { content?: unknown }>(update: T): T;
 
+  /**
+   * Optional provider hook reading the agent's own auto-review verdict for a tool call from the ACP
+   * `_meta` of a `tool_call`/`tool_call_update` or `session/request_permission` (provider-namespaced
+   * extension data). The generic lifecycle carries the verdict on the call so clients can tell an
+   * auto-approved call from one the agent asked the user about.
+   */
+  readToolCallAutoReview?(meta: Readonly<Record<string, unknown>>): AcpToolCallAutoReview | null;
+
 }
+
+/** An agent's own auto-review verdict for one tool call (provider-neutral). */
+export type AcpToolCallAutoReview = Readonly<{
+  /** `approved`: ran without asking. `escalated`: the agent asked the user. */
+  decision: 'approved' | 'escalated';
+  /** The agent permission mode that made the verdict, as the agent names it. */
+  mode?: string;
+  /** Why an escalated call was asked about, as the agent names it (e.g. `default_fallback`). */
+  trigger?: string;
+}>;

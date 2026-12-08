@@ -11,7 +11,10 @@ export function createSpawnAttemptKeyForFreshSpawnOptions<T extends SpawnAttempt
     options: T,
     machineHomeDir: string,
 ): string {
-    const directory = normalizeFileSystemPath(resolveAbsolutePath(options.directory.trim(), machineHomeDir));
+    const directory = normalizeFileSystemPath(
+        resolveAbsolutePath(options.directory, machineHomeDir),
+        { preserveLiteralCharacters: true },
+    );
     if (!directory) {
         throw new Error('Spawn attempt directory identity is unavailable');
     }

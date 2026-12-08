@@ -130,9 +130,14 @@ describe('the daemon republishes its CLI update facts when the update record cha
 
       // The fallback when a watch event is missed: a (re)connect publishes the current record.
       publisher.stop();
+      writeFileSync(join(homeDir, 'cli', 'current.version'), '2.0.0\n');
       writeFileSync(join(homeDir, 'cli', 'last-update.json'), JSON.stringify({ targetVersion: '2.0.0', outcome: 'succeeded', at: 9, message: null }));
       await publisher.publish();
-      expect(published.at(-1)?.cliUpdate?.lastUpdate).toMatchObject({ targetVersion: '2.0.0', outcome: 'succeeded' });
+      expect(published.at(-1)?.cliUpdate).toMatchObject({
+        currentVersion: '1.0.0',
+        lastUpdate: { targetVersion: '2.0.0', outcome: 'succeeded' },
+        restartRequiredVersion: '2.0.0',
+      });
     } finally {
       publisher.stop();
     }

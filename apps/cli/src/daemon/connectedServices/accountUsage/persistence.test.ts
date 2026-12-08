@@ -9,6 +9,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
+import type { ProviderAccountUsageInBandSnapshotOptions } from './persistence';
 
 type AccountUsageApi = Readonly<{
   getAccountEncryptionMode: () => Promise<'plain' | 'e2ee' | 'unknown'>;
@@ -51,11 +52,7 @@ type PersistenceModule = Readonly<{
   }>): Readonly<{
     recordInBandSnapshot(
       snapshot: ProviderAccountUsageSnapshotV1,
-      options?: Readonly<{
-        source?: ConnectedServiceUsageSourceV1;
-        sources?: readonly ConnectedServiceUsageSourceV1[];
-        onPersisted?: () => void;
-      }>,
+      options?: ProviderAccountUsageInBandSnapshotOptions,
     ): Promise<
       | Readonly<{ status: 'enqueued'; enqueue: 'accepted' | 'coalesced' }>
       | Readonly<{ status: 'already_persisted'; reason: string }>
@@ -103,6 +100,25 @@ function createCredentials(): Credentials {
 }
 
 describe('provider account usage persistence', () => {
+  it('carries failure completion in sealed metadata without re-aging retained usage', async () => {
+    const { createProviderAccountUsagePersistenceScheduler } = await import('./persistence');
+    const write = vi.fn(async () => {});
+    const scheduler = createProviderAccountUsagePersistenceScheduler({
+      api: { getAccountEncryptionMode: async () => 'e2ee', registerProviderAccountUsageSnapshotSealed: write },
+      credentials: createCredentials(), randomBytes: (length) => new Uint8Array(length).fill(8),
+      now: () => 5_000,
+    });
+    try {
+      await scheduler.recordInBandSnapshot({ ...createSnapshot(), observedAtMs: 4_000, state: 'error_last_known_good',
+        diagnostics: [{ kind: 'provider_http', status: 429, observedAtMs: 3_000 },
+          { kind: 'provider_http', status: 503, observedAtMs: 4_000 }] });
+      await scheduler.flush(1_000);
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({
+        metadata: expect.objectContaining({ fetchedAt: 1_000, status: 'error', refreshErrorAt: 4_000 }),
+      }));
+    } finally { scheduler.dispose(); }
+  });
+
   it('omits subscription but preserves usage when the server subscription decision is absent', async () => {
     const { createProviderAccountUsagePersistenceScheduler } = await import('./persistence');
     const base = createSnapshot();
@@ -210,12 +226,14 @@ describe('provider account usage persistence', () => {
   it('reports an identical snapshot as already persisted after the first write drains', async () => {
     const module = await loadPersistenceModule();
     expect(module).not.toBeNull();
+    let now = 1_000;
+    const write = vi.fn(async () => {});
     const scheduler = module!.createProviderAccountUsagePersistenceScheduler({
       api: {
         getAccountEncryptionMode: async () => 'plain',
-        registerProviderAccountUsageSnapshotPlain: async () => {},
+        registerProviderAccountUsageSnapshotPlain: write,
       },
-      now: () => 1_000,
+      now: () => now,
       fingerprintKey: new Uint8Array(32).fill(9),
       minFreshnessMs: 60_000,
     });
@@ -231,6 +249,12 @@ describe('provider account usage persistence', () => {
         status: 'already_persisted',
         reason: 'unchanged',
       });
+      now = 21_000;
+      await expect(scheduler.recordInBandSnapshot({ ...snapshot, fetchedAtMs: now }, {
+        forceFreshness: true,
+      })).resolves.toMatchObject({ status: 'enqueued' });
+      await scheduler.flush(1_000);
+      expect(write).toHaveBeenCalledTimes(2);
     } finally {
       scheduler.dispose();
     }

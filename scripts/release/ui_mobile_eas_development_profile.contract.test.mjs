@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse } from 'yaml';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
@@ -165,15 +166,21 @@ test('UI GitHub workflows keep their install scope aligned with apps/ui eas.json
 
   for (const workflowPath of workflowPaths) {
     const raw = fs.readFileSync(workflowPath, 'utf8');
-    let currentStep = '';
     let scopeCount = 0;
-    for (const line of raw.split('\n')) {
-      const stepName = line.match(/^\s*- name:\s*(.+)\s*$/)?.[1];
-      if (stepName) currentStep = stepName;
-      const scope = line.match(/HAPPIER_INSTALL_SCOPE:\s*"([^"]+)"/)?.[1];
+    const steps = Object.values(parse(raw).jobs).flatMap((job) => job.steps ?? []);
+    for (const step of steps) {
+      const scope = step.env?.HAPPIER_INSTALL_SCOPE;
       if (!scope) continue;
+      if (step.name === 'Install release verifier dependencies') {
+        assert.equal(scope, 'release-runtime', 'artifact verification consumes release tooling without installing UI build dependencies');
+        continue;
+      }
+      if (step.name === 'Install artifact verifier dependencies') {
+        assert.equal(scope, 'protocol,agents,release-runtime,cli-common', 'desktop artifact verification installs its trusted verifier dependency closure');
+        continue;
+      }
       scopeCount += 1;
-      if (currentStep === 'Install trusted OTA publisher dependencies') {
+      if (step.name === 'Install trusted OTA publisher dependencies') {
         assert.equal(scope, 'ui,protocol,release-runtime', 'the trusted OTA publisher should install only its trusted control dependencies');
         continue;
       }

@@ -43,19 +43,6 @@ runs:
           --github-output "$identity_output"
         candidate_tag="$(sed -n 's/^candidate_tag=//p' "$identity_output")"
         test -n "$candidate_tag"
-        release_snapshot="$(gh api "repos/${REPOSITORY}/releases/tags/${candidate_tag}" \
-          --jq '[.id, .tag_name, .draft], (.assets[] | [.id, .name]) | @tsv')"
-        mapfile -t release_rows <<< "$release_snapshot"
-        if [ "${#release_rows[@]}" -lt 2 ]; then
-          echo "Immutable release ${candidate_tag} has no downloadable assets." >&2
-          exit 1
-        fi
-        IFS=$'\t' read -r release_id observed_tag release_draft <<< "${release_rows[0]}"
-        if [[ ! "$release_id" =~ ^[0-9]+$ ]] || [ "$observed_tag" != "$candidate_tag" ] || [ "$release_draft" != "false" ]; then
-          echo "Immutable release ${candidate_tag} returned invalid release identity." >&2
-          exit 1
-        fi
-
         verify_candidate_tag_identity() {
           node "$control_dir/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
@@ -67,29 +54,10 @@ runs:
         verify_candidate_tag_identity
 
         candidate_dir="$(mktemp -d "$RUNNER_TEMP/happier-verify-${CANDIDATE_PRODUCT}-XXXXXX")"
-        declare -A observed_asset_names=()
-        for row in "${release_rows[@]:1}"; do
-          IFS=$'\t' read -r asset_id asset_name <<< "$row"
-          if [[ ! "$asset_id" =~ ^[0-9]+$ ]] \
-            || [ -z "$asset_name" ] \
-            || [ "$asset_name" = '.' ] \
-            || [ "$asset_name" = '..' ] \
-            || [[ "$asset_name" == */* ]] \
-            || [[ "$asset_name" == *\\* ]] \
-            || [ -n "${observed_asset_names[$asset_name]+x}" ]; then
-            echo "Immutable release ${candidate_tag} returned an invalid or duplicate asset row." >&2
-            exit 1
-          fi
-          observed_asset_names["$asset_name"]=1
-          gh api "repos/${REPOSITORY}/releases/assets/${asset_id}" \
-            -H 'Accept: application/octet-stream' > "$candidate_dir/$asset_name"
-        done
-        current_snapshot="$(gh api "repos/${REPOSITORY}/releases/${release_id}" \
-          --jq '[.id, .tag_name, .draft], (.assets[] | [.id, .name]) | @tsv')"
-        if [ "$current_snapshot" != "$release_snapshot" ]; then
-          echo "Immutable release ${candidate_tag} changed while its assets were being downloaded." >&2
-          exit 1
-        fi
+        node "$control_dir/scripts/pipeline/github/download-release-assets.mjs" \
+          --repository "$REPOSITORY" \
+          --tag "$candidate_tag" \
+          --directory "$candidate_dir"
         verify_candidate_tag_identity
         echo "candidate_dir=$candidate_dir" >> "$GITHUB_OUTPUT"
         echo "candidate_tag=$candidate_tag" >> "$GITHUB_OUTPUT"

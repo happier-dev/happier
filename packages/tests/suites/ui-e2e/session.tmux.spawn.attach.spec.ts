@@ -95,6 +95,13 @@ async function ensureTmuxSettingsInUi(params: {
     await expect(terminalHostItem).toHaveCount(1, { timeout: 60_000 });
     await terminalHostItem.scrollIntoViewIfNeeded();
     await terminalHostItem.click();
+    const agentManagerOption = page.getByTestId('settings-session-terminal-host-option-agent_manager');
+    await expect(agentManagerOption).toBeVisible();
+    await agentManagerOption.click();
+    await expect(terminalHostItem).toContainText('agent-manager');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(terminalHostItem).toContainText('agent-manager');
+    await terminalHostItem.click();
     const tmuxOption = page.getByTestId('settings-session-terminal-host-option-tmux');
     await expect(tmuxOption).toBeVisible();
     await tmuxOption.click();

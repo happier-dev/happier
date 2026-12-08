@@ -29,12 +29,38 @@ describe('normalizeClaudeUnifiedPromptIdentityText', () => {
     expect(normalizeClaudeUnifiedPromptIdentityText(prompt)).toBe(prompt);
   });
 
+  it('correlates a wrapped paste with native image labels outside the prompt text', () => {
+    const injected = '[Image #7]\nDiscuss that literal label.';
+    const imageLabels = '[Image #1] [Image #2]';
+    const wrapped = `${PASTE_OPEN}\n${injected}\n${PASTE_CLOSE}`;
+
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n\n${wrapped}`)).toBe(injected);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${injected}`)).toBe(`${imageLabels}\n${injected}`);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${wrapped.replace(PASTE_CLOSE, '</pasted_content id="a8f3">')}`))
+      .toBe(`${imageLabels}\n${injected}`);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${wrapped}\nOther user text`))
+      .toBe(`${imageLabels}\n${injected}\nOther user text`);
+  });
+
   it('distinguishes two different pasted prompts', () => {
     const left = `${PASTE_OPEN}\nship the release\n${PASTE_CLOSE}`;
     const right = `${PASTE_OPEN}\nrevert the release\n${PASTE_CLOSE}`;
 
     expect(normalizeClaudeUnifiedPromptIdentityText(left))
       .not.toBe(normalizeClaudeUnifiedPromptIdentityText(right));
+  });
+
+  it('matches Claude native paste tab expansion without ignoring other indentation changes', () => {
+    // Claude Code 2.1.316's native editor expands every pasted tab to four spaces.
+    const injected = 'History:\n\tconst value = 1;\n\t\treturn value;\nReply only ok';
+    const recorded = `${PASTE_OPEN}\nHistory:\n    const value = 1;\n        return value;\nReply only ok\n${PASTE_CLOSE}`;
+
+    expect(normalizeClaudeUnifiedPromptIdentityText(recorded))
+      .toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
+    expect(normalizeClaudeUnifiedPromptIdentityText(recorded.replace('    const', '  const')))
+      .not.toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
+    expect(normalizeClaudeUnifiedPromptIdentityText(recorded.replace('value = 1', 'value = 2')))
+      .not.toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
   });
 
   it('matches a pasted prompt against the composer rendering of the injected text', () => {

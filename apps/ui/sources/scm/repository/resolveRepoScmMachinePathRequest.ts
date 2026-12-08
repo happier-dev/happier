@@ -1,5 +1,8 @@
+import { normalizeLiteralFileSystemPath } from '@happier-dev/protocol';
+
 import { storage } from '@/sync/domains/state/storage';
-import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { readNonBlankPath, resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { isAbsoluteLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 
 export function resolveRepoScmMachinePathRequest(input: Readonly<{
     machineId: string;
@@ -10,14 +13,16 @@ export function resolveRepoScmMachinePathRequest(input: Readonly<{
     repoIdentityKey: string;
 }> | null {
     const machineId = input.machineId.trim();
-    const rawPath = input.path.trim();
+    const rawPath = readNonBlankPath(input.path);
     if (!machineId || !rawPath) {
         return null;
     }
 
     const state = storage.getState();
     const homeDir = state.machines?.[machineId]?.metadata?.homeDir;
-    const resolvedPath = resolveAbsolutePath(rawPath, homeDir);
+    // Native paths identify a machine directory. Keep the existing padding rules for typed shorthand.
+    const path = isAbsoluteLocalPath(normalizeLiteralFileSystemPath(rawPath)) ? rawPath : rawPath.trim();
+    const resolvedPath = resolveAbsolutePath(path, homeDir);
     return {
         machineId,
         resolvedPath,

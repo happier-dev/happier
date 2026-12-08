@@ -59,6 +59,7 @@ async function validateServerPrismaEnginesForTarget({
 
 export async function buildServerBinaryArtifactPayload({
   repoRoot,
+  uiWebDistPath,
   payloadDir,
   target = resolveCurrentBinaryTarget({ availableTargets: SERVER_BINARY_TARGETS }),
   serverComponent = 'happier-server-light',
@@ -73,6 +74,7 @@ export async function buildServerBinaryArtifactPayload({
   copyPath = defaultCopyPath,
 }: {
   repoRoot: string;
+  uiWebDistPath?: string;
   payloadDir: string;
   target?: BinaryTarget;
   serverComponent?: ServerComponent;
@@ -103,6 +105,7 @@ export async function buildServerBinaryArtifactPayload({
   );
   const sidecarEntries = await resolveServerBinarySidecarEntries({
     repoRoot,
+    uiWebDistPath,
     target,
     serverComponent,
     buildDbProviders,

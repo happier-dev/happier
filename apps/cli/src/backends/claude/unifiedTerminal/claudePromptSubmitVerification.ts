@@ -1,16 +1,11 @@
 import type { TerminalPromptSubmitVerificationPolicy } from '@/integrations/terminalHost/promptSubmitVerification';
-import { isExactClaudePastedTextMarker } from './claudePastedTextMarker';
+import { isClaudeCollapsedPasteComposer } from './claudePastedTextMarker';
 import { isClaudeUnifiedComposerTextMatch } from './promptIdentity';
 import { classifyClaudeOwnComposerDraft } from './ownComposerDraftClassification';
 import { parseClaudeScreenState } from './tuiControls/screenState';
 
 function normalizeNewlines(value: string): string {
   return value.replace(/\r\n?/g, '\n');
-}
-
-function isCollapsedPastedTextComposer(composerContent: string | null): boolean {
-  return composerContent !== null
-    && isExactClaudePastedTextMarker(composerContent);
 }
 
 function shouldVerifyAfterSubmit(promptText: string): boolean {
@@ -23,7 +18,7 @@ function isPromptInComposer(params: Readonly<{
   beforeSubmit?: boolean;
 }>): boolean {
   const state = parseClaudeScreenState(params.screenText);
-  const matches = (composerText: string) => isCollapsedPastedTextComposer(composerText)
+  const matches = (composerText: string) => isClaudeCollapsedPasteComposer(composerText)
     || isClaudeUnifiedComposerTextMatch({
       promptText: params.promptText,
       composerText,

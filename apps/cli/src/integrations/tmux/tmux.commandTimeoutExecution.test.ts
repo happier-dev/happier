@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 
-vi.mock('child_process', () => ({ spawn: spawnMock }));
+vi.mock('child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: spawnMock,
+}));
 
 describe('TmuxUtilities command execution timeout', () => {
   it('settles when killing a stuck child does not emit close', async () => {

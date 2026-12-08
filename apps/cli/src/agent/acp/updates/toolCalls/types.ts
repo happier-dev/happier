@@ -1,4 +1,10 @@
+import type { AcpToolCallAutoReview } from '@/agent/transport/TransportHandler';
+
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+
+export function isAcpToolCallTerminalStatus(status: unknown): status is 'completed' | 'failed' | 'cancelled' {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
 
 export type AcpToolCallSnapshot = Readonly<{
   toolCallId: string;
@@ -10,6 +16,8 @@ export type AcpToolCallSnapshot = Readonly<{
   content?: unknown[] | null;
   locations?: unknown[] | null;
   _meta?: Record<string, unknown> | null;
+  /** The agent's own auto-review verdict (`TransportHandler.readToolCallAutoReview`). */
+  autoReview?: AcpToolCallAutoReview;
   [key: string]: unknown;
 }>;
 

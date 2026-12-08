@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { z } from 'zod';
 import { logger } from '@/ui/logger'
+import { enrichSessionMetadataWithRepository } from '@/agent/runtime/enrichSessionMetadataWithRepository';
 import type {
   AgentState,
   CreateSessionResponse,
@@ -415,6 +416,7 @@ export class ApiClient {
     metadata: Metadata,
     state: AgentState | null
   }): Promise<Session | null> {
+    await enrichSessionMetadataWithRepository(opts.metadata);
     const sessionsUrl = withConnectedServiceReaderSupport(`${resolveServerHttpBaseUrl()}/v1/sessions`);
 
     const serverBaseUrl = resolveServerHttpBaseUrl();
@@ -786,8 +788,10 @@ export class ApiClient {
       serviceManaged?: boolean;
       serviceLabel?: string;
     }>,
+    initialKeptDueAtMs?: number | null,
   ): ApiMachineClient {
     return new ApiMachineClient(this.credential.token, machine, ownershipMetadata, {
+      initialKeptDueAtMs,
       connectedAccounts: this.createConnectedAccountCredentialResolver(),
       connectedServiceImportAccount: { api: this, credentials: this.credential },
     });
@@ -1497,6 +1501,7 @@ export class ApiClient {
       staleAfterMs: number;
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       materialFingerprint?: string;
+      refreshErrorAt?: number;
     };
   }): Promise<void> {
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1561,6 +1566,7 @@ export class ApiClient {
       staleAfterMs: number;
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       refreshRequestedAt?: number;
+      refreshErrorAt?: number;
     };
   } | null> {
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1600,6 +1606,7 @@ export class ApiClient {
         staleAfterMs: z.number(),
         status: z.enum(['ok', 'unavailable', 'estimated', 'error']),
         refreshRequestedAt: z.number().optional(),
+        refreshErrorAt: z.number().optional(),
       }).safeParse(rawRecord.metadata);
       if (!metadataParsed.success) {
         throw createConnectedServiceQuotaProtocolError('Invalid provider account usage snapshot response', metadataParsed.error);
@@ -1645,6 +1652,8 @@ export class ApiClient {
       fetchedAt: number;
       staleAfterMs: number;
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
+      refreshRequestedAt?: number;
+      refreshErrorAt?: number;
     };
   } | null> {
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1684,6 +1693,7 @@ export class ApiClient {
         staleAfterMs: z.number(),
         status: z.enum(['ok', 'unavailable', 'estimated', 'error']),
         refreshRequestedAt: z.number().optional(),
+        refreshErrorAt: z.number().optional(),
       }).safeParse((raw as any).metadata);
 
       if (!metadataParsed.success) {
@@ -1862,6 +1872,7 @@ export class ApiClient {
       staleAfterMs: number;
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       refreshRequestedAt?: number;
+      refreshErrorAt?: number;
     };
   } | null> {
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1919,6 +1930,7 @@ export class ApiClient {
         staleAfterMs: z.number(),
         status: z.enum(['ok', 'unavailable', 'estimated', 'error']),
         refreshRequestedAt: z.number().optional(),
+        refreshErrorAt: z.number().optional(),
       }).safeParse(rawRecord.metadata);
       if (!metadataParsed.success) {
         throw createConnectedServiceQuotaProtocolError('Invalid provider account usage snapshot response', metadataParsed.error);
@@ -1965,6 +1977,7 @@ export class ApiClient {
       staleAfterMs: number;
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       refreshRequestedAt?: number;
+      refreshErrorAt?: number;
     };
   } | null> {
     const serverUrl = resolveServerHttpBaseUrl();
@@ -2012,6 +2025,7 @@ export class ApiClient {
         staleAfterMs: z.number(),
         status: z.enum(['ok', 'unavailable', 'estimated', 'error']),
         refreshRequestedAt: z.number().optional(),
+        refreshErrorAt: z.number().optional(),
       }).safeParse((raw as any).metadata);
 
       if (!metadataParsed.success) {

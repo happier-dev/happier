@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { validateDirectMachineSource } from './validateDirectMachineSource';
 
 describe('validateDirectMachineSource', () => {
-  it.each(['auggie', 'qwen', 'kilo', 'devin', 'kimi', 'copilot', 'fx'] as const)(
+  it.each(['auggie', 'qwen', 'kilo', 'devin', 'kimi', 'copilot', 'fx', 'agy'] as const)(
     'accepts the generic ACP session-list source for declared provider %s',
     (providerId) => {
       expect(
@@ -16,7 +16,7 @@ describe('validateDirectMachineSource', () => {
     },
   );
 
-  it.each(['agy', 'droid'] as const)(
+  it.each(['droid'] as const)(
     'rejects the generic ACP session-list source for provider %s without an upstream listing contract',
     (providerId) => {
       expect(

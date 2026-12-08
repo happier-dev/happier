@@ -1,0 +1,486 @@
+name: RELEASE — Plan exact channel once
+
+on:
+  workflow_call:
+    inputs:
+      request_json:
+        required: true
+        type: string
+      admission_json:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+    outputs:
+      plan_json:
+        value: ${{ toJSON(jobs.plan.outputs) }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Admit and plan exact release candidate
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      source_ref: ${{ steps.dispatch.outputs.source_ref }}
+      base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      validation_profile: ${{ steps.profile.outputs.profile }}
+      checks_profile: ${{ steps.profile.outputs.checks_profile }}
+      resume_verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json }}
+      resume_desktop_run_number: ${{ steps.resolve_resume.outputs.desktop_run_number }}
+      resume_desktop_artifacts: ${{ steps.resolve_resume.outputs.desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ steps.resolve_resume.outputs.desktop_finalized_artifacts }}
+      resume_source_sha: ${{ steps.resolve_resume.outputs.source_sha }}
+      resume_cli_version: ${{ steps.resolve_resume.outputs.cli_version }}
+      resume_stack_version: ${{ steps.resolve_resume.outputs.stack_version }}
+      resume_server_version: ${{ steps.resolve_resume.outputs.server_version }}
+      resume_ui_web_version: ${{ steps.resolve_resume.outputs.ui_web_version }}
+      resume_cli_requested: ${{ steps.resolve_resume.outputs.cli_requested }}
+      resume_stack_requested: ${{ steps.resolve_resume.outputs.stack_requested }}
+      resume_server_requested: ${{ steps.resolve_resume.outputs.server_requested }}
+      resume_ui_web_requested: ${{ steps.resolve_resume.outputs.ui_web_requested }}
+      resume_deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested }}
+      resume_deploy_server_requested: ${{ steps.resolve_resume.outputs.deploy_server_requested }}
+      resume_deploy_website_requested: ${{ steps.resolve_resume.outputs.deploy_website_requested }}
+      resume_deploy_docs_requested: ${{ steps.resolve_resume.outputs.deploy_docs_requested }}
+      resume_docker_requested: ${{ steps.resolve_resume.outputs.docker_requested }}
+      resume_npm_requested: ${{ steps.resolve_resume.outputs.npm_requested }}
+      resume_deploy_ui_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete }}
+      resume_ui_ota_complete: ${{ steps.resolve_resume.outputs.ui_ota_complete }}
+      resume_ui_native_ios_complete: ${{ steps.resolve_resume.outputs.ui_native_ios_complete }}
+      resume_ui_native_android_complete: ${{ steps.resolve_resume.outputs.ui_native_android_complete }}
+      resume_ui_apk_complete: ${{ steps.resolve_resume.outputs.ui_apk_complete }}
+      resume_deploy_server_complete: ${{ steps.resolve_resume.outputs.deploy_server_complete }}
+      resume_deploy_website_complete: ${{ steps.resolve_resume.outputs.deploy_website_complete }}
+      resume_deploy_docs_complete: ${{ steps.resolve_resume.outputs.deploy_docs_complete }}
+      resume_docker_complete: ${{ steps.resolve_resume.outputs.docker_complete }}
+      resume_npm_complete: ${{ steps.resolve_resume.outputs.npm_complete }}
+      resume_cli_rolling_complete: ${{ steps.resolve_resume.outputs.cli_rolling_complete }}
+      resume_stack_rolling_complete: ${{ steps.resolve_resume.outputs.stack_rolling_complete }}
+      resume_server_rolling_complete: ${{ steps.resolve_resume.outputs.server_rolling_complete }}
+      resume_ui_web_rolling_complete: ${{ steps.resolve_resume.outputs.ui_web_rolling_complete }}
+      resume_deploy_ui_web_requested: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested }}
+      resume_deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action }}
+      resume_deploy_ui_desktop_mode: ${{ steps.resolve_resume.outputs.deploy_ui_desktop_mode }}
+      resume_npm_publish_cli_requested: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested }}
+      resume_npm_publish_stack_requested: ${{ steps.resolve_resume.outputs.npm_publish_stack_requested }}
+      resume_npm_publish_server_requested: ${{ steps.resolve_resume.outputs.npm_publish_server_requested }}
+      changed_ui: ${{ steps.plan.outputs.changed_ui }}
+      changed_cli: ${{ steps.plan.outputs.changed_cli }}
+      changed_server: ${{ steps.plan.outputs.changed_server }}
+      changed_website: ${{ steps.plan.outputs.changed_website }}
+      changed_docs: ${{ steps.plan.outputs.changed_docs }}
+      changed_shared: ${{ steps.plan.outputs.changed_shared }}
+      changed_stack: ${{ steps.plan.outputs.changed_stack }}
+      bump_app: ${{ steps.bump_plan.outputs.bump_app }}
+      bump_cli: ${{ steps.bump_plan.outputs.bump_cli }}
+      bump_stack: ${{ steps.bump_plan.outputs.bump_stack }}
+      bump_server: ${{ steps.bump_plan.outputs.bump_server }}
+      bump_website: ${{ steps.bump_plan.outputs.bump_website }}
+      should_bump: ${{ steps.bump_plan.outputs.should_bump }}
+      publish_cli: ${{ steps.bump_plan.outputs.publish_cli }}
+      publish_stack: ${{ steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
+      publish_server: ${{ steps.bump_plan.outputs.publish_server }}
+      source_sha: ${{ steps.planning_source.outputs.source_sha }}
+      publish_server_runtime_needed: ${{ steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true' }}
+      publish_cli_binaries_needed: ${{ steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true' }}
+      publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
+      publish_ui_web_needed: ${{ steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true' }}
+      reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
+      publish_docker_needed: ${{ steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
+      publish_docker_relay_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true' }}
+      publish_docker_dev_box_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
+      publish_npm_needed: ${{ steps.resolve_resume.outputs.npm_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' || steps.bump_plan.outputs.publish_stack == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
+      npm_publish_cli_needed: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' }}
+      npm_publish_stack_needed: ${{ steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
+      npm_publish_server_needed: ${{ steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
+      compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
+      verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json || steps.plan.outputs.verification_risks_json }}
+      risk_cli_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.plan.outputs.risk_cli_upgrade }}
+      risk_session_continuity: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.plan.outputs.risk_session_continuity }}
+      risk_relay_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).relayUpgrade && 'true' || 'false') || steps.plan.outputs.risk_relay_upgrade }}
+      risk_mysql_contract: ${{ steps.plan.outputs.risk_mysql_contract }}
+      risk_platform_services: ${{ steps.plan.outputs.risk_platform_services }}
+      risk_trust_roots: ${{ steps.plan.outputs.risk_trust_roots }}
+      release_notes_github_markdown: ${{ steps.release_notes.outputs.github_markdown }}
+      release_notes_expo_message: ${{ steps.release_notes.outputs.expo_message }}
+      deploy_ui_needed: ${{ steps.deploy_plan.outputs.deploy_ui_needed }}
+      deploy_server_needed: ${{ steps.deploy_plan.outputs.deploy_server_needed }}
+      deploy_website_needed: ${{ steps.deploy_plan.outputs.deploy_website_needed }}
+      deploy_docs_needed: ${{ steps.deploy_plan.outputs.deploy_docs_needed }}
+      deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && (steps.deploy_plan.outputs.deploy_ui_needed == 'true' || steps.bump_plan.outputs.bump_app != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true || fromJSON(steps.request.outputs.request_json).ui_expo_action != 'none' || fromJSON(steps.request.outputs.request_json).desktop_mode != 'none')) }}
+      deploy_ui_resume_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete == 'true' && steps.resolve_resume.outputs.deploy_ui_web_requested == format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') && steps.resolve_resume.outputs.deploy_ui_expo_action == fromJSON(steps.request.outputs.request_json).ui_expo_action && steps.resolve_resume.outputs.deploy_ui_desktop_mode == fromJSON(steps.request.outputs.request_json).desktop_mode }}
+      deploy_server_requested: ${{ steps.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,') && (steps.deploy_plan.outputs.deploy_server_needed == 'true' || steps.bump_plan.outputs.bump_server != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
+      deploy_website_requested: ${{ steps.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',website,') && (steps.deploy_plan.outputs.deploy_website_needed == 'true' || steps.bump_plan.outputs.bump_website != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
+      deploy_docs_requested: ${{ steps.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',docs,') && (steps.deploy_plan.outputs.deploy_docs_needed == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
+      deploy_ui_web: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true' }}
+      deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action != 'none' && steps.resolve_resume.outputs.deploy_ui_expo_action || fromJSON(steps.request.outputs.request_json).ui_expo_action }}
+      deploy_ui_desktop_mode: ${{ (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_and_publish' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_and_publish') && 'build_and_publish' || (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_only' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_only') && 'build_only' || 'none' }}
+    steps:
+      - name: Checkout trusted release control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Compose the admitted channel planning request
+        id: request
+        env:
+          REQUEST_JSON: ${{ inputs.request_json }}
+          ADMISSION_JSON: ${{ inputs.admission_json }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            const request = JSON.parse(process.env.REQUEST_JSON);
+            const admitted = JSON.parse(process.env.ADMISSION_JSON);
+            const environment = process.env.RELEASE_ENVIRONMENT;
+            const result = {
+              ...request,
+              ...admitted,
+              environment,
+              authorized_promotion_source_sha: admitted.source_sha,
+              planning_base_sha: admitted.base_sha,
+              hotfix_base_ref: admitted.base_ref || request.hotfix_base_ref,
+              publish_ui_web: admitted.publish_ui_web === "true",
+              confirm: request.environment === "preview-and-production"
+                ? (environment === "preview" ? "release dev to preview" : "release dev to main")
+                : request.confirm,
+            };
+            appendFileSync(process.env.GITHUB_OUTPUT, `request_json=${JSON.stringify(result)}\n`);
+          '
+      - name: Resolve public profile
+        id: profile
+        env:
+          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
+      - name: Validate release dispatch
+        id: dispatch
+        env:
+          AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
+          RESUME_RUN_ID: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
+          HMAINT_OPERATION_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
+          HMAINT_ATTEMPT_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_attempt_id }}
+          RELEASE_DISPATCH_ADMITTED: "true"
+          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+          HOTFIX_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).hotfix_base_ref }}
+          PLANNING_BASE_SHA: ${{ fromJSON(steps.request.outputs.request_json).planning_base_sha }}
+          RELEASE_NOTES_ID: ${{ fromJSON(steps.request.outputs.request_json).release_notes_id }}
+          CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
+          DEPLOY_TARGETS: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
+          UI_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
+          DESKTOP_MODE: ${{ fromJSON(steps.request.outputs.request_json).desktop_mode }}
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          DRY_RUN: ${{ fromJSON(steps.request.outputs.request_json).dry_run }}
+          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
+          INCLUDE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).include_validation_suites }}
+          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
+          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release/validate-release-dispatch.mjs
+      - name: Record explicit maintainer overrides
+        if: ${{ fromJSON(steps.request.outputs.request_json).waive_ci == true || fromJSON(steps.request.outputs.request_json).waive_validation_suites != '' }}
+        env:
+          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
+          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
+          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
+        run: |
+          {
+            echo '### Maintainer release overrides'
+            if [ "$WAIVE_CI" = "true" ]; then echo '- Exact-SHA CI evidence: **WAIVED**'; fi
+            if [ -n "$WAIVE_VALIDATION_SUITES" ]; then echo "- Validation suites: **WAIVED** ($WAIVE_VALIDATION_SUITES)"; fi
+            echo "- Reason: $OVERRIDE_REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Resolve resumable release candidates
+        id: resolve_resume
+        uses: ./.github/actions/resolve-release-resume
+        with:
+          origin_run_id: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
+          expected_workflow: .github/workflows/release.yml
+          expected_channel: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && 'production' || 'preview' }}
+          expected_source_sha: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
+          expected_operation_id: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
+          status_artifact_name: ""
+      - name: Checkout authorized release planning source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
+          path: release-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify authorized promotion source
+        id: planning_source
+        working-directory: release-source
+        env:
+          PREFLIGHT_SOURCE_SHA: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
+        run: |
+          set -euo pipefail
+          checkout_sha="$(git rev-parse HEAD)"
+          echo "source_sha=$checkout_sha" >> "$GITHUB_OUTPUT"
+          if [ "$checkout_sha" != "$PREFLIGHT_SOURCE_SHA" ]; then
+            echo "Checked out source did not match the preflight-bound release SHA." >&2
+            exit 1
+          fi
+      - name: Compute changed components (current target..authorized source)
+        id: plan
+        working-directory: release-source
+        env:
+          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+          PLAN_SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
+          PLAN_BASE_REF: ${{ steps.dispatch.outputs.base_ref }}
+          PLAN_BASE_SHA: ${{ steps.dispatch.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+
+          git fetch origin "${PLAN_BASE_REF}" "${PLAN_SOURCE_REF}" --prune --tags
+
+          source_sha="$(git rev-parse HEAD)"
+          base_sha="${PLAN_BASE_SHA}"
+          if [ -z "$base_sha" ]; then base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"; fi
+
+          node ../scripts/pipeline/release/compute-changed-components.mjs \
+            --base "$base_sha" \
+            --head "$source_sha" \
+            --out "$GITHUB_OUTPUT"
+      - name: Compute versioned component changes (latest release tags..release head)
+        id: versioned_plan
+        working-directory: release-source
+        env:
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
+        run: |
+          set -euo pipefail
+
+          git fetch origin main dev preview --prune --tags
+
+          plan_head_sha="$(git rev-parse HEAD)"
+
+          node ../scripts/pipeline/release/compute-versioned-component-changes.mjs \
+            --environment "$ENVIRONMENT" \
+            --head "$plan_head_sha" \
+            --out "$GITHUB_OUTPUT"
+      - name: Release plan summary
+        env:
+          APP_BASELINE_TAG: ${{ steps.versioned_plan.outputs.app_baseline_tag || 'none' }}
+          CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
+          CHANGED_DOCS: ${{ steps.plan.outputs.changed_docs }}
+          CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
+          CHANGED_SHARED: ${{ steps.plan.outputs.changed_shared }}
+          CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
+          CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
+          CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
+          CHECKS_PROFILE: ${{ steps.profile.outputs.checks_profile }}
+          CLI_BASELINE_TAG: ${{ steps.versioned_plan.outputs.cli_baseline_tag || 'none' }}
+          COMMIT_COUNT: ${{ steps.plan.outputs.commit_count }}
+          CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
+          DEPLOY_TARGETS: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
+          DESKTOP_MODE: ${{ fromJSON(steps.request.outputs.request_json).desktop_mode }}
+          DRY_RUN: ${{ fromJSON(steps.request.outputs.request_json).dry_run }}
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          FORCE_DEPLOY: ${{ fromJSON(steps.request.outputs.request_json).force_deploy }}
+          STACK_BASELINE_TAG: ${{ steps.versioned_plan.outputs.stack_baseline_tag || 'none' }}
+          UI_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
+          VERSIONED_APP_CHANGED: ${{ steps.versioned_plan.outputs.changed_app }}
+          VERSIONED_CLI_CHANGED: ${{ steps.versioned_plan.outputs.changed_cli }}
+          VERSIONED_SERVER_CHANGED: ${{ steps.versioned_plan.outputs.changed_server }}
+          VERSIONED_STACK_CHANGED: ${{ steps.versioned_plan.outputs.changed_stack }}
+          SERVER_BASELINE_TAG: ${{ steps.versioned_plan.outputs.server_baseline_tag || 'none' }}
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Release plan (dev → main)"
+            echo ""
+            echo "- checks_profile: \`$CHECKS_PROFILE\`"
+            echo "- environment: \`$ENVIRONMENT\`"
+            echo "- confirm: \`$CONFIRM\`"
+            echo "- dry_run: \`$DRY_RUN\`"
+            echo "- deploy_targets: \`$DEPLOY_TARGETS\`"
+            echo "- force_deploy: \`$FORCE_DEPLOY\`"
+            echo "- ui_expo_action: \`$UI_EXPO_ACTION\` (builder=\`eas_cloud\`, platform=\`all\`, profile=\`auto\`, android_release_status=\`draft\`)"
+            echo "- desktop_mode: \`$DESKTOP_MODE\`"
+            echo ""
+            echo "- commits to release (main..dev): \`$COMMIT_COUNT\`"
+            echo ""
+            echo "### Changed components (main..dev)"
+            echo "- ui: \`$CHANGED_UI\`"
+            echo "- cli: \`$CHANGED_CLI\`"
+            echo "- server: \`$CHANGED_SERVER\`"
+            echo "- stack: \`$CHANGED_STACK\`"
+            echo "- website: \`$CHANGED_WEBSITE\`"
+            echo "- docs: \`$CHANGED_DOCS\`"
+            echo "- shared (agents/protocol): \`$CHANGED_SHARED\`"
+            echo ""
+            echo "### Versioned components since latest release tags"
+            echo "- app: \`$VERSIONED_APP_CHANGED\` (baseline=\`$APP_BASELINE_TAG\`)"
+            echo "- cli: \`$VERSIONED_CLI_CHANGED\` (baseline=\`$CLI_BASELINE_TAG\`)"
+            echo "- stack: \`$VERSIONED_STACK_CHANGED\` (baseline=\`$STACK_BASELINE_TAG\`)"
+            echo "- server: \`$VERSIONED_SERVER_CHANGED\` (baseline=\`$SERVER_BASELINE_TAG\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Resolve publish + bump plan
+        id: bump_plan
+        working-directory: release-source
+        env:
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          BUMP_PRESET: none
+          BUMP_APP_OVERRIDE: preset
+          BUMP_CLI_OVERRIDE: preset
+          BUMP_STACK_OVERRIDE: preset
+          DEPLOY_TARGETS: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
+          UI_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
+          DESKTOP_MODE: ${{ fromJSON(steps.request.outputs.request_json).desktop_mode }}
+          PUBLISH_UI_WEB: ${{ fromJSON(steps.request.outputs.request_json).publish_ui_web }}
+          CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
+          CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
+          CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
+          CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
+          CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
+          CHANGED_SHARED: ${{ steps.plan.outputs.changed_shared }}
+          VERSIONED_APP_CHANGED: ${{ steps.versioned_plan.outputs.changed_app }}
+          VERSIONED_CLI_CHANGED: ${{ steps.versioned_plan.outputs.changed_cli }}
+          VERSIONED_STACK_CHANGED: ${{ steps.versioned_plan.outputs.changed_stack }}
+          VERSIONED_SERVER_CHANGED: ${{ steps.versioned_plan.outputs.changed_server }}
+          RESUME_CLI_VERSION: ${{ steps.resolve_resume.outputs.cli_version }}
+          RESUME_STACK_VERSION: ${{ steps.resolve_resume.outputs.stack_version }}
+          RESUME_SERVER_VERSION: ${{ steps.resolve_resume.outputs.server_version }}
+          FORCE_DEPLOY: ${{ fromJSON(steps.request.outputs.request_json).force_deploy }}
+        run: |
+          set -euo pipefail
+          node ../scripts/pipeline/release/resolve-bump-plan.mjs \
+            --environment "${ENVIRONMENT}" \
+            --bump-preset "${BUMP_PRESET}" \
+            --require-materialized \
+            --bump-app-override "${BUMP_APP_OVERRIDE}" \
+            --bump-cli-override "${BUMP_CLI_OVERRIDE}" \
+            --bump-stack-override "${BUMP_STACK_OVERRIDE}" \
+            --deploy-targets "${DEPLOY_TARGETS}" \
+            --ui-expo-action "${UI_EXPO_ACTION}" \
+            --desktop-mode "${DESKTOP_MODE}" \
+            --publish-ui-web "${PUBLISH_UI_WEB}" \
+            --force-deploy "${FORCE_DEPLOY}" \
+            --changed-ui "${CHANGED_UI}" \
+            --changed-cli "${CHANGED_CLI}" \
+            --changed-stack "${CHANGED_STACK}" \
+            --changed-server "${CHANGED_SERVER}" \
+            --changed-website "${CHANGED_WEBSITE}" \
+            --changed-shared "${CHANGED_SHARED}" \
+            --versioned-app-changed "${VERSIONED_APP_CHANGED}" \
+            --versioned-cli-changed "${VERSIONED_CLI_CHANGED}" \
+            --versioned-stack-changed "${VERSIONED_STACK_CHANGED}" \
+            --versioned-server-changed "${VERSIONED_SERVER_CHANGED}" \
+            --resume-cli-version "${RESUME_CLI_VERSION}" \
+            --resume-stack-version "${RESUME_STACK_VERSION}" \
+            --resume-server-version "${RESUME_SERVER_VERSION}" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Resolve immutable UI-web candidate
+        id: ui_web_candidate
+        working-directory: release-source
+        env:
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          WEB_SELECTED: ${{ steps.bump_plan.outputs.publish_ui_web }}
+          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+          RESUME_VERSION: ${{ steps.resolve_resume.outputs.ui_web_version }}
+        run: |
+          set -euo pipefail
+          node ../scripts/pipeline/release/resolve-ui-web-candidate.mjs \
+            --environment "$ENVIRONMENT" \
+            --web-selected "$WEB_SELECTED" \
+            --source-sha "$SOURCE_SHA" \
+            --resume-version "$RESUME_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Project approved release notes from exact candidate
+        id: release_notes
+        env:
+          RELEASE_NOTES_ID: ${{ fromJSON(steps.request.outputs.request_json).release_notes_id }}
+          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          UI_VERSION="$(node -p "require('./release-source/apps/ui/package.json').version")"
+          CLI_VERSION="$(node -p "require('./release-source/apps/cli/package.json').version")"
+          STACK_VERSION="$(node -p "require('./release-source/apps/stack/package.json').version")"
+          SERVER_VERSION="$(node -p "require('./release-source/apps/server/package.json').version")"
+          export UI_VERSION CLI_VERSION STACK_VERSION SERVER_VERSION
+          node "$GITHUB_WORKSPACE/scripts/pipeline/release/release-notes/project-release-notes.mjs" \
+            --release-id "$RELEASE_NOTES_ID" \
+            --source-sha "$SOURCE_SHA" \
+            --component-version "ui=$UI_VERSION" \
+            --component-version "cli=$CLI_VERSION" \
+            --component-version "stack=$STACK_VERSION" \
+            --component-version "server=$SERVER_VERSION" \
+            --changelog "$GITHUB_WORKSPACE/release-source/apps/ui/CHANGELOG.md" | \
+            node --input-type=module -e '
+              import { appendFileSync } from "node:fs";
+              import { createHash } from "node:crypto";
+              let raw = "";
+              for await (const chunk of process.stdin) raw += chunk;
+              const bundle = JSON.parse(raw);
+              const expectedComponents = {
+                ui: process.env.UI_VERSION,
+                cli: process.env.CLI_VERSION,
+                stack: process.env.STACK_VERSION,
+                server: process.env.SERVER_VERSION,
+              };
+              const actualComponents = bundle.release?.components;
+              const componentsMatch = actualComponents && Object.keys(expectedComponents).length === Object.keys(actualComponents).length && Object.entries(expectedComponents).every(([key, value]) => actualComponents[key] === value);
+              if (bundle.kind !== "happier.release-notes.projection.v2" || bundle.schemaVersion !== 2 || bundle.release?.id !== process.env.RELEASE_NOTES_ID || bundle.release?.sourceSha !== process.env.SOURCE_SHA || !componentsMatch) {
+                throw new Error("Invalid exact-candidate release-notes projection");
+              }
+              const values = {
+                github_markdown: bundle.projections?.github?.markdown,
+                expo_message: bundle.projections?.expo?.message,
+              };
+              for (const [key, value] of Object.entries(values)) {
+                if (typeof value !== "string") throw new Error(`Missing ${key} projection`);
+                const delimiter = `RELEASE_NOTES_${createHash("sha256").update(`${key}:${value}`).digest("hex")}`;
+                appendFileSync(process.env.GITHUB_OUTPUT, `${key}<<${delimiter}\n${value}\n${delimiter}\n`);
+              }
+            '
+      - name: Compute deploy plan (deploy/<env>/* behind release source?)
+        id: deploy_plan
+        working-directory: release-source
+        env:
+          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
+          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+          FORCE_DEPLOY: ${{ fromJSON(steps.request.outputs.request_json).force_deploy }}
+          DEPLOY_UI: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') }}
+          DEPLOY_SERVER: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,') }}
+          DEPLOY_WEBSITE: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',website,') }}
+          DEPLOY_DOCS: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',docs,') }}
+        run: |
+          set -euo pipefail
+          node ../scripts/pipeline/release/compute-deploy-plan.mjs \
+            --deploy-environment "${ENVIRONMENT}" \
+            --source-ref "${SOURCE_SHA}" \
+            --force-deploy "${FORCE_DEPLOY}" \
+            --deploy-ui "${DEPLOY_UI}" \
+            --deploy-server "${DEPLOY_SERVER}" \
+            --deploy-website "${DEPLOY_WEBSITE}" \
+            --deploy-docs "${DEPLOY_DOCS}" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Admit reconstructable resumed UI publication intent
+        if: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' }}
+        env:
+          CURRENT_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
+          RESUME_EXPO_ACTION: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action }}
+        run: |
+          set -euo pipefail
+          if [ "$RESUME_EXPO_ACTION" != none ] && [ "$CURRENT_EXPO_ACTION" != none ] && [ "$RESUME_EXPO_ACTION" != "$CURRENT_EXPO_ACTION" ]; then
+            echo "Cannot combine resumed Expo action '$RESUME_EXPO_ACTION' with current action '$CURRENT_EXPO_ACTION' in one canonical UI publication." >&2
+            exit 1
+          fi

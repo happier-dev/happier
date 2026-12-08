@@ -53,6 +53,13 @@ function isClaudeUnifiedTerminalHost(value: string): value is ClaudeUnifiedTermi
     return (CLAUDE_UNIFIED_TERMINAL_HOSTS as readonly string[]).includes(value);
 }
 
+/** A concrete host unified Claude can launch in: every selectable host except `auto`. */
+export type ClaudeUnifiedTerminalHostKind = Exclude<ClaudeUnifiedTerminalHost, 'auto'>;
+
+export function isClaudeUnifiedTerminalHostKind(value: unknown): value is ClaudeUnifiedTerminalHostKind {
+    return typeof value === 'string' && value !== 'auto' && isClaudeUnifiedTerminalHost(value);
+}
+
 function isClaudeUnifiedTerminalResumeChoice(value: string): value is ClaudeUnifiedTerminalResumeChoice {
     return (CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES as readonly string[]).includes(value);
 }
@@ -85,7 +92,7 @@ export const DEFAULT_CLAUDE_REMOTE_META_STATE: ClaudeRemoteMetaState = Object.fr
     // Default to loading BOTH user + project settings so Claude Code can see the user's
     // globally configured MCP servers (and other preferences) when launched by Happier.
     claudeRemoteSettingSources: 'user_project',
-    claudeCodeIncludeInNativeHistory: false,
+    claudeCodeIncludeInNativeHistory: CLAUDE_REMOTE_PROVIDER_SETTINGS_DEFAULTS.claudeCodeIncludeInNativeHistory,
     claudeCodeExperimentalAgentTeamsEnabled: false,
     claudeLocalPermissionBridgeEnabled: true,
     claudeLocalPermissionBridgeWaitIndefinitely: true,

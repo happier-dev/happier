@@ -12,6 +12,8 @@ import type {
   InitializeRequest,
   InitializeResponse,
   LoadSessionRequest,
+  LogoutRequest,
+  LogoutResponse,
   LoadSessionResponse,
   ListSessionsRequest,
   ListSessionsResponse,
@@ -19,6 +21,8 @@ import type {
   NewSessionResponse,
   PromptRequest,
   PromptResponse,
+  ResumeSessionRequest,
+  ResumeSessionResponse,
   SetSessionConfigOptionRequest,
   SetSessionConfigOptionResponse,
   SetSessionModeRequest,
@@ -151,6 +155,12 @@ export class AcpAgentPeer {
     return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.authenticate, params));
   }
 
+  /** Signs the agent out; callers first check `agentCapabilities.auth.logout` from `initialize`. */
+  logout(params: LogoutRequest): Promise<LogoutResponse> {
+    this.assertActive();
+    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.logout, params));
+  }
+
   newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     this.assertActive();
     return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.new, params));
@@ -160,6 +170,14 @@ export class AcpAgentPeer {
     this.assertActive();
     return this.requestWithDiagnostics(
       () => this.context.request(this.methods.agent.session.load, params),
+    ).then((response) => response ?? {});
+  }
+
+  /** Reattaches an existing session without replaying its history; callers first check `sessionCapabilities.resume`. */
+  resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+    this.assertActive();
+    return this.requestWithDiagnostics(
+      () => this.context.request(this.methods.agent.session.resume, params),
     ).then((response) => response ?? {});
   }
 

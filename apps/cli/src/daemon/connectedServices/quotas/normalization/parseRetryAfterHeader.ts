@@ -3,8 +3,9 @@ export type ProviderResetTiming = Readonly<{
   resetAtMs: number | null;
 }>;
 
+// Human durations and Go's `time.Duration` syntax (`1h33m38.2s`, `250ms`, `1500us`, `2500000ns`).
 const DURATION_PART_PATTERN =
-  /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h|days?|d)(?=\s|\d|$|[.,;:])/giu;
+  /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|ns|us|µs|μs|seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h|days?|d)(?=\s|\d|$|[.,;:"\]}])/giu;
 
 function normalizeString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -27,6 +28,8 @@ export function parseCompactDurationMs(value: unknown): number | null {
     if (!Number.isFinite(amount) || amount < 0 || !unit) continue;
     matched = true;
     if (unit.startsWith('ms') || unit.startsWith('millisecond')) totalMs += amount;
+    else if (unit === 'ns') totalMs += amount / 1_000_000;
+    else if (unit === 'us' || unit === 'µs' || unit === 'μs') totalMs += amount / 1000;
     else if (unit === 's' || unit.startsWith('sec')) totalMs += amount * 1000;
     else if (unit === 'm' || unit.startsWith('min')) totalMs += amount * 60_000;
     else if (unit === 'h' || unit.startsWith('hr') || unit.startsWith('hour')) totalMs += amount * 3_600_000;

@@ -12,6 +12,18 @@ describe('buildTerminalMetadataFromRuntimeFlags', () => {
     });
   });
 
+  it('publishes an agent-manager runner and an agent-manager request of a headless controller', () => {
+    expect(buildTerminalMetadataFromRuntimeFlags({ mode: 'agent_manager', requested: 'agent_manager', attachmentId: 'attachment-1' }))
+      .toEqual({
+        mode: 'agent_manager',
+        requested: 'agent_manager',
+        controlServiceabilityV1: { v: 1, attachmentId: 'attachment-1', state: 'servable', observedAt: expect.any(Number) },
+      });
+    expect(buildTerminalMetadataFromRuntimeFlags({ mode: 'plain', requested: 'agent_manager' })).toEqual({
+      mode: 'plain', requested: 'agent_manager',
+    });
+  });
+
   it('keeps the stable terminal identity of an inherited Herdr pane', () => {
     expect(buildTerminalMetadataFromRuntimeFlags({
       mode: 'herdr',

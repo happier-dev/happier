@@ -68,6 +68,7 @@ declare const cliDistBuildManifest: {
     entrypoint?: string;
   }>): CliRuntimeAssetIntegrityResult;
   readRecordedCliDistBuildManifestFingerprint(distDir: string): string | null;
+  readRecordedCliDistBuildVersion(distDir: string, readFile?: typeof import('node:fs').readFileSync): string | null;
   refreshCliRuntimeAssetBuildManifest(params: Readonly<{
     runtimeRoot: string;
     entrypoint: string;

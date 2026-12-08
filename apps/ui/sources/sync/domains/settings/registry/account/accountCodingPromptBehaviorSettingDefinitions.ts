@@ -9,7 +9,7 @@ export const ACCOUNT_CODING_PROMPT_BEHAVIOR_SETTING_DEFINITIONS = defineSettingD
     codingPromptBehaviorV1: {
         schema: CodingPromptBehaviorV1Schema.default(DEFAULT_CODING_PROMPT_BEHAVIOR_V1),
         default: DEFAULT_CODING_PROMPT_BEHAVIOR_V1,
-        description: 'Controls whether built-in coding prompt guidance asks agents to update titles or propose response options',
+        description: 'Controls whether built-in coding prompt guidance asks agents to update titles, keep plan steps, suggest visuals or propose response options',
         storageScope: 'account',
         analytics: {
             trackCurrentState: true,
@@ -21,6 +21,8 @@ export const ACCOUNT_CODING_PROMPT_BEHAVIOR_SETTING_DEFINITIONS = defineSettingD
                 const parsed = CodingPromptBehaviorV1Schema.parse(value);
                 return {
                     sessionTitleUpdates: parsed.sessionTitleUpdates,
+                    planStepsGuidance: parsed.planStepsGuidance,
+                    visualSuggestions: parsed.visualSuggestions,
                     responseOptions: parsed.responseOptions,
                 };
             },

@@ -133,14 +133,49 @@ describe('ephemeral.task.run session RPC handler', () => {
       expect(res.ok).toBe(true);
       expect(res.result?.title).toBe('feat: update a');
       expect(createdBackendOpts).toEqual([
-        {
+        expect.objectContaining({
           backendId: 'customAcp',
           permissionMode: 'no_tools',
           backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
-        },
+        }),
       ]);
       expect(String(capture.lastPrompt)).toContain('Commit message');
       expect(String(capture.lastPrompt)).toContain('a.txt');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs the helper as an isolated ephemeral task and reports a backend that refuses one', async () => {
+    const repoDir = await createTmpGitRepo();
+    const reply = JSON.stringify({ title: 'feat: update a', body: '', message: 'feat: update a' });
+    const requests: unknown[] = [];
+    let refusal: Error | null = null;
+    try {
+      const client = createEncryptedRpcTestClient({
+        scopePrefix: 'sess_6',
+        registerHandlers: (rpc) => registerEphemeralTaskHandlers(rpc, {
+          workingDirectory: repoDir,
+          createBackend: (opts) => {
+            requests.push(opts);
+            if (refusal) throw refusal;
+            return createStaticBackend(reply, { lastPrompt: '' });
+          },
+        }),
+      });
+      const request = { kind: 'scm.commit_message', sessionId: 'sess_6', input: { backendId: 'agy' }, permissionMode: 'no_tools' };
+
+      expect((await client.call<any, any>(SESSION_RPC_METHODS.EPHEMERAL_TASK_RUN, request)).ok).toBe(true);
+      // The isolation bundle owns helper isolation: it discards the native session at the end and may refuse.
+      expect(requests).toEqual([expect.objectContaining({
+        backendId: 'agy',
+        isolationScope: 'ephemeral_task',
+        start: { intent: 'scm.commit_message', retentionPolicy: 'ephemeral' },
+      })]);
+
+      refusal = new Error('global hooks are configured');
+      const refused = await client.call<any, any>(SESSION_RPC_METHODS.EPHEMERAL_TASK_RUN, request);
+      expect(refused).toMatchObject({ ok: false, error: { code: 'task_failed', message: 'global hooks are configured' } });
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

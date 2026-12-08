@@ -198,6 +198,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         pendingMessages={item.pendingMessages}
                         discardedMessages={item.discardedMessages}
                         onEditPendingMessage={onEditPendingMessage}
+                        canOpenFiles={transcriptInteraction.canOpenFiles === true}
+                        canPreviewMedia={transcriptInteraction.canPreviewMedia === true}
                         onPaintedUtteranceBubbleMeasured={recordPaintedUtteranceBubbleHeight}
                     />
                 </TranscriptEnterWrapper>

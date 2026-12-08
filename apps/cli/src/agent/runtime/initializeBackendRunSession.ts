@@ -1,4 +1,5 @@
 import type { ApiClient } from '@/api/api'
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog'
 import type {
   ApiSessionClient,
   SessionRuntimeActivityClientConfig,
@@ -36,6 +37,7 @@ import { bindHerdrAgentIfNeeded } from '@/integrations/herdr/bindManagedSession'
 import {
   createPendingFirstInputCommitter,
 } from '@/daemon/spawn/pendingFirstInput'
+import { logger } from '@/ui/logger'
 
 export interface InitializeBackendRunSessionOptions {
   api: Pick<ApiClient, 'getOrCreateSession' | 'sessionSyncClient'>
@@ -64,6 +66,7 @@ export interface InitializeBackendRunSessionOptions {
   onAttachMetadataSnapshotError?: (error: unknown) => void
   onAttachMetadataSnapshotMissing?: (error: unknown | null) => void
   onAttachMetadataSnapshotReady?: (snapshot: unknown, session: ApiSessionClient) => void | Promise<void>
+  prepareAttachedAgentState?: (state: AgentState) => AgentState
   onDaemonSessionReported?: (opts: { sessionId: string }) => void | Promise<void>
   startupSideEffectsOrder?: 'report-first' | 'persist-first'
   /** Runtime-owned hosts publish their own attachment, binding, and startup failures. */
@@ -93,7 +96,11 @@ export interface InitializeBackendRunSessionResult {
   reportedSessionId: string | null
   attachedToExistingSession: boolean
   disposeRuntimeActivity?: () => Promise<void>
-  commitPendingFirstInputAfterRuntimeReady?: (() => Promise<void>) | null
+  commitPendingFirstInputAfterRuntimeReady?: ((
+    signal?: AbortSignal,
+    options?: { stopSignal: AbortSignal },
+  ) => Promise<void>) | null
+  readonly hasPendingFirstInput?: boolean
 }
 
 type DaemonReportMode = 'await' | 'background'
@@ -205,6 +212,12 @@ function normalizeExistingSessionId(existingSessionId: string | undefined): stri
   return readNonBlankOpaqueIdentifier(existingSessionId) ?? ''
 }
 
+/** Returns the server session ID, excluding offline placeholders. */
+function readOnlineSessionId(session: ApiSessionClient): string | null {
+  const sessionId = readNonBlankOpaqueIdentifier(session.sessionId)
+  return sessionId && !sessionId.startsWith('offline-') ? sessionId : null
+}
+
 export async function initializeBackendRunSession(
   opts: InitializeBackendRunSessionOptions,
   deps: InitializeBackendRunSessionDeps = {},
@@ -228,22 +241,45 @@ export async function initializeBackendRunSession(
     )
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const pendingFirstInputCommitter = createPendingFirstInputCommitter()
-  let commitPendingFirstInputAfterRuntimeReady: (() => Promise<void>) | null = null
-  const deferOrCommitPendingFirstInput = async (session: ApiSessionClient): Promise<void> => {
-    if (
-      !opts.deferPendingFirstInputCommitUntilRuntimeReady
-      || !pendingFirstInputCommitter.hasPendingInput
-    ) {
-      await pendingFirstInputCommitter.commit(session)
-      return
+  let currentSession: ApiSessionClient | undefined
+  let runtimeReady: { signal?: AbortSignal; stopSignal?: AbortSignal } | null = null
+  let completeStartupAfterAdmission: (() => Promise<void>) | null = null
+  let runtimeReadyAdmission: Promise<void> | null = null
+  const admitDeferredFirstInput = (): Promise<void> => {
+    if (runtimeReadyAdmission) return runtimeReadyAdmission
+    const session = currentSession
+    if (!session || !runtimeReady) return Promise.resolve()
+    const { signal, stopSignal } = runtimeReady
+    const admission = (async () => {
+      signal?.throwIfAborted()
+      try {
+        if (!stopSignal?.aborted) {
+          const admissionSignal = signal && stopSignal ? AbortSignal.any([signal, stopSignal]) : signal ?? stopSignal
+          await pendingFirstInputCommitter.commit(session, admissionSignal)
+        }
+      } catch (error) {
+        if (!stopSignal?.aborted || signal?.aborted) throw error
+      }
+      // A turn Stop can skip first input while the runner still needs to finish reconnecting.
+      signal?.throwIfAborted()
+      const completeStartup = completeStartupAfterAdmission
+      completeStartupAfterAdmission = null
+      await completeStartup?.()
+    })()
+    runtimeReadyAdmission = admission
+    const clear = () => {
+      if (runtimeReadyAdmission === admission) runtimeReadyAdmission = null
     }
-
-    let commitPromise: Promise<void> | null = null
-    commitPendingFirstInputAfterRuntimeReady = () => {
-      commitPromise ??= pendingFirstInputCommitter.commit(session)
-      return commitPromise
-    }
+    admission.then(clear, clear)
+    return admission
   }
+  const commitPendingFirstInputAfterRuntimeReady = opts.deferPendingFirstInputCommitUntilRuntimeReady
+    && pendingFirstInputCommitter.hasPendingInput
+    ? (signal?: AbortSignal, options?: { stopSignal: AbortSignal }): Promise<void> => {
+        runtimeReady = { signal, stopSignal: options?.stopSignal }
+        return admitDeferredFirstInput()
+      }
+    : null
 
   try {
 
@@ -320,6 +356,7 @@ export async function initializeBackendRunSession(
       baseSession,
       preparedRuntimeActivity.clientConfig(),
     )
+    currentSession = session
     await preparedRuntimeActivity.attachSession(session)
     opts.configureSessionClient?.(session)
 
@@ -362,8 +399,10 @@ export async function initializeBackendRunSession(
       opts.onAttachMetadataSnapshotMissing?.(snapshotError)
     }
 
-    primeAgentStateForUiFn(session, opts.uiLogPrefix)
-    await deferOrCommitPendingFirstInput(session)
+    primeAgentStateForUiFn(session, opts.uiLogPrefix, opts.prepareAttachedAgentState)
+    if (!opts.deferPendingFirstInputCommitUntilRuntimeReady && pendingFirstInputCommitter.hasPendingInput) {
+      await pendingFirstInputCommitter.commit(session)
+    }
     await runStartupSideEffects(session, existingSessionId, daemonReportMetadata, 'background')
 
     return {
@@ -373,6 +412,7 @@ export async function initializeBackendRunSession(
       attachedToExistingSession: true,
       disposeRuntimeActivity: preparedRuntimeActivity?.dispose,
       commitPendingFirstInputAfterRuntimeReady,
+      get hasPendingFirstInput() { return pendingFirstInputCommitter.hasPendingInput },
     }
   }
 
@@ -423,13 +463,26 @@ export async function initializeBackendRunSession(
       // real session arrives. Do not do this for normal online starts (reportedSessionId is set).
       if (reportedSessionId) return
       if (ranStartupSideEffects) return
-      const nextId = readNonBlankOpaqueIdentifier((newSession as any)?.sessionId) ?? ''
-      if (!nextId || nextId.startsWith('offline-')) return
+      const nextId = readOnlineSessionId(newSession)
+      if (!nextId) return
 
       primeAgentStateForUiFn(newSession, opts.uiLogPrefix)
-      void pendingFirstInputCommitter.commit(newSession)
-        .then(() => runStartupSideEffectsOnce(newSession, nextId))
-        .catch(() => {})
+      const completeStartup = () => runStartupSideEffectsOnce(newSession, nextId).catch((error) => {
+        logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after reconnect`, serializeAxiosErrorForLog(error))
+      })
+      try {
+        if (commitPendingFirstInputAfterRuntimeReady) {
+          completeStartupAfterAdmission = completeStartup
+          currentSession = newSession
+          await admitDeferredFirstInput()
+          return
+        }
+        await pendingFirstInputCommitter.commit(newSession)
+      } catch (error) {
+        logger.warnFile(`${opts.uiLogPrefix} first input commit failed after reconnect`, serializeAxiosErrorForLog(error))
+        return
+      }
+      await completeStartup()
     },
   })
 
@@ -437,7 +490,10 @@ export async function initializeBackendRunSession(
 
   primeAgentStateForUiFn(session, opts.uiLogPrefix)
   if (reportedSessionId) {
-    await deferOrCommitPendingFirstInput(session)
+    currentSession = session
+    if (!opts.deferPendingFirstInputCommitUntilRuntimeReady && pendingFirstInputCommitter.hasPendingInput) {
+      await pendingFirstInputCommitter.commit(session)
+    }
     await runStartupSideEffectsOnce(session, reportedSessionId)
   }
 
@@ -448,6 +504,7 @@ export async function initializeBackendRunSession(
     attachedToExistingSession: false,
     disposeRuntimeActivity: preparedRuntimeActivity?.dispose,
     commitPendingFirstInputAfterRuntimeReady,
+    get hasPendingFirstInput() { return pendingFirstInputCommitter.hasPendingInput },
   }
   } catch (error) {
     await preparedRuntimeActivity?.dispose().catch(() => {})

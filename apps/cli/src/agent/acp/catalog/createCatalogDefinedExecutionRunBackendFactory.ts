@@ -6,6 +6,8 @@ import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runti
 import type { AgentBackend, AgentMessageHandler, AgentPromptPayload, SessionId } from '@/agent/core';
 import { sendAgentPromptPayload, sendAgentSteerPromptPayload } from '@/agent/core/AgentPromptPayload';
 import { createCatalogAcpBackend } from '@/agent/acp/createCatalogAcpBackend';
+import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
+import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 
 type ConfigurableCatalogBackend = AgentBackend & Partial<{
   setSessionModel: (sessionId: SessionId, modelId: string) => Promise<void>;
@@ -14,6 +16,7 @@ type ConfigurableCatalogBackend = AgentBackend & Partial<{
     configId: string,
     value: string | number | boolean | null,
   ) => Promise<void>;
+  getSessionConfigOptionsState: () => ReadonlyArray<SessionConfigOption> | null;
 }>;
 
 function createLazyCatalogExecutionRunBackend(
@@ -23,6 +26,12 @@ function createLazyCatalogExecutionRunBackend(
   const handlers = new Set<AgentMessageHandler>();
   const registeredHandlers = new Set<AgentMessageHandler>();
   let backendPromise: Promise<ConfigurableCatalogBackend> | null = null;
+  let resolvedBackend: ConfigurableCatalogBackend | null = null;
+
+  // Run instructions and follow-ups are written by Happier or a delegating agent, never typed by
+  // the user into this Session, so quoted slash commands stay inert for an agent that runs them anywhere.
+  const inert = (text: string): string => makeHappierAuthoredPromptTextInert(text, agentId);
+  const inertPayload = (payload: AgentPromptPayload): AgentPromptPayload => ({ ...payload, text: inert(payload.text) });
 
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
     if (!backendPromise) {
@@ -35,6 +44,7 @@ function createLazyCatalogExecutionRunBackend(
         mcpServers: await options.resolveMcpServers?.() ?? {},
       }))().then(({ backend }) => {
         const resolved = backend as ConfigurableCatalogBackend;
+        resolvedBackend = resolved;
         for (const handler of handlers) {
           resolved.onMessage(handler);
           registeredHandlers.add(handler);
@@ -54,25 +64,25 @@ function createLazyCatalogExecutionRunBackend(
       if (!backend.loadSession) throw new Error(`Agent '${agentId}' does not support session resume`);
       return await backend.loadSession(sessionId, openOptions);
     },
-    async loadSessionWithReplayCapture(sessionId) {
+    async loadSessionWithReplayCapture(sessionId, options) {
       const backend = await resolveBackend();
-      if (backend.loadSessionWithReplayCapture) return await backend.loadSessionWithReplayCapture(sessionId);
+      if (backend.loadSessionWithReplayCapture) return await backend.loadSessionWithReplayCapture(sessionId, options);
       if (!backend.loadSession) throw new Error(`Agent '${agentId}' does not support session resume`);
       return { ...(await backend.loadSession(sessionId)), replay: [] };
     },
     async sendPrompt(sessionId, prompt) {
-      await (await resolveBackend()).sendPrompt(sessionId, prompt);
+      await (await resolveBackend()).sendPrompt(sessionId, inert(prompt));
     },
     async sendPromptPayload(sessionId: SessionId, payload: AgentPromptPayload) {
-      await sendAgentPromptPayload(await resolveBackend(), sessionId, payload);
+      await sendAgentPromptPayload(await resolveBackend(), sessionId, inertPayload(payload));
     },
     async sendSteerPrompt(sessionId, prompt) {
       const backend = await resolveBackend();
       if (!backend.sendSteerPrompt) throw new Error(`Agent '${agentId}' does not support steering`);
-      await backend.sendSteerPrompt(sessionId, prompt);
+      await backend.sendSteerPrompt(sessionId, inert(prompt));
     },
     async sendSteerPromptPayload(sessionId: SessionId, payload: AgentPromptPayload) {
-      await sendAgentSteerPromptPayload(await resolveBackend(), sessionId, payload);
+      await sendAgentSteerPromptPayload(await resolveBackend(), sessionId, inertPayload(payload));
     },
     async cancel(sessionId) {
       await (await resolveBackend()).cancel(sessionId);
@@ -107,13 +117,23 @@ function createLazyCatalogExecutionRunBackend(
     async setSessionConfigOption(sessionId, configId, value) {
       await (await resolveBackend()).setSessionConfigOption?.(sessionId, configId, value);
     },
+    // Model options apply after the session opened, so the backend has resolved by then.
+    getSessionConfigOptionsState() {
+      return resolvedBackend?.getSessionConfigOptionsState?.() ?? null;
+    },
     async dispose() {
       await (await backendPromise?.catch(() => null))?.dispose();
     },
   };
 }
 
-export function createCatalogDefinedExecutionRunBackendFactory(agentId: AgentId): ExecutionRunBackendFactory {
+type ExecutionRunModelOptions = Parameters<typeof withExecutionRunBackendModelOptions>[1];
+
+/** `modelControls` is the provider's runtime model adapter, so runs map saved model ids as sessions do. */
+export function createCatalogDefinedExecutionRunBackendFactory(
+  agentId: AgentId,
+  modelControls: Pick<ExecutionRunModelOptions, 'resolveSessionModelConfigUpdate' | 'resolveSessionConfigOptionUpdate'> = {},
+): ExecutionRunBackendFactory {
   const modelConfig = getAgentModelConfig(agentId);
   return (options) => withExecutionRunBackendModelOptions(
     createLazyCatalogExecutionRunBackend(agentId, options),
@@ -126,6 +146,7 @@ export function createCatalogDefinedExecutionRunBackendFactory(agentId: AgentId)
       ...(options.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: options.sessionConfigOptionOverrides }
         : {}),
+      ...modelControls,
     },
   );
 }

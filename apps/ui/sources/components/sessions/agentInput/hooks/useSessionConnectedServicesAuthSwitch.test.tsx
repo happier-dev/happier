@@ -135,7 +135,7 @@ function renderChipPopover(
     });
 }
 
-const { useSessionConnectedServicesAuthSwitch } = await import('./useSessionConnectedServicesAuthSwitch');
+const { buildSessionConnectedServicesBindings, useSessionConnectedServicesAuthSwitch } = await import('./useSessionConnectedServicesAuthSwitch');
 
 describe('useSessionConnectedServicesAuthSwitch', () => {
     beforeEach(() => {
@@ -240,6 +240,32 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         await hook.unmount();
     });
 
+    it('updates the session account label from applied identity without changing the pool default or fallback', async () => {
+        profileState.current.connectedServicesV2[0].profiles.push({
+            profileId: 'observed', status: 'connected', kind: 'token', providerEmail: 'observed@example.com',
+        });
+        const hook = await renderHook((props: { appliedProfileId?: string }) => useSessionConnectedServicesAuthSwitch({
+            sessionId: 'session-1', agentId: 'claude', machineId: 'machine-1',
+            agentCore: { ...AGENTS_CORE.claude, connectedServices: { supportedServiceIds: ['anthropic'] } },
+            sessionMetadata: { connectedServices: { v: 1, bindingsByServiceId: {
+                anthropic: { source: 'connected', selection: 'group', groupId: 'team', profileId: 'work', ...props },
+            } } },
+            settings: { connectedServicesProfileLabelByKey: {}, connectedServicesDefaultProfileByServiceId: {} },
+            switchingDisabledReason: null,
+        }), { initialProps: {} });
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toContain('work@example.com');
+        await hook.rerender({ appliedProfileId: 'observed' });
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toContain('observed@example.com');
+        expect(profileState.current.connectedServicesV2[0].groups[0].activeProfileId).toBe('work');
+        expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+        expect(buildSessionConnectedServicesBindings({ supportedServiceIds: ['anthropic'], bindingsByServiceId: {
+            anthropic: { source: 'connected', selection: 'group', groupId: 'team', profileId: 'work', appliedProfileId: 'observed' },
+        } })).toEqual({ v: 1, bindingsByServiceId: {
+            anthropic: { source: 'connected', selection: 'group', groupId: 'team', profileId: 'work' },
+        } });
+        await hook.unmount();
+    });
+
     it.each(['work', 'missing-profile', null])('previews the armed Agent literal default without offering source auth changes (%s)', async (profileId) => {
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
             sessionId: 'session-1',
@@ -275,6 +301,58 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(content.props.actions[0].onPress).toBeUndefined();
         expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
         await hook.unmount();
+    });
+
+    it('lets the owner choose the armed Agent account before continuing, without touching the source session', async () => {
+        const onConnectedServicesChange = vi.fn();
+        const armedCore = { ...AGENTS_CORE.claude, connectedServices: { supportedServiceIds: ['anthropic'] as const } };
+        const render = (connectedServices?: unknown) => renderHook(() => useSessionConnectedServicesAuthSwitch({
+            sessionId: 'session-1',
+            agentId: 'codex',
+            agentCore: AGENTS_CORE.codex,
+            machineId: 'machine-1',
+            sessionMetadata: { connectedServices: { v: 1, bindingsByServiceId: {
+                'openai-codex': { source: 'connected', selection: 'profile', profileId: 'happier' },
+            } } },
+            armedContinuationAgent: {
+                agentId: 'claude',
+                agentCore: armedCore,
+                connectedServices: connectedServices as never,
+                onConnectedServicesChange,
+            },
+            settings: {
+                connectedServicesProfileLabelByKey: { 'anthropic/work': 'Work' },
+                connectedServicesDefaultProfileByServiceId: {},
+                connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
+                    claude: { v: 1, bindingsByServiceId: { anthropic: { source: 'native' } } },
+                } },
+            },
+            switchingDisabledReason: null,
+        }));
+
+        const hook = await render();
+        const content = renderChipPopover(
+            hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.renderContent,
+        ) as React.ReactElement<{
+            setBindingForService: (serviceId: string, binding: unknown) => void;
+            supportedServiceIds: readonly string[];
+        }>;
+        expect(content.props.supportedServiceIds).toEqual(['anthropic']);
+        content.props.setBindingForService('anthropic', { source: 'connected', selection: 'profile', profileId: 'work' });
+        expect(onConnectedServicesChange).toHaveBeenCalledWith({
+            v: 1,
+            bindingsByServiceId: { anthropic: { source: 'connected', selection: 'profile', profileId: 'work' } },
+        });
+        expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+        await hook.unmount();
+
+        // Once chosen, the chip names the chosen account, not the account default.
+        const chosen = await render({
+            v: 1,
+            bindingsByServiceId: { anthropic: { source: 'connected', selection: 'profile', profileId: 'work' } },
+        });
+        expect(chosen.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('Anthropic: Work');
+        await chosen.unmount();
     });
 
     it('recovers the active Codex connected profile from the runtime descriptor when session bindings are missing', async () => {

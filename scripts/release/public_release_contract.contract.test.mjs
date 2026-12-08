@@ -38,6 +38,7 @@ test('release-contract exposes canonical release targets and suite capabilities 
       'ci-run-id',
       'production-promotion-mode-v1',
       'combined-preview-production-v1',
+      'approved-release-packet-v1',
     ],
   });
   assert.deepEqual(
@@ -87,6 +88,12 @@ test('release-contract profiles distinguish bounded normal release validation fr
     },
     {
       id: 'stable',
+      normalRelease: true,
+      checksProfile: 'full',
+      automaticSuiteIds: stableAutomaticSuiteIds,
+    },
+    {
+      id: 'hotfix',
       normalRelease: true,
       checksProfile: 'full',
       automaticSuiteIds: stableAutomaticSuiteIds,

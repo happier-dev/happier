@@ -27,7 +27,10 @@ describe('Herdr managed launch', () => {
         workingDirectory: tmpdir(), spawnArgv: ['/managed/happier'], spawnEnv: {},
       })).rejects.toMatchObject({
         launchDisposition: 'not_started', cleanupIncomplete: true,
-        errors: [expect.objectContaining({ code: 'EIO' }), expect.objectContaining({ code: 'EACCES' })],
+        errors: [
+          expect.objectContaining({ code: 'EIO' }),
+          expect.objectContaining({ errors: expect.arrayContaining([expect.objectContaining({ code: 'EACCES' })]) }),
+        ],
       });
       await expect(readFile(specPath, 'utf8')).resolves.toContain('/managed/happier');
     } finally {
@@ -45,7 +48,9 @@ describe('Herdr managed launch', () => {
     });
     try {
       await chmod(dirname(launch.specPath), 0o500);
-      await expect(launch.discard()).rejects.toMatchObject({ code: 'EACCES' });
+      await expect(launch.discard()).rejects.toMatchObject({
+        errors: expect.arrayContaining([expect.objectContaining({ code: 'EACCES' })]),
+      });
     } finally {
       await chmod(dirname(launch.specPath), 0o700);
       await launch.discard();

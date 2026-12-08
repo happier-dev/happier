@@ -46,7 +46,9 @@ auth: {
   token: "<bearer token>",
   clientType: "user-scoped" | "session-scoped" | "machine-scoped",
   sessionId?: "<session id>",
-  machineId?: "<machine id>"
+  machineId?: "<machine id>",
+  sessionUpdateInterest?: "<session id>",
+  liveTranscriptDisabled?: true
 }
 ```
 
@@ -59,6 +61,22 @@ Rules enforced server-side:
 - `user-scoped`: receives account-wide updates.
 - `session-scoped`: receives updates for a specific session only.
 - `machine-scoped`: used by daemons; receives machine updates and emits machine state.
+
+In 0.2 development, a session runner's `user-scoped` connection declares
+`sessionUpdateInterest` for its Session. The relay continues to deliver account
+updates on that connection and limits session-targeted delivery to the named
+Session. The declaration only narrows delivery within the authenticated account.
+Omitted or malformed declarations keep the broad audience, and older relays
+ignore the optional field. During a rolling relay upgrade, older publishers can
+still send the broad audience the pre-upgrade payloads.
+
+In 0.2 development, user-scoped RPC and concurrent-server cache connections send
+`liveTranscriptDisabled: true` because they do not consume live transcript frames.
+The relay excludes these connections from hosted stream segments and deltas and
+Direct transcript deltas. Durable session updates and other ephemeral events
+still follow their existing routes. The main UI sync connection omits the field.
+Missing or malformed values preserve the usual audience. Older relays ignore the
+field, and older publishers can still send frames during a rolling relay upgrade.
 
 ### Server -> client events
 The server emits two event types:
@@ -249,7 +267,10 @@ snapshot repair and checkpoints it only after successful repair. Every repair
 requires materializing reads started after that capture: active refresh commands
 finish before a fresh queue cycle, and the sessions queue drains any older shared
 direct list read before fetching again. Existing wait budgets, stopped queues and
-terminal failures still prevent checkpointing an incomplete repair. Established
+terminal failures still prevent checkpointing an incomplete repair. If a partial
+list refresh retains older ordinary rows, snapshot repair verifies those rows
+through the required-only list and its exact-read fallback before saving the
+cursor. A failed verification leaves the previous cursor in place. Established
 cursors materialize each page's changed sessions through the same row reader
 before checkpointing. Share, pin and membership changes still reconcile the
 ordinary list; metadata/activity-only pages do not replace it. Targeted reads
@@ -337,6 +358,8 @@ The development UI supervises HTTP readiness separately from active sync socket 
 `decideMessageCatchUpPolicy` owns hosted transcript catch-up decisions. The existing defaults allow three incremental pages, with a separate large-gap threshold of 500 sequence positions and a long-offline threshold of 30 minutes. Those positions are not necessarily main-transcript rows. Large backlogs go directly to the latest page when following the live tail; history readers defer forward loading. An explicit reopen can probe one page even when the session hint appears current. Known deferred backlog remains authoritative when that hint is stale; a failed catch-up read retains that demand for retry.
 
 Latest-page catch-up merges rows into the retained cache and records omitted history through the existing tail-discontinuity owner. It does not clear cached history. The current viewport intent is checked again after asynchronous work: a reader who has scrolled away or entered a target window must not acquire a new live-tail display floor from the outstanding response. Forward-edge paging, target-window paging, and jump-to-bottom keep their existing distinct navigation responsibilities; visibility alone is not an instruction to jump to the bottom.
+
+The transcript reducer reconciles a live stream segment with its stored row by segment local ID. The first stored snapshot supplies the row's server ID and sequence while the existing bubble keeps its render identity. An older in-progress checkpoint can supply that ordering information while newer live text stays visible. A stored completion or interruption settles the preview even when its timestamp is older, and late live frames cannot reopen a settled segment.
 
 The shared message-page pipeline publishes coverage and received revisions only after decryption and application succeed. An unavailable encrypted row leaves the page retryable, rather than advancing past it. Realtime messages can arrive beyond a missing interval, so the deferred-transcript owner retains a gap floor independently of the highest observed message. A successful page acknowledges only the interval it covers; a successful latest snapshot transfers skipped history to the tail-discontinuity owner.
 

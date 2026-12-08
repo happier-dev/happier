@@ -6,13 +6,15 @@ import type {
 } from '@happier-dev/protocol';
 import {
   ConnectedServiceIdSchema,
+  SessionOpenUrlActionV1Schema,
   readConnectedServiceLimitCategoryV1,
   redactBugReportSensitiveText,
 } from '@happier-dev/protocol';
 
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
-import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
+import { ProviderCliNotFoundError, ProviderCliVersionUnsupportedError } from '@/runtime/managedTools/requireProviderCliCommand';
+import { ProviderProcessExitError } from './ProviderProcessExitError';
 
 export type PrimarySessionRuntimeIssueCause =
   | 'status_error'
@@ -237,6 +239,21 @@ function readPiBrokerReadinessFailure(error: unknown): { code: string; sanitized
   return { code, sanitizedPreview };
 }
 
+/** A provider's open-url action in the shared shape, keeping its label; only http(s) links are kept. */
+function readOpenUrlAction(value: unknown): SessionRuntimeUsageLimitDetailsV1['action'] {
+  const record = readRecord(value);
+  const url = normalizeUrl(record?.url);
+  if (record?.kind !== 'open_url' || !url) return null;
+  const parsed = SessionOpenUrlActionV1Schema.safeParse({ kind: 'open_url', url,
+    ...(typeof record.labelKey === 'string' && record.labelKey.trim() ? { labelKey: record.labelKey.trim() } : {}) });
+  return parsed.success ? parsed.data : null;
+}
+
+/** A specific notice for a runtime-auth failure whose generic source would read "Provider reported an error". */
+function buildRuntimeAuthClassificationPreview(classification: Record<string, unknown> | null): string | null {
+  return normalizeNonEmptyString(classification?.kind) === 'validation' ? 'Account verification required' : null;
+}
+
 function normalizeUrl(value: unknown): string | null {
   const raw = normalizeNonEmptyString(value);
   if (!raw) return null;
@@ -373,9 +390,7 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     classification.limitCategory ?? rateLimits?.limitCategory,
   );
   const quotaScope = normalizeNonEmptyString(classification.quotaScope ?? rateLimits?.quotaScope);
-  const action = readRecord(classification.action) ?? readRecord(rateLimits?.action);
-  const actionKind = normalizeNonEmptyString(action?.kind);
-  const actionUrl = actionKind === 'open_url' ? normalizeUrl(action?.url) : null;
+  const action = readOpenUrlAction(classification.action) ?? readOpenUrlAction(rateLimits?.action);
   return {
     v: 1,
     resetAtMs: normalizeNonNegativeInteger(classification.resetsAtMs),
@@ -387,7 +402,7 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     ...(limitCategory ? { limitCategory } : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
     planType: normalizeNonEmptyString(classification.planType),
-    ...(actionKind === 'open_url' && actionUrl ? { action: { kind: 'open_url', url: actionUrl } } : {}),
+    ...(action ? { action } : {}),
     connectedService: {
       serviceId: serviceId.data,
       profileId,
@@ -424,17 +439,20 @@ export function classifyPrimarySessionRuntimeIssue(
 ): SessionRuntimeIssueV1 {
   const provider = normalizeNonEmptyString(input.provider);
   const missingCli = input.error instanceof ProviderCliNotFoundError ? input.error : null;
+  const unsupportedCli = input.error instanceof ProviderCliVersionUnsupportedError ? input.error : null;
   const piBrokerReadinessFailure = provider === 'pi' ? readPiBrokerReadinessFailure(input.error) : null;
   const runtimeAuthClassification = readRuntimeAuthClassification(input.error);
   const runtimeAuthUsageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification);
   const runtimeAuthSource = refineRuntimeAuthClassificationSource(runtimeAuthClassification);
   const providerProcessExitAfterSwitch = readProviderProcessExitAfterSwitchDetails(input.error);
-  const source = missingCli || piBrokerReadinessFailure
+  const source = missingCli || unsupportedCli || piBrokerReadinessFailure
     ? 'dependency_failure'
     : runtimeAuthSource
     ? runtimeAuthSource
     : input.cause === 'process_exit' && providerProcessExitAfterSwitch
     ? 'provider_process_exit_after_switch'
+    : input.error instanceof ProviderProcessExitError
+    ? 'provider_process_exit'
     : input.cause === 'status_error' || input.cause === 'session_error'
     ? refineProviderFailureSource(input, causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
@@ -454,7 +472,8 @@ export function classifyPrimarySessionRuntimeIssue(
     scope: 'primary_session',
     status: 'failed',
     code: temporaryThrottle === null
-      ? (missingCli ? 'provider_cli_not_found' : null) ?? piBrokerReadinessFailure?.code ?? piProviderFailure?.code ?? source
+      ? (missingCli ? 'provider_cli_not_found' : unsupportedCli ? 'provider_cli_version_unsupported' : null)
+        ?? piBrokerReadinessFailure?.code ?? piProviderFailure?.code ?? source
       : 'provider_temporary_throttle',
     source,
     occurredAt,
@@ -463,11 +482,13 @@ export function classifyPrimarySessionRuntimeIssue(
     ...(providerTurnId === null ? {} : { providerTurnId }),
     sanitizedPreview: temporaryThrottle === null
       ? missingCli?.message
+        ?? unsupportedCli?.message
         ?? piBrokerReadinessFailure?.sanitizedPreview
         ?? piProviderFailure?.sanitizedPreview
         ?? buildSafeModelNotFoundPreview(input.error)
         ?? buildSafePiTerminalDiagnosticPreview({ provider, error: input.error })
         ?? buildSafeProviderRejectionPreview(input.error)
+        ?? buildRuntimeAuthClassificationPreview(runtimeAuthClassification)
         ?? sanitizedPreviewBySource[source]
       : 'Provider is temporarily limiting requests',
     ...(usageLimit === null ? {} : { usageLimit }),

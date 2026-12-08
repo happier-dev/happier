@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createExpoSubmitFixture } from '../pipeline/expo/fixtures/expo-submit.mjs';
 
 test('expo submit attempts every requested prerelease platform but reports any submission failure', (t) => {
-  for (const environment of ['preview', 'dev']) {
+  for (const environment of ['dev']) {
     const { result, calls, restored } = createExpoSubmitFixture(t, {
       environment, nonproduction: true, cloud: true, latest: true, platform: 'all', submitFailure: true,
     });

@@ -164,7 +164,7 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
     [
       path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'ota-update.mjs'),
       '--environment',
-      'preview',
+      'dev',
       '--interactive',
       'true',
       '--runtime-version',
@@ -185,7 +185,7 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
   );
 
   const envLog = fs.readFileSync(stub.envLogPath, 'utf8').replace(/\r/g, '');
-  assert.match(envLog, /^APP_ENV=preview$/m);
-  assert.match(envLog, /^EXPO_UPDATES_CHANNEL=preview$/m);
+  assert.match(envLog, /^APP_ENV=publicdev$/m);
+  assert.match(envLog, /^EXPO_UPDATES_CHANNEL=dev$/m);
   assert.match(envLog, /^HAPPIER_EXPO_RUNTIME_VERSION=18$/m);
 });

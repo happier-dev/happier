@@ -69,7 +69,7 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Admit trusted workflow control ref
@@ -87,13 +87,15 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -110,8 +112,11 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.resolve.outputs.source_ref }}
@@ -124,12 +129,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enforce trusted workflow control ref
         env:
           CALLER_REPOSITORY: ${{ github.repository }}
@@ -144,7 +147,6 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/main") ;;
             *) echo "Untrusted promote-docs workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-
       - name: Resolve source ref
         id: resolve
         env:
@@ -177,7 +179,6 @@ jobs:
           fi
 
           echo "source_ref=$src" >> "$GITHUB_OUTPUT"
-
       - name: Enforce trusted refs for manual dispatch
         run: |
           set -euo pipefail
@@ -191,7 +192,6 @@ jobs:
               exit 1
               ;;
           esac
-
       - name: Bind exact authorized source SHA
         id: candidate
         env:
@@ -203,8 +203,9 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' }}
     needs: [resolve_source]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -252,8 +253,13 @@ jobs:
           if-no-files-found: error
 
   promote:
-    needs: [release_actor_guard, resolve_source, validate_candidate]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - validate_candidate
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
     steps:
@@ -264,12 +270,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Create GitHub App token
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -280,7 +284,6 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-workflows: write
-
       - name: Promote source ref to deploy branch
         id: promote_ref
         env:
@@ -296,7 +299,6 @@ jobs:
             --sha "$CANDIDATE_SHA" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Deploy note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -307,18 +309,15 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- deploy_branch_sha: \`${DEPLOY_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # Publishes the exact bytes the build job produced. Kept out of `promote`
-  # because that job owns release-shared (GitHub App) secrets and a job may only
-  # bind one environment; shared Cloudflare credentials live in cloudflare-deploy.
-  #
-  # This replaced a Cloudflare PAGES deploy hook, which rebuilt the app inside
-  # Cloudflare's build container on every push to deploy/<env>/docs — bypassing
-  # release_actor_guard and every content check this workflow runs. Do not
-  # reconnect Cloudflare's Git integration: two publishers for one Worker race,
-  # and CI is the one that ran the checks.
   deploy_cloudflare:
-    needs: [release_actor_guard, resolve_source, validate_candidate, promote]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && needs.promote.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - validate_candidate
+      - promote
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: cloudflare-deploy
     permissions:
@@ -338,10 +337,6 @@ jobs:
         with:
           name: docs-out-${{ needs.resolve_source.outputs.candidate_sha }}
           path: apps/docs/out
-      # A green build that produced a partial export publishes a dead site just
-      # as successfully as a good one. These are the files whose absence is
-      # silent in production: the 160 redirects the export cannot emit itself,
-      # the search index, and the 404 the Worker serves by name.
       - name: Verify the artifact is a real static export
         run: |
           set -euo pipefail

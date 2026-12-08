@@ -99,6 +99,14 @@ async function renderCustomModal(config: Omit<CustomModalConfig<any>, 'id'>, onC
 }
 
 describe('CustomModal', () => {
+    it('draws no backdrop for a modal that floats over the page', async () => {
+        const floating = await renderCustomModal({ type: 'custom', component: RawModal, props: { label: 'floating' }, backdrop: 'none' });
+        expect(floating.findByType('BaseModal' as any).props.showBackdrop).toBe(false);
+
+        const scrimmed = await renderCustomModal({ type: 'custom', component: RawModal, props: { label: 'scrim' } });
+        expect(scrimmed.findByType('BaseModal' as any).props.showBackdrop).toBe(true);
+    });
+
     it('preserves the raw rendering path when no chrome is requested', async () => {
         const screen = await renderCustomModal({
             type: 'custom',
@@ -113,7 +121,6 @@ describe('CustomModal', () => {
 
     it('wraps chrome-backed modals in ModalCardFrame and closes through the shared handler', async () => {
         const onClose = vi.fn();
-        const onRequestClose = vi.fn();
         const chromeLeading = React.createElement('ChromeLeading');
         const chromeActions = React.createElement('ChromeActions');
         const chromeFooter = React.createElement('ChromeFooter');
@@ -124,7 +131,6 @@ describe('CustomModal', () => {
             props: {
                 label: 'browse',
             },
-            onRequestClose,
             chrome: {
                 kind: 'card',
                 leading: chromeLeading,
@@ -157,7 +163,6 @@ describe('CustomModal', () => {
             modalCardFrame.props.onClose();
         });
 
-        expect(onRequestClose).toHaveBeenCalledTimes(1);
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -196,6 +201,17 @@ describe('CustomModal', () => {
         expect(modalCardFrame.props.actions?.type).toBe('BaseActions');
         expect(modalCardFrame.props.layout).toBe('fill');
         expect(modalCardFrame.props.footer?.type).toBe('PatchedFooter');
+    });
+
+    it('keeps a floating close when a later chrome update does not mention the header', async () => {
+        const screen = await renderCustomModal({
+            type: 'custom',
+            component: PatchChromeModal,
+            props: { label: 'patch' },
+            chrome: { kind: 'card', title: 'Base title', header: 'floatingClose' },
+        });
+
+        expect(screen.findByType(ModalCardFrame).props.header).toBe('floatingClose');
     });
 
     it('republishes chrome when only callback props change so footer actions stay fresh', async () => {
@@ -275,7 +291,6 @@ describe('CustomModal', () => {
 
     it('does not invoke legacy `props.onRequestClose` when dismissing', async () => {
         const onClose = vi.fn();
-        const onRequestClose = vi.fn();
         const legacyOnRequestClose = vi.fn();
 
         const screen = await renderCustomModal({
@@ -285,14 +300,12 @@ describe('CustomModal', () => {
                 label: 'legacy',
                 onRequestClose: legacyOnRequestClose,
             },
-            onRequestClose,
         }, onClose);
 
         act(() => {
             screen.findByType('BaseModal' as any).props.onClose();
         });
 
-        expect(onRequestClose).toHaveBeenCalledTimes(1);
         expect(legacyOnRequestClose).toHaveBeenCalledTimes(0);
         expect(onClose).toHaveBeenCalledTimes(1);
     });

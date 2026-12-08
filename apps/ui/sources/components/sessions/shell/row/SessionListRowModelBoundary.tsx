@@ -35,6 +35,7 @@ import {
     type SessionListRowModelAdjacency,
 } from './buildSessionListRowModels';
 import { SessionListRow } from './SessionListRow';
+import { useLeavingSessionRowLabel } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
 import type {
     SessionListRowPresentationSettings,
     SessionListRowSessionItem,
@@ -68,8 +69,10 @@ export type SessionListRowModelBoundaryProps = Readonly<{
         sourceRowId: string;
     }>) => SessionListRowMoveActionHandlers;
     getRowNativeContextMenuOpenChangeHandler: (sessionKey: string) => (next: boolean) => void;
-    getRowSetTagsHandler: (sessionKey: string) => (newTags: string[]) => void;
-    getRowTogglePinnedHandler: (sessionKey: string) => () => void;
+    /** Absent on surfaces whose rows cannot be tagged (the archived screen). */
+    getRowSetTagsHandler?: (sessionKey: string) => (newTags: string[]) => void;
+    /** Absent on surfaces whose rows cannot be pinned (the archived screen). */
+    getRowTogglePinnedHandler?: (sessionKey: string) => () => void;
     onSetSessionAppearance?: SessionItemProps['onSetSessionAppearance'];
     groupKey: string;
     item: SessionListRowSessionItem;
@@ -200,7 +203,8 @@ export const SessionListRowModelBoundary = React.memo(function SessionListRowMod
     // and the list is blank; wait first and it is populated but scrolled to the top.
     const frozenRowStoreStateRef = React.useRef<SessionListRowStoreState | null>(null);
     const frozenDraftProjectionRef = React.useRef<ExistingSessionDraftProjection | null>(null);
-    if (props.dataActive) {
+    const hasLiveRowState = props.dataActive && props.rowStoreSubscriptionEnabled;
+    if (hasLiveRowState) {
         frozenRowStoreStateRef.current = liveRowStoreState;
         frozenDraftProjectionRef.current = liveDraftProjection;
     } else if (frozenRowStoreStateRef.current === null) {
@@ -214,10 +218,10 @@ export const SessionListRowModelBoundary = React.memo(function SessionListRowMod
             ? getExistingSessionDraftProjection(draftScope, props.item.session.id)
             : null;
     }
-    const rowStoreState = props.dataActive
+    const rowStoreState = hasLiveRowState
         ? liveRowStoreState
         : frozenRowStoreStateRef.current ?? EMPTY_SESSION_LIST_ROW_STORE_STATE;
-    const draftProjection = props.dataActive
+    const draftProjection = hasLiveRowState
         ? liveDraftProjection
         : frozenDraftProjectionRef.current;
 
@@ -273,6 +277,9 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
     }), [props.adjacency, props.item, settings, snapshot]);
 
     useSessionListRuntimeWake(rowModel.nextRuntimeFreshnessAtMs, props.dataActive);
+    // "Leaves 31 Dec" takes the subtitle slot for a session in the leaving batch: one lookup in the
+    // list's published leaving view, no per-row store read.
+    const leavingLabel = useLeavingSessionRowLabel(props.item.session.id, props.item.serverId);
 
     const sessionKey = rowModel.rowKey || null;
     const rowAttentionAnimationEnabled = props.rowStoreSubscriptionMode === 'all-rendered'
@@ -280,11 +287,10 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
         || sessionKey === null
         || props.viewableSessionRowKeys.has(sessionKey)
         || props.prioritySessionRowKeys.has(sessionKey);
-    const supportsPin = Boolean(sessionKey);
-    const onTogglePinned = supportsPin && sessionKey
+    const onTogglePinned = sessionKey && props.getRowTogglePinnedHandler
         ? props.getRowTogglePinnedHandler(sessionKey)
         : null;
-    const onSetTags = sessionKey
+    const onSetTags = sessionKey && props.getRowSetTagsHandler
         ? props.getRowSetTagsHandler(sessionKey)
         : null;
     const isIos = Platform.OS === 'ios';
@@ -326,8 +332,8 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
             overlayShared={props.overlayShared}
             rowModel={rowModel}
             session={rowModel.session}
-            subtitleOverride={rowModel.subtitle ?? null}
-            subtitleEllipsizeMode={rowModel.subtitleEllipsizeMode}
+            subtitleOverride={leavingLabel ?? rowModel.subtitle ?? null}
+            subtitleEllipsizeMode={leavingLabel ? 'tail' : rowModel.subtitleEllipsizeMode}
             serverId={rowModel.serverId ?? undefined}
             serverName={rowModel.serverName}
             currentUserId={rowModel.currentUserId}

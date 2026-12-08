@@ -85,6 +85,7 @@ import {
     resolveSessionReadStateActionId,
 } from '@/components/sessions/actions/sessionActionAvailability';
 import { createSessionActionInfoItemProps } from '@/components/sessions/actions/sessionActionPresentation';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import { getTagsForSession, sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import { useSessionListMoveSheet } from '@/components/sessions/shell/move-sheet/useSessionListMoveSheet';
 import type { SessionListMoveSheetTarget } from '@/components/sessions/shell/move-sheet/buildSessionListMoveSheetTargets';
@@ -957,34 +958,10 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
 
     const handleDeleteSession = performDelete;
 
-    const handleRenameSession = useCallback(async () => {
-        if (!canRenameSession) return;
-        const newName = await Modal.prompt(
-            t('sessionInfo.renameSession'),
-            t('sessionInfo.renameSessionSubtitle'),
-            {
-                defaultValue: sessionName,
-                placeholder: t('sessionInfo.renameSessionPlaceholder'),
-                confirmText: t('common.save'),
-                cancelText: t('common.cancel')
-            }
-        );
-
-        if (!newName?.trim()) return;
-        try {
-            await executeSessionAction({
-                actionId: SESSION_ACTION_RENAME_ID,
-                target: sessionActionTarget,
-                input: { title: newName },
-            });
-        } catch (error) {
-            if (error instanceof HappyError) {
-                Modal.alert(t('common.error'), error.message);
-            } else {
-                Modal.alert(t('common.error'), t('errors.unknownError'));
-            }
-        }
-    }, [canRenameSession, sessionActionTarget, sessionName]);
+    const handleRenameSession = useCallback(
+        () => promptToRenameSession(sessionActionTarget, sessionName),
+        [sessionActionTarget, sessionName],
+    );
 
     const formatDate = useCallback((timestamp: number) => {
         return new Date(timestamp).toLocaleString();

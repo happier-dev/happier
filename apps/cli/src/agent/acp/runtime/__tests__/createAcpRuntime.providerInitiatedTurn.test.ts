@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createFakeAcpRuntimeBackend } from '@/testkit/backends/acpRuntimeBackend';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
@@ -20,6 +20,84 @@ import { SessionMutationJournalAdmissionBlockedError } from '@/api/session/mutat
  * as working in Happier clients, mirroring the claude session hook lifecycle.
  */
 describe('createAcpRuntime (provider-initiated turns)', () => {
+  it('reports the completed provider reply after its transcript is published', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const published: string[] = [];
+    const runtime = createAcpRuntime({
+      provider: 'pi',
+      directory: '/tmp',
+      promptTurnOwner: 'provider',
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => { published.push(body.type); },
+        sendAgentMessageCommitted: async (_provider, body) => {
+          if (body.type === 'message') published.push(`committed ${body.message}`);
+        },
+      }),
+      onProviderTurnCompleted: ({ assistantText }: { assistantText: string | null }) => {
+        published.push(`ready ${assistantText}`);
+      },
+    });
+
+    await runtime.startOrLoad({});
+    backend.emit({ type: 'status', status: 'idle' });
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'native reply', fullTextScope: 'segment' });
+    expect(published).not.toContain('ready native reply');
+    backend.emit({ type: 'status', status: 'idle' });
+    backend.emit({ type: 'status', status: 'idle' });
+
+    await expect.poll(() => published.filter((item) => item.startsWith('ready '))).toEqual(['ready native reply']);
+    expect(published).toContain('committed native reply');
+    expect(published).toContain('task_complete');
+    const readyAt = published.indexOf('ready native reply');
+    expect(readyAt).toBeGreaterThan(published.lastIndexOf('committed native reply'));
+    expect(readyAt).toBeGreaterThan(published.indexOf('task_complete'));
+  });
+
+  it('reports readiness for the latest native turn when an earlier transcript is still settling', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const firstCommit = createDeferred<void>();
+    const firstCommitStarted = createDeferred<void>();
+    const ready: Array<string | null> = [];
+    const runtime = createAcpRuntime({
+      provider: 'pi',
+      directory: '/tmp',
+      promptTurnOwner: 'provider',
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider, body) => {
+          if (body.type === 'message' && body.message === 'first reply') {
+            firstCommitStarted.resolve();
+            await firstCommit.promise;
+          }
+        },
+      }),
+      onProviderTurnCompleted: ({ assistantText }) => { ready.push(assistantText); },
+    });
+
+    await runtime.startOrLoad({});
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'first reply', fullTextScope: 'segment' });
+    backend.emit({ type: 'status', status: 'idle' });
+    await firstCommitStarted.promise;
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'second reply', fullTextScope: 'segment' });
+    backend.emit({ type: 'status', status: 'idle' });
+    firstCommit.resolve();
+    await runtime.flushTurn();
+
+    expect(ready).toEqual(['second reply']);
+  });
+
   it.each([
     { output: 'user', beforeStart: false, cancelWhileIdle: false },
     { output: 'user', beforeStart: true, cancelWhileIdle: false },
@@ -142,6 +220,111 @@ describe('createAcpRuntime (provider-initiated turns)', () => {
     expect(published.indexOf('host answer')).toBeLessThan(published.indexOf(hostFailure ? 'turn_failed' : 'task_complete'));
     expect(published.indexOf('provider prompt')).toBeGreaterThan(published.lastIndexOf('task_started'));
     expect(published.indexOf('provider answer')).toBeGreaterThan(published.lastIndexOf('task_started'));
+  });
+
+  it.each([
+    { hostPrompt: false, rejects: false, beforeIdle: false },
+    { hostPrompt: false, rejects: true, beforeIdle: false },
+    { hostPrompt: true, rejects: true, beforeIdle: false },
+    { hostPrompt: true, rejects: true, beforeIdle: true },
+  ])('preserves a provider cancellation outcome (host prompt: $hostPrompt, rejects: $rejects, before idle: $beforeIdle)', async ({ hostPrompt, rejects, beforeIdle }) => {
+    const published: string[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      sendPrompt: async () => {
+        if (beforeIdle) throw Object.assign(new Error('Cancelled by user'), { name: 'AbortError' });
+      },
+      waitForResponseComplete: async () => {
+        if (rejects) throw Object.assign(new Error('Cancelled by user'), { name: 'AbortError' });
+        return { kind: 'aborted', stopReason: 'cancelled' };
+      },
+    });
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: 'provider-cancel-session',
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'pi', directory: '/tmp', messageBuffer: new MessageBuffer(),
+      mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+      session: createBasicSessionClientWithOverrides({
+        sessionTurnLifecycle: lifecycle,
+        sendAgentMessage: (provider, body) => {
+          void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite;
+          published.push(body.type);
+        },
+        sendAgentMessageCommitted: async (_provider, body) => {
+          published.push(body.type === 'message' ? body.message : body.type);
+        },
+      }),
+      onThinkingChange: () => {}, ensureBackend: async () => backend,
+    });
+    await runtime.startOrLoad({});
+    if (hostPrompt) runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' });
+    backend.emit({ type: 'model-output', fullText: 'before provider cancellation', fullTextScope: 'segment' });
+    if (beforeIdle) await expect(runtime.sendPrompt('fixture')).rejects.toMatchObject({ name: 'AbortError' });
+    else backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+    await runtime.flushTurn();
+    expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'cancel']);
+    expect(published.indexOf('before provider cancellation')).toBeLessThan(published.indexOf('turn_cancelled'));
+    expect(published).not.toContain('task_complete');
+    expect(published).not.toContain('turn_failed');
+    expect(lifecycle.hasActiveTurn()).toBe(false);
+    await runtime.reset();
+  });
+
+  it.each([
+    { path: 'prompt', message: 'Connection aborted' },
+    { path: 'prompt', message: 'Upstream cancelled the request' },
+    { path: 'completion', message: 'Connection aborted' },
+    { path: 'completion', message: 'Upstream cancelled the request' },
+    { path: 'status', message: 'Connection aborted' },
+    { path: 'status', message: 'Upstream cancelled the request' },
+  ] as const)('surfaces an ordinary $path failure containing cancellation words: $message', async ({ path, message }) => {
+    const failure = new Error(message);
+    const published: string[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      sendPrompt: async () => { if (path === 'prompt') throw failure; },
+      waitForResponseComplete: async () => { if (path === 'completion') throw failure; },
+    });
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: 'provider-failure-session',
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'pi', directory: '/tmp', messageBuffer: new MessageBuffer(),
+      mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+      session: createBasicSessionClientWithOverrides({
+        sessionTurnLifecycle: lifecycle,
+        sendAgentMessage: (provider, body) => {
+          void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite;
+          published.push(body.type);
+        },
+      }),
+      onThinkingChange: () => {}, ensureBackend: async () => backend,
+    });
+    try {
+      await runtime.startOrLoad({});
+      if (path === 'prompt') runtime.beginTurn();
+      backend.emit({ type: 'status', status: 'running' });
+      if (path === 'prompt') {
+        await expect(runtime.sendPrompt('fixture')).rejects.toBe(failure);
+        await runtime.failTurn(failure);
+      } else if (path === 'completion') {
+        backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+      } else {
+        backend.emit({ type: 'status', status: 'error', error: failure });
+      }
+      await runtime.flushTurn();
+      expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'fail']);
+      expect(published).toContain('turn_failed');
+      expect(published).not.toContain('turn_cancelled');
+      expect(published).not.toContain('task_complete');
+      expect(lifecycle.hasActiveTurn()).toBe(false);
+    } finally {
+      await runtime.reset();
+    }
   });
 
   it('initiates cancellation before pending transcript settlement and retains trailing provider output', async () => {
@@ -878,5 +1061,85 @@ describe('createAcpRuntime (provider-initiated turns)', () => {
     expect(committedUserMessages[1]!.opts.localId).not.toBe(committedUserMessages[0]!.opts.localId);
     // Provider-observed user prompts are transcript rows, not ACP-forwarded agent messages.
     expect(sent.some((message) => message.type === 'message' && message.message.includes('BACKGROUND BASH'))).toBe(false);
+  });
+
+  it('records the host input a provider attributed an observed prompt to, only when the provider reports it', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const committed: Array<{ localId: string; meta?: Record<string, unknown> }> = [];
+    const runtime = createAcpRuntime({
+      provider: 'pi',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendUserTextMessageCommitted: async (_text, opts) => { committed.push(opts); },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    backend.emit({ type: 'user-message', text: 'handed off', handoffLocalId: 'pending-local-1' });
+    backend.emit({ type: 'user-message', text: 'typed in the terminal', handoffLocalId: null });
+    backend.emit({ type: 'user-message', text: 'not reported' });
+    await expect.poll(() => committed.length).toBe(3);
+
+    expect(committed.map((opts) => opts.meta)).toEqual([
+      { providerObservedUserPrompt: true, provider: 'pi', providerObservedUserPromptHandoff: { v: 1, localId: 'pending-local-1' } },
+      { providerObservedUserPrompt: true, provider: 'pi', providerObservedUserPromptHandoff: { v: 1, localId: null } },
+      { providerObservedUserPrompt: true, provider: 'pi' },
+    ]);
+    // The observed row keeps its own occurrence identity; the attribution lives in meta only.
+    for (const opts of committed) expect(opts.localId).toEqual(expect.stringMatching(/^provider-user-prompt:/));
+  });
+});
+
+describe('createAcpRuntime (host input localId on prompt submission)', () => {
+  function startRuntime(backend: ReturnType<typeof createFakeAcpRuntimeBackend>) {
+    return createAcpRuntime({
+      provider: 'test-provider',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+  }
+
+  it('passes the dispatch localId to a backend that accepts host input', async () => {
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'terminal_handoff' as const }));
+    const backend = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence };
+    const runtime = startRuntime(backend);
+    await runtime.startOrLoad({ resumeId: null });
+    const onProviderPromptHandedOff = vi.fn();
+
+    await runtime.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1', meta: { source: 'cli' }, onProviderPromptHandedOff });
+    await runtime.sendPromptWithMeta({ text: 'no localId' });
+
+    expect(sendPromptWithEvidence.mock.calls).toEqual([
+      ['sess_main', 'hi', { hostInputLocalId: 'pending-local-1' }],
+      ['sess_main', 'no localId'],
+    ]);
+    expect(onProviderPromptHandedOff).toHaveBeenCalledOnce();
+  });
+
+  it('keeps structured payload metadata separate from host input attribution', async () => {
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const sendPromptPayloadWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const evidenceOnly = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence };
+    const payload = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence, sendPromptPayloadWithEvidence };
+
+    const first = startRuntime(evidenceOnly);
+    await first.startOrLoad({ resumeId: null });
+    await first.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1' });
+    const second = startRuntime(payload);
+    await second.startOrLoad({ resumeId: null });
+    await second.sendPromptWithMeta({ text: 'with meta', localId: 'pending-local-2', meta: { source: 'cli' } });
+
+    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi', { hostInputLocalId: 'pending-local-1' }]]);
+    expect(sendPromptPayloadWithEvidence.mock.calls).toEqual([['sess_main', { text: 'with meta', meta: { source: 'cli' } }]]);
   });
 });

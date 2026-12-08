@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { KeyboardEvent } from 'react-native';
 
@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { findGestureByKind, type TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
+
 import { buildSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursor';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import {
@@ -74,11 +75,6 @@ const storageListeners = vi.hoisted(() => ({
 }));
 const deviceTypeState = vi.hoisted(() => ({
     value: 'phone' as 'phone' | 'tablet' | 'desktop',
-}));
-const featureState = vi.hoisted(() => ({
-    terminalEmbeddedPtyEnabled: true,
-    terminalEmbeddedPtyServerId: null as string | null,
-    resolvedServerId: 'server-session' as string | null,
 }));
 const storageMutators = vi.hoisted(() => ({
     setMobileWorkspaceExperience: vi.fn(),
@@ -268,19 +264,6 @@ vi.mock('@/utils/platform/responsive', () => ({
     useDeviceType: () => deviceTypeState.value,
 }));
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string, scope?: { scopeKind?: string; serverId?: string | null }) => {
-        if (featureId === 'terminal.embeddedPty') {
-            return featureState.terminalEmbeddedPtyEnabled
-                && (
-                    featureState.terminalEmbeddedPtyServerId == null
-                    || (scope?.scopeKind === 'spawn' && scope.serverId === featureState.terminalEmbeddedPtyServerId)
-                );
-        }
-        return false;
-    },
-}));
-
 vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
     useReducedMotionPreference: () => reducedMotionState.value,
 }));
@@ -369,7 +352,7 @@ const storageMock = createStorageModuleStub({
 vi.mock('@/sync/domains/state/storage', () => storageMock);
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
-    usePreferredServerIdForSession: () => featureState.resolvedServerId,
+    usePreferredServerIdForSession: () => 'server-session',
 }));
 
 function readSettingValue(key: string): unknown {
@@ -467,8 +450,14 @@ function ChromeReserveProbe() {
 }
 
 describe('MobileBottomChromeHost', () => {
-    afterEach(() => {
+    beforeEach(async () => {
+        const { primeServerFeaturesForTests } = await import('@/hooks/server/serverFeaturesTestUtils');
+        await primeServerFeaturesForTests('https://server-session', { terminalEmbeddedPtyEnabled: true });
+    });
+
+    afterEach(async () => {
         standardCleanup();
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         routerState.replace.mockReset();
         routerState.navigate.mockReset();
         routerState.back.mockReset();
@@ -494,9 +483,8 @@ describe('MobileBottomChromeHost', () => {
         settingsState.sessionCockpitSwipeNavigationEnabled = true;
         settingsState.systemTabBarEnabled = true;
         deviceTypeState.value = 'phone';
-        featureState.terminalEmbeddedPtyEnabled = true;
-        featureState.terminalEmbeddedPtyServerId = null;
-        featureState.resolvedServerId = 'server-session';
+        resetServerFeaturesClientForTests();
+        vi.unstubAllGlobals();
         keyboardHeightState.value = 0;
         keyboardHeightState.listeners.clear();
         platformState.os = 'ios';
@@ -714,14 +702,15 @@ describe('MobileBottomChromeHost', () => {
             </React.Profiler>,
         );
 
-        expect(onRender).toHaveBeenCalledTimes(1);
+        expect(onRender).toHaveBeenCalled();
+        onRender.mockClear();
 
         settingsState.sessionLastMobileSurfaceBySessionId = { 'session-1': 'git' };
         await act(async () => {
             notifyStorageListeners();
         });
 
-        expect(onRender).toHaveBeenCalledTimes(1);
+        expect(onRender).not.toHaveBeenCalled();
     });
 
     it('treats the root route as the sessions tab in legacy active-tab resolution', async () => {

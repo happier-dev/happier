@@ -27,7 +27,7 @@ export async function runKilo(opts: StandardAcpProviderRunOptions & {
     machineMetadata: initialMachineMetadata,
     loadTerminalDisplay: async () => (await import('@/backends/kilo/ui/KiloTerminalDisplay')).KiloTerminalDisplay,
     resolveRuntimeDirectory: ({ session, metadata }) => session.getMetadataSnapshot()?.path ?? metadata.path,
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, pendingQueueDrainMaxPopPerWake, providerInputConsumer }) => createKiloAcpRuntime({
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer }) => createKiloAcpRuntime({
       directory,
       machineId,
       session,
@@ -38,7 +38,6 @@ export async function runKilo(opts: StandardAcpProviderRunOptions & {
       memoryRecallGuidanceEnabled,
       getPermissionMode,
       processEnv,
-      pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
     }),
     onAttachMetadataSnapshotMissing: (error) => {

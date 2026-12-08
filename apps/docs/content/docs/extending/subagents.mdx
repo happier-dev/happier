@@ -175,6 +175,8 @@ For an in-session agent or action start, omit `sessionId` to host the run in the
 
 You can observe a run with a bounded wait. A wait timeout is nonterminal: the run may still be active, and the timeout does not stop or fail it. Retry a start only when the returned provider evidence marks the cause as retryable, such as a typed transient rate limit; other backend failures need their reported remedy rather than an assumed retry or backend switch.
 
+In development builds, a Claude run that starts its own background agents stays running until those agents report back and Claude answers with their results. Its final output is that answer, not the turn that launched the agents.
+
 If the session already has agents, the launch section stays collapsed by default so the roster remains visible first.
 
 ### Launch Claude teams and teammates

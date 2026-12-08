@@ -38,6 +38,11 @@ export type SessionForkStrategyModalProps = CustomModalInjectedProps & Readonly<
      * or `null` when source-context continuation is not offered for this Session.
      */
     onConfigureNewSession: (() => void) | null;
+    /**
+     * A route the reader already chose before the modal opened (a notice's one-tap action). It
+     * starts on open when available; otherwise the modal explains it like any other choice.
+     */
+    initialRoute?: SessionForkOperationRoute | null;
 }>;
 
 /** Collapses and clamps a transcript quotation to one bounded body line. */
@@ -177,6 +182,17 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     }, [flow]);
 
     const { native: nativeAvailable, replay: replayAvailable } = props.availability;
+
+    // The reader's choice was the tap that opened this modal; starting it here is that intent, not
+    // a mount side effect. The flow's own in-flight guard keeps it to one request.
+    const initialRoute = props.initialRoute ?? null;
+    const initialRouteAvailable = initialRoute !== null && props.availability[initialRoute];
+    const startedInitialRouteRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!initialRoute || !initialRouteAvailable || startedInitialRouteRef.current) return;
+        startedInitialRouteRef.current = true;
+        submit(initialRoute);
+    }, [initialRoute, initialRouteAvailable, submit]);
     const bothSameEngineRoutes = nativeAvailable && replayAvailable;
 
     // An unavailable route is shown disabled with the reason in place of its

@@ -9,6 +9,7 @@ import {
   resolveCodingPromptBehaviorV1,
   resolveCodingPromptSessionTitleInstructionModeV1,
 } from './codingPromptBehaviorV1.js';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from './systemPromptBaseV1.js';
 
 describe('codingPromptBehaviorV1 (overrides)', () => {
   it('requests initial title generation only while the session has no usable title', () => {
@@ -25,6 +26,17 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
     }, null)).toBe('disabled');
   });
 
+  it('lets initial naming recover an existing provider echo while preserving a legacy name', () => {
+    // Kimi Code 2.9.0 collapses whitespace and keeps the first 200 characters.
+    const text = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+    const metadata = { summary: { text } };
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({}, metadata)).toBe('initial');
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({}, { ...metadata, name: 'Legacy title' })).toBe('disabled');
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({
+      codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled' },
+    }, metadata)).toBe('disabled');
+  });
+
   it.each([
     undefined,
     {},
@@ -34,8 +46,17 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
     expect(resolveCodingPromptBehaviorV1(settingsLike)).toEqual({
       v: 1,
       sessionTitleUpdates: 'initial',
+      planStepsGuidance: true,
+      visualSuggestions: true,
       responseOptions: 'agent',
     });
+  });
+
+  it('keeps the Account plan steps and visual switches when a profile override applies', () => {
+    expect(resolveCodingPromptBehaviorV1WithOverride({
+      settingsLike: { codingPromptBehaviorV1: { planStepsGuidance: false, visualSuggestions: false } },
+      override: { responseOptions: 'disabled' },
+    })).toMatchObject({ planStepsGuidance: false, visualSuggestions: false, responseOptions: 'disabled' });
   });
 
   it.each(['initial', 'ongoing', 'disabled'] as const)('preserves an explicit %s title preference', (sessionTitleUpdates) => {
@@ -68,6 +89,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
       expect(result).toEqual({
         v: 1,
         sessionTitleUpdates: 'initial', // from global default
+        planStepsGuidance: true,
+        visualSuggestions: true,
         responseOptions: 'disabled',   // from override
       });
     });
@@ -108,7 +131,7 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         override: undefined,
       });
 
-      expect(result).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' });
+      expect(result).toEqual({ v: 1, sessionTitleUpdates: 'initial', planStepsGuidance: true, visualSuggestions: true, responseOptions: 'disabled' });
     });
 
     it('null override => returns global', () => {
@@ -159,6 +182,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });
@@ -189,6 +214,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });
@@ -206,6 +233,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });

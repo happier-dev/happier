@@ -29,7 +29,8 @@ export const ItemGroupSelectionContext = React.createContext<{ selectableItemCou
 
 export interface ItemGroupProps {
     title?: string | React.ReactNode;
-    footer?: string;
+    /** Muted fine print under the card: a string, or inline `Text` runs (links) set inside it. */
+    footer?: string | React.ReactNode;
     children: React.ReactNode;
     style?: StyleProp<ViewStyle>;
     headerStyle?: StyleProp<ViewStyle>;

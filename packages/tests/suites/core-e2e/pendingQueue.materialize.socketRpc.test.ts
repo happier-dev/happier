@@ -7,6 +7,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { createSession, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { FailureArtifacts } from '../../src/testkit/failureArtifacts';
 import { envFlag } from '../../src/testkit/env';
+import { fetchJson } from '../../src/testkit/http';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { createMachineBoundSessionScopedSocketCollector } from '../../src/testkit/sessionSocketBinding';
 import { waitFor } from '../../src/testkit/timing';
@@ -170,6 +171,33 @@ describe('core e2e: pending queue v2 materialize via socket RPC', () => {
       ]);
       expect((await listPendingQueueV2({ baseUrl: server.baseUrl, token: auth.token, sessionId })).data.pending?.map((row) => row.localId)).toEqual([
         lostSocketAckLocalIds[1],
+      ]);
+
+      const conflictingLocalId = lostSocketAckLocalIds[1]!;
+      const transcriptCiphertext = Buffer.from('independent transcript notice').toString('base64');
+      const notice = await fetchJson<{ didWrite: boolean }>(`${server.baseUrl}/v2/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ localId: conflictingLocalId, ciphertext: transcriptCiphertext, messageRole: 'event' }),
+        timeoutMs: 20_000,
+      });
+      expect(notice).toMatchObject({ status: 200, data: { didWrite: true } });
+
+      const claim = {
+        sid: sessionId,
+        deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready',
+        foregroundState: 'ready',
+      };
+      const blocked = await socket.emitWithAck<{ pendingVersion: number }>('pending-materialize-next', claim, 20_000);
+      expect(blocked).toMatchObject({
+        ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1,
+      });
+      expect(await socket.emitWithAck('pending-materialize-next', claim, 20_000)).toMatchObject({
+        ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: blocked.pendingVersion,
+      });
+      expect((await listPendingQueueV2({ baseUrl: server.baseUrl, token: auth.token, sessionId })).data.pending).toMatchObject([
+        { localId: conflictingLocalId, deliveryState: 'blocked', deliveryBlockedReason: 'unknown' },
       ]);
 
       passed = true;

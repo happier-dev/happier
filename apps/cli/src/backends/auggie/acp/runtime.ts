@@ -20,7 +20,6 @@ export function createAuggieAcpRuntime(params: {
   allowIndexing: boolean;
   getPermissionMode?: () => PermissionMode | null | undefined;
   processEnv?: NodeJS.ProcessEnv;
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }) {
   return createCatalogProviderAcpRuntime<AuggieBackendOptions>({
@@ -38,7 +37,6 @@ export function createAuggieAcpRuntime(params: {
       machineId: params.machineId,
     },
     getPermissionMode: params.getPermissionMode,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
     backendOptions: {
       allowIndexing: params.allowIndexing,

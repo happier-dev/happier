@@ -14,6 +14,7 @@ export {
   PUBLIC_RELEASE_RING_IDS,
   RELEASE_RING_IDS,
   getReleaseRingCatalogEntry,
+  getReleaseRingRetirement,
   getReleaseRingPublicLabel,
   isPublicReleaseRingId,
   listPublicReleaseRingCatalogEntries,
@@ -22,3 +23,5 @@ export {
   normalizePublicReleaseRingId,
   normalizeReleaseRingId,
 } from './releaseRings.js';
+
+export type { ReleaseRingRetirement } from './releaseRings.js';

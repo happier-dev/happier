@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,10 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+const { callMachineRpc } = vi.hoisted(() => ({ callMachineRpc: vi.fn() }));
+vi.mock('@/session/transport/rpc/machineRpc', () => ({ callMachineRpc }));
 
 describe('happier resume command (integration)', () => {
   const originalServerUrl = process.env.HAPPIER_SERVER_URL;
@@ -23,6 +27,7 @@ describe('happier resume command (integration)', () => {
   let lastAuthHeader: string | null = null;
 
   beforeEach(async () => {
+    callMachineRpc.mockReset();
     requestCount = 0;
     lastAuthHeader = null;
     happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-cli-resume-'));
@@ -43,6 +48,7 @@ describe('happier resume command (integration)', () => {
       encryptWithDataKey(
         {
           path: '/tmp/happier-resume-integration',
+          machineId: 'resume-machine',
           flavor: 'claude',
           claudeSessionId: 'claude_vendor_session_1',
         },
@@ -185,5 +191,54 @@ describe('happier resume command (integration)', () => {
     }
     expect(observedAttach).toEqual({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: new Uint8Array(32).fill(3) });
     expect(process.env.HAPPIER_SESSION_ATTACH_FILE).toBeUndefined();
+  });
+
+  it.each(['accepts', 'rejects'] as const)('uses only the daemon when it %s the background resume', async (outcome) => {
+    const { handleResumeCommand } = await import('./resume');
+    callMachineRpc.mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+        return outcome === 'accepts'
+          ? { type: 'success', sessionId: 'sess_integration_123' }
+          : { type: 'error', errorMessage: 'Test daemon rejected the resume' };
+      }
+      if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+        return { status: 'success', sessionId: 'sess_integration_123' };
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    });
+    const machineKeySeed = new Uint8Array(32).fill(8);
+    const launchForeground = vi.fn(async () => async () => {});
+
+    const args = outcome === 'accepts'
+      ? ['sess_integration_123', '--background']
+      : ['--background', 'sess_integration_123'];
+    const resume = handleResumeCommand(args, {
+      readCredentialsFn: async () => ({
+        token: 'token_test',
+        encryption: {
+          type: 'dataKey',
+          publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+          machineKey: machineKeySeed,
+        },
+      }),
+      resolveAgentHandlerFn: launchForeground,
+      chdirFn: () => {},
+    });
+
+    if (outcome === 'accepts') {
+      await resume;
+      expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
+      }));
+    } else {
+      await expect(resume).rejects.toThrow('Test daemon rejected the resume');
+    }
+
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'resume-machine',
+      method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+      request: expect.objectContaining({ type: 'resume-session', sessionId: 'sess_integration_123' }),
+    }));
+    expect(launchForeground).not.toHaveBeenCalled();
   });
 });

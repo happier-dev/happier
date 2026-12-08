@@ -6,6 +6,10 @@ inputs:
     description: Prepare the pinned AppImage runtime in the trusted Linux finalizer
     default: 'false'
 
+  build-webkit:
+    description: Install the compiler only in the explicit SDK producer workflow
+    default: 'false'
+
 runs:
   using: composite
   steps:
@@ -18,19 +22,11 @@ runs:
         test "$ID:$VERSION_ID:$(uname -m)" = ubuntu:22.04:x86_64
         printf 'HAPPIER_WEBKIT_STAGE=%s/tauri-webkit-sdk\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-    - name: Restore exact bundled WebKit SDK
-      if: inputs.bundled-webkit == 'true'
-      id: webkit-cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/tauri-webkit-sdk
-        key: tauri-webkit-jammy-x64-${{ hashFiles('scripts/ci/prepare-tauri-webkit.sh', 'scripts/pipeline/tauri/linux-webkit-runtime.mjs', '.github/actions/install-tauri-linux-dependencies/action.yml') }}
-
     - name: Install native and packaging dependencies
       shell: bash
       env:
         BUNDLED_WEBKIT: ${{ inputs.bundled-webkit }}
-        WEBKIT_CACHE_HIT: ${{ steps.webkit-cache.outputs.cache-hit }}
+        BUILD_WEBKIT: ${{ inputs.build-webkit }}
       run: |
         set -euo pipefail
         tauri_packages=(
@@ -51,8 +47,8 @@ runs:
           rpm
         )
 
-        if [ "$BUNDLED_WEBKIT" = true ]; then
-          # Keep one proven dependency superset on cache hits and misses. Native
+        if [ "$BUNDLED_WEBKIT" = true ] || [ "$BUILD_WEBKIT" = true ]; then
+          # Keep one proven dependency superset for SDK production and consumption. Native
           # candidates never opt in, so their headers and package ABI stay unchanged.
           tauri_packages+=(
             bubblewrap xdg-dbus-proxy libseccomp-dev libglib2.0-dev
@@ -71,7 +67,7 @@ runs:
             libgirepository1.0-dev libegl-dev libgl-dev libgles-dev libepoxy-dev
             libgbm-dev libwayland-dev wayland-protocols zlib1g-dev python3
           )
-          if [ "$WEBKIT_CACHE_HIT" != true ]; then
+          if [ "$BUILD_WEBKIT" = true ]; then
             # Jammy's GCC12 rejects unmodified ANGLE. Use the tested LLVM18
             # compiler with Jammy's GCC12 libstdc++, retaining the old libc ABI.
             llvm_key="$RUNNER_TEMP/tauri-llvm18.asc"
@@ -120,14 +116,12 @@ runs:
     - name: Prepare and install bundled WebKit SDK
       if: inputs.bundled-webkit == 'true'
       shell: bash
-      env:
-        WEBKIT_CACHE_HIT: ${{ steps.webkit-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
-        bash scripts/ci/prepare-tauri-webkit.sh \
-          --stage-dir "$HAPPIER_WEBKIT_STAGE" \
-          --build-dir "$RUNNER_TEMP/tauri-webkit-build" \
-          --cache-hit "${WEBKIT_CACHE_HIT:-false}"
+        archive="$(node scripts/ci/download-tauri-webkit.mjs)"
+        mkdir -p "$HAPPIER_WEBKIT_STAGE"
+        tar -xJf "$archive" -C "$HAPPIER_WEBKIT_STAGE"
+        node scripts/pipeline/tauri/linux-webkit-runtime.mjs --root "$HAPPIER_WEBKIT_STAGE"
         sudo cp -a "$HAPPIER_WEBKIT_STAGE/usr/." /usr/
         sudo ldconfig
         node scripts/pipeline/tauri/linux-webkit-runtime.mjs --root / --layout installed

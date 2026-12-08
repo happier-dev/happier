@@ -1,4 +1,5 @@
 import { storage } from '@/sync/domains/state/storage';
+import { fetchAbsentSessionTranscriptLocalIds } from '@/sync/api/session/sessionMessagesApi';
 import {
     assertSafePendingIdPathSegment,
     findPendingOutboxMessage,
@@ -42,6 +43,10 @@ import {
     shouldExposePendingDeliveryInDiscardedHistoryV1,
     PendingRequestedActionV1Schema,
     readPendingLocalId,
+    readAttachmentEnvelopeLocalImagePaths,
+    HAPPIER_SKILL_MENTIONS_METADATA_KEY,
+    HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY,
+    sanitizeSessionUserMessageSendMeta,
     SessionStoredMessageContentSchema,
     type PendingDeliveryBlockedReason,
     type PendingDeliveryStatusV1 as ProtocolPendingDeliveryStatusV1,
@@ -469,6 +474,29 @@ export async function setPendingMessageSendState(
     if (existing.deliveryStatus === 'accepted' && sendState !== undefined) return;
     if (existing.sendState === sendState) return;
     storage.getState().upsertPendingMessage(sessionId, { ...existing, sendState });
+}
+
+/** Runtime RPC proved server Pending custody for this direct send's transient projection. */
+export function recordRuntimePendingAdmission(
+    sessionId: string,
+    localId: string,
+    scope: ServerAccountScope,
+): boolean {
+    const state = storage.getState();
+    const projection = state.sessionPending[sessionId]?.messages.find((message) =>
+        message.localId === localId && message.source === 'local_outbound' && !message.pendingOutboxScope
+    );
+    if (!projection) return false;
+
+    supersedePendingSnapshotRefreshForLocalWrite(scope, sessionId);
+    state.upsertPendingMessage(sessionId, {
+        ...projection,
+        updatedAt: nowServerMs(),
+        runtimePendingAdmissionScope: scope,
+        deliveryStatus: 'accepted',
+        sendState: undefined,
+    });
+    return true;
 }
 
 function findPendingOutboxProjection(
@@ -1694,10 +1722,35 @@ async function fetchAndApplyPendingMessagesV2Owned(
     }));
     if (!await isRefreshScopeCurrent()) return;
     if (!pendingSnapshotContainsEveryAcceptedLocalIdAfterCapture(refreshToken, rows)) return;
-    storage.getState().applyPendingSnapshot(
-        sessionId,
-        withholdPendingRowsCommittedAfterSnapshotCapture(sessionId, refreshToken, reconciled),
-    );
+
+    // The direct RPC acknowledged the exact Pending write. After an authoritative read no longer
+    // names that id, ordinary settlement has already committed its transcript row in the same
+    // transaction. Only an exact transcript miss proves the queue retired without writing it.
+    const snapshotLocalIds = new Set(rows.map((row) => row.localId));
+    const missingRuntimeAdmissions = reconciled.messages.flatMap((message) => {
+        const { localId, runtimePendingAdmissionScope } = message;
+        return localId && runtimePendingAdmissionScope && !snapshotLocalIds.has(localId)
+            && areServerAccountScopesEqual(runtimePendingAdmissionScope, params.outboxScope)
+            ? [{ localId, message }]
+            : [];
+    });
+    let retiredRuntimeAdmissions: ReadonlySet<PendingMessage> | undefined;
+    if (missingRuntimeAdmissions.length > 0) {
+        const absentLocalIds = await fetchAbsentSessionTranscriptLocalIds({
+            request,
+            sessionId,
+            localIds: missingRuntimeAdmissions.map(({ localId }) => localId),
+        });
+        if (!await isRefreshScopeCurrent()) return;
+        if (!pendingSnapshotContainsEveryAcceptedLocalIdAfterCapture(refreshToken, rows)) return;
+        retiredRuntimeAdmissions = new Set(missingRuntimeAdmissions.flatMap(({ localId, message }) =>
+            absentLocalIds.has(localId) ? [message] : []
+        ));
+    }
+    storage.getState().applyPendingSnapshot(sessionId, {
+        ...withholdPendingRowsCommittedAfterSnapshotCapture(sessionId, refreshToken, reconciled),
+        retiredRuntimeAdmissions,
+    });
     } finally {
         if (latestPendingSnapshotRefreshByScopedSession.get(refreshKey) === refreshToken) {
             latestPendingSnapshotRefreshByScopedSession.delete(refreshKey);
@@ -2324,6 +2377,7 @@ export async function updatePendingMessageV2(params: {
     sessionId: string;
     pendingId: string;
     text: string;
+    metaOverrides?: Record<string, unknown>;
     encryption: PendingQueueEncryption;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
     updateArtifact?: (artifact: DecryptedArtifact) => void;
@@ -2351,7 +2405,7 @@ export async function updatePendingMessageV2(params: {
         throw new Error('Pending message cancellation is outstanding');
     }
 
-    const rawRecord: RawRecord = (() => {
+    const originalRecord: RawRecord = (() => {
         if (existing.rawRecord) {
             const parsed = RawRecordSchema.safeParse(existing.rawRecord);
             if (parsed.success && parsed.data.role === 'user' && parsed.data.content.type === 'text') {
@@ -2383,6 +2437,29 @@ export async function updatePendingMessageV2(params: {
             session,
         });
     })();
+
+    const meta = { ...(originalRecord.meta ?? {}) };
+    if (params.metaOverrides) {
+        const previousEnvelope = isPlainObject(meta.happierStructuredInputV1) ? meta.happierStructuredInputV1 : {};
+        const suppliedEnvelope = isPlainObject(params.metaOverrides.happierStructuredInputV1)
+            ? params.metaOverrides.happierStructuredInputV1 : {};
+        // The composer replaces selected bindings; attachment metadata stays with the queued turn.
+        const { mentions: _mentions, ...retainedEnvelope } = previousEnvelope;
+        if (Array.isArray(previousEnvelope.mentions) && previousEnvelope.mentions.length > 0) {
+            delete retainedEnvelope.skillMentions;
+            delete retainedEnvelope.vendorPluginMentions;
+            delete meta[HAPPIER_SKILL_MENTIONS_METADATA_KEY];
+            delete meta[HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY];
+        }
+        meta.happierStructuredInputV1 = { ...retainedEnvelope, ...suppliedEnvelope, v: 1 };
+    }
+    const rawRecord: RawRecord = {
+        ...originalRecord,
+        meta: sanitizeSessionUserMessageSendMeta(meta, {
+            text,
+            allowedLocalImagePaths: readAttachmentEnvelopeLocalImagePaths(originalRecord.meta),
+        }),
+    };
 
     const writeBody =
         sessionEncryptionMode === 'plain'

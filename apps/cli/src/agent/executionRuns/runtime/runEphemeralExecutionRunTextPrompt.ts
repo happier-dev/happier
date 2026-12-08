@@ -59,6 +59,38 @@ export async function runEphemeralExecutionRunTextPrompt(params: Readonly<{
     },
   });
 
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs >= 1
+      ? Math.floor(params.timeoutMs)
+      : typeof configuration.executionRunsBoundedTimeoutMs === 'number'
+        && Number.isFinite(configuration.executionRunsBoundedTimeoutMs)
+        && configuration.executionRunsBoundedTimeoutMs >= 1
+        ? Math.floor(configuration.executionRunsBoundedTimeoutMs)
+        : null;
+
+  return await runOneShotAgentTextPrompt({
+    backend,
+    prompt: params.prompt,
+    configureSession: params.configureSession,
+    timeoutMs,
+  });
+}
+
+/**
+ * The one owner of a one-shot helper session: open it, send one prompt, collect the reply and
+ * dispose the backend. Isolation (refusal, discarding the native session) belongs to the backend's
+ * ephemeral isolation bundle, applied when it was created. Throws the backend's failure.
+ */
+export async function runOneShotAgentTextPrompt(params: Readonly<{
+  backend: AgentBackend;
+  prompt: string;
+  configureSession?: (sessionId: string) => Promise<void>;
+  /** Stall budget for the reply; null or absent waits without one. */
+  timeoutMs?: number | null;
+}>): Promise<string> {
+  const { backend } = params;
+  let buffer = '';
+  let sawFullText = false;
   const handler: AgentMessageHandler = (msg) => {
     if (msg.type !== 'model-output') return;
     if (typeof msg.fullText === 'string') {
@@ -71,9 +103,6 @@ export async function runEphemeralExecutionRunTextPrompt(params: Readonly<{
     }
   };
 
-  let buffer = '';
-  let sawFullText = false;
-
   backend.onMessage(handler);
 
   try {
@@ -83,18 +112,9 @@ export async function runEphemeralExecutionRunTextPrompt(params: Readonly<{
     }
     await backend.sendPrompt(started.sessionId, params.prompt);
 
-    const timeoutMs =
-      typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs >= 1
-        ? Math.floor(params.timeoutMs)
-        : typeof configuration.executionRunsBoundedTimeoutMs === 'number'
-          && Number.isFinite(configuration.executionRunsBoundedTimeoutMs)
-          && configuration.executionRunsBoundedTimeoutMs >= 1
-          ? Math.floor(configuration.executionRunsBoundedTimeoutMs)
-          : null;
-
     if (backend.waitForResponseComplete) {
-      if (typeof timeoutMs === 'number') {
-        await backend.waitForResponseComplete(timeoutMs);
+      if (typeof params.timeoutMs === 'number') {
+        await backend.waitForResponseComplete(params.timeoutMs);
       } else {
         await backend.waitForResponseComplete();
       }

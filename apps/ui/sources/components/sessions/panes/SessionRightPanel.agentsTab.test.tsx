@@ -6,7 +6,6 @@ import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPan
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-let terminalFeatureEnabled = false;
 
 const openRightSpy = vi.fn();
 const setRightTabSpy = vi.fn();
@@ -52,10 +51,6 @@ vi.mock('@/constants/Typography', () => ({
 
 vi.mock('@/utils/platform/deferOnWeb', () => ({
     deferOnWeb: (fn: any) => fn(),
-}));
-
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string) => featureId === 'terminal.embeddedPty' ? terminalFeatureEnabled : false,
 }));
 
 vi.mock('@/utils/platform/responsive', () => ({
@@ -110,7 +105,6 @@ function getStyleValue(style: unknown, key: string): unknown {
 
 describe('SessionRightPanel (core tabs)', () => {
     beforeEach(() => {
-        terminalFeatureEnabled = false;
         scopeState = { right: { isOpen: true, activeTabId: 'git', tabState: {} } };
         openRightSpy.mockClear();
         setRightTabSpy.mockClear();
