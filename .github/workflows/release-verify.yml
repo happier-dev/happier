@@ -326,7 +326,7 @@ jobs:
   product_results:
     name: Project independent product results from verified artifacts and shared suites
     needs: [verify_candidate, resolve_validation_profile, verify]
-    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.resolve_validation_profile.outputs.any_suite_selected == 'false')) }}
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'failure' || (needs.verify.result == 'skipped' && needs.resolve_validation_profile.outputs.any_suite_selected == 'false')) }}
     runs-on: ubuntu-24.04
     outputs:
       cli_verified: ${{ steps.products.outputs.cli_verified }}

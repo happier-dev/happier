@@ -267,7 +267,7 @@ test('release verification skips an empty suite call and rejects unexpected skip
         verify: { result, outputs: {} },
       };
       assert.equal(evaluate(workflow.jobs.verify.if, {}, needs), selected === 'true');
-      assert.equal(evaluate(workflow.jobs.product_results.if, {}, needs), result === 'success' || (result === 'skipped' && selected === 'false'));
+      assert.equal(evaluate(workflow.jobs.product_results.if, {}, needs), result === 'success' || result === 'failure' || (result === 'skipped' && selected === 'false'));
       needs.resolve_validation_profile.result = 'failure';
       assert.equal(evaluate(workflow.jobs.product_results.if, {}, needs), false);
     }
