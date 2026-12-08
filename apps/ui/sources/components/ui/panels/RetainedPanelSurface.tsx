@@ -104,6 +104,8 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
 
 export const RetainedPanelSurface = React.memo((props: Readonly<{
     isActive: boolean;
+    /** Interaction eligibility can stay withdrawn during a required close-time lifecycle commit. */
+    focusActive?: boolean;
     /** The hidden body is still presented elsewhere (a hidden list whose open detail is on screen). Defaults to `isActive`. */
     presentationActive?: boolean;
     /** Overlay hosts can leave space outside their children available to the page. */
@@ -122,7 +124,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
     const mode = props.mode ?? 'flow';
     const isWeb = Platform.OS === 'web';
     const pointer = resolveOverlayPointerEvents(active ? props.activePointerEvents ?? 'auto' : 'none');
-    const attachScrollRoot = useRetainedWebScroll(active, isWeb);
+    const attachScrollRoot = useRetainedWebScroll(active && (props.presentationActive ?? active), isWeb);
 
     // Activation resets both flags during render so revealing a surface costs one commit.
     if (active && !hasMounted) {
@@ -151,7 +153,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
             ? <Freeze freeze={!active && frozen}>{props.children}</Freeze>
             : props.children;
     const content = (
-        <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={props.presentationActive ?? active}>
+        <PluginSurfaceFocusEligibilityProvider active={props.focusActive ?? active} presentationActive={props.presentationActive ?? active}>
             {wrappedChildren}
         </PluginSurfaceFocusEligibilityProvider>
     );

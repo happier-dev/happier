@@ -13,6 +13,21 @@ const WEB_POINTER_EVENT_STYLES = StyleSheet.create({
     'box-only': { pointerEvents: 'box-only' },
 });
 
+function pointerResults(pointerEvents: OverlayPointerEvents) {
+    return {
+        web: { nativePointerEvents: undefined, webStyle: WEB_POINTER_EVENT_STYLES[pointerEvents] },
+        native: { nativePointerEvents: pointerEvents, webStyle: undefined },
+    };
+}
+
+// These finite platform/mode results are shared by every overlay, including folded retained hosts.
+const POINTER_RESULTS = {
+    auto: pointerResults('auto'),
+    none: pointerResults('none'),
+    'box-none': pointerResults('box-none'),
+    'box-only': pointerResults('box-only'),
+};
+
 /**
  * React Native owns responder routing through the `pointerEvents` prop, while
  * react-native-web now owns the same behavior through `style.pointerEvents`.
@@ -23,15 +38,5 @@ export function resolveOverlayPointerEvents(pointerEvents: OverlayPointerEvents)
     nativePointerEvents: OverlayPointerEvents | undefined;
     webStyle: ViewStyle | undefined;
 }> {
-    if (Platform.OS === 'web') {
-        return {
-            nativePointerEvents: undefined,
-            webStyle: WEB_POINTER_EVENT_STYLES[pointerEvents],
-        };
-    }
-
-    return {
-        nativePointerEvents: pointerEvents,
-        webStyle: undefined,
-    };
+    return POINTER_RESULTS[pointerEvents][Platform.OS === 'web' ? 'web' : 'native'];
 }

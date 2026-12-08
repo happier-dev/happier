@@ -27,7 +27,6 @@ import { isEligibleFocusTarget } from '@/keyboard/webFocusableElements';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import { SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { ScrimBand } from '@/components/ui/overlays/ScrimBand';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -214,19 +213,19 @@ function NewSessionDockedRuntime() {
     return <>
         {/* Keep one mounted editor after the first open. Its exact document remains readable while
             navigating to a picker, and close releases document authority separately. */}
-        {shell?.composerMounted ? <PluginSurfaceFocusEligibilityProvider active={active}>
+        {shell?.composerMounted ?
             <View ref={setRetainedView} testID="new-session-docked-retained" pointerEvents={active ? pointer.nativePointerEvents : 'none'}
                 aria-hidden={active ? undefined : true}
                 importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
                 style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
                 {/* Closing retires document access; let that lifecycle update through even if folded. */}
-                <RetainedPanelSurface testID="new-session-docked-surface" activePointerEvents="box-none" isActive={active || !shell.retained} presentationActive={active} suspendWhenHidden>
+                <RetainedPanelSurface testID="new-session-docked-surface" activePointerEvents="box-none" isActive={active || !shell.retained} focusActive={active} presentationActive={active} suspendWhenHidden>
                     <React.Suspense fallback={null}>
                         <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
                     </React.Suspense>
                 </RetainedPanelSurface>
             </View>
-        </PluginSurfaceFocusEligibilityProvider> : null}
+        : null}
         {shell?.visible && shell.collapsed ? <DockedPill /> : null}
     </>;
 }

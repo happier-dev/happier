@@ -10,6 +10,15 @@ afterEach(() => {
 });
 
 describe('resolveOverlayPointerEvents', () => {
+    it.each(['web', 'ios', 'android'] as const)('reuses pointer results across repeated %s host renders', platform => {
+        Platform.OS = platform;
+        for (const mode of ['auto', 'none', 'box-none', 'box-only'] as const) {
+            const first = resolveOverlayPointerEvents(mode);
+            for (let render = 0; render < 20; render++) {
+                expect(resolveOverlayPointerEvents(mode)).toBe(first);
+            }
+        }
+    });
     it('keeps native responder ownership on the React Native prop', () => {
         Platform.OS = 'ios';
 

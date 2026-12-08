@@ -6,7 +6,7 @@ import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
 import { renderScreen } from '@/dev/testkit';
-import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility, useLayoutPresentationSignal, usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { RetainedPanelSurface } from './RetainedPanelSurface';
 
@@ -18,6 +18,47 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('RetainedPanelSurface', () => {
+    it('publishes interaction transitions once and keeps folded host updates quiet while allowing the close commit', async () => {
+        const focus: boolean[] = [];
+        const presentation: boolean[] = [];
+        let closeCommits = 0;
+        let editorCommits = 0;
+        function Editor({ closed }: { closed: boolean }) {
+            const store = usePluginSurfaceFocusEligibilityStore();
+            const signal = useLayoutPresentationSignal();
+            React.useLayoutEffect(() => { editorCommits++; });
+            React.useLayoutEffect(() => store.subscribe(() => focus.push(store.read()!.effective)), [store]);
+            React.useLayoutEffect(() => signal.subscribe(() => presentation.push(signal.get())), [signal]);
+            React.useLayoutEffect(() => { if (closed) closeCommits++; }, [closed]);
+            return null;
+        }
+        const panel = (active: boolean, closed = false, route = '/') => (
+            <RetainedPanelSurface isActive={active || closed} focusActive={active} presentationActive={active} suspendWhenHidden testID={route}>
+                <Editor closed={closed} />
+            </RetainedPanelSurface>
+        );
+        const tree = await renderScreen(panel(true));
+        await tree.update(panel(false));
+        expect(focus).toEqual([false]);
+        expect(presentation).toEqual([false]);
+        focus.length = presentation.length = 0;
+        editorCommits = 0;
+        for (let update = 0; update < 20; update++) await tree.update(panel(false, false, `/route-${update}`));
+        expect(focus).toEqual([]);
+        expect(presentation).toEqual([]);
+        expect(editorCommits).toBe(0);
+        await tree.update(panel(true));
+        expect(focus).toEqual([true]);
+        expect(presentation).toEqual([true]);
+        await tree.update(panel(false));
+        expect(focus).toEqual([true, false]);
+        expect(presentation).toEqual([true, false]);
+        await tree.update(panel(false, true));
+        expect(closeCommits).toBe(1);
+        expect(focus).toEqual([true, false]);
+        expect(presentation).toEqual([true, false]);
+        await tree.unmount();
+    });
     it.each(['absolute-overlay', 'flow', 'content'] as const)('preserves overlay hit routing through active and hidden %s surfaces on web and native', async mode => {
         const originalPlatform = Platform.OS;
         try {
