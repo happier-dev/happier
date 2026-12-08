@@ -40,7 +40,8 @@ function projectCommandDeclarations(
   for (const root of actionRoots) {
     if (!staticCommandDescriptors[root]?.handler) entries[root] = projectActionCommandSurface(root);
   }
-  const agents = resolveAdmittedAgentCommandMetadata(plugins.flatMap((plugin) => plugin.agents), actionRoots);
+  const agents = resolveAdmittedAgentCommandMetadata(plugins.flatMap((plugin) =>
+    plugin.agents.map((agent) => ({ ...agent, pluginId: plugin.pluginId }))), actionRoots);
   for (const agent of agents) entries[agent.cliSubcommand] = projectAgentCommandSurface(agent);
 
   const actions = plugins.flatMap((plugin) => plugin.actions);
@@ -66,6 +67,7 @@ function projectCommandDeclarations(
   }
   return {
     projection,
+    agents,
     entries: [DEFAULT_COMMAND_SURFACE, ...Object.values(entries)],
     commandNames: Object.freeze([...new Set([
       ...Object.entries(staticCommandDescriptors).filter(([, entry]) => entry.handler).map(([root]) => root),
@@ -221,6 +223,7 @@ export async function resolveReadOnlyHelpDeclarations(happyHomeDir: string) {
   ];
   return {
     ...projectCommandDeclarations(plugins),
+    hasInstalledAuthority,
     installedPlugins,
     pluginIds: plugins.map((plugin) => plugin.pluginId),
   };

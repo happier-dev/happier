@@ -3,14 +3,14 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { loadavg, cpus, freemem } from 'node:os';
+import { loadavg, cpus, freemem, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const phase = process.argv[2] ?? 'baseline';
-const evidenceRoot = process.env.CLISTART_OUTPUT_ROOT ?? join('/tmp', 'perf-e2e/CLISTART');
+const evidenceRoot = process.env.CLISTART_OUTPUT_ROOT ?? join(tmpdir(), 'perf-e2e', 'CLISTART');
 await mkdir(evidenceRoot, { recursive: true });
 const root = await mkdtemp(join(evidenceRoot, `${phase}-`));
 const repeats = Number(process.env.CLISTART_REPEATS ?? 5);
@@ -72,7 +72,8 @@ async function run(runtime, command, args, index, profile = false) {
   const start = performance.now();
   const nodeArgs = [...(plain ? [] : ['--require', probe]),
     ...(profile ? ['--cpu-prof', `--cpu-prof-dir=${root}`, `--cpu-prof-name=${runtime}-${command}.cpuprofile`] : []),
-    ...(runtime === 'source' ? ['--import', 'tsx', 'src/index.ts'] : [process.env.CLISTART_BUNDLE]), ...args];
+    ...(runtime === 'source' ? ['--conditions=happier-source', '--import', join(repo, 'packages/cli-common/registerSourceRuntime.mjs'), 'src/index.ts']
+      : [process.env.CLISTART_BUNDLE]), ...args];
   const child = spawn(process.execPath, nodeArgs, { cwd: join(repo, 'apps/cli'), env: { ...envBase,
     HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: baseUrl, HAPPIER_API_SERVER_URL: baseUrl,
     ...(interactive ? {} : { HAPPIER_TOKEN: token }),

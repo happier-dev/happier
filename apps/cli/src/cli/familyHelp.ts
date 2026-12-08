@@ -7,6 +7,32 @@ import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { printJsonEnvelope, wantsJson } from './output/jsonEnvelope';
 
+async function prepareBundledAgentHelp(
+  args: readonly string[],
+  happyHomeDir: string,
+  declarations: Awaited<ReturnType<typeof import('./rootHelp').resolveReadOnlyHelpDeclarations>>,
+): Promise<(() => void) | null> {
+  const flag = args[1];
+  if (declarations.hasInstalledAuthority || args.length !== 2 || (flag !== '--help' && flag !== '-h')) return null;
+  const agent = declarations.agents.find((entry) => entry.cliSubcommand === args[0]);
+  if (!agent) return null;
+  const [{ resolveCliAgentHelpRows }, { resolveAgentCliLaunchSpecForRuntime }] = await Promise.all([
+    import('./helpDeclarationFacts'), import('@/packagedRuntime/managedTools/agentCliLaunchSpec'),
+  ]);
+  const row = (await resolveCliAgentHelpRows(happyHomeDir, declarations)).find((candidate) =>
+    candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.id);
+  if (!row?.runtimeSpec) return null;
+  const launch = resolveAgentCliLaunchSpecForRuntime(row.runtimeSpec);
+  if (!launch) return null;
+  const [{ renderRootHelpText }, { renderProviderSessionHelpText }, { spawnProviderCliPassthrough }] = await Promise.all([
+    import('./rootHelpText'), import('./providerSessionHelpText'), import('./spawnProviderCliPassthrough'),
+  ]);
+  return () => {
+    console.log(renderProviderSessionHelpText(renderRootHelpText(declarations.entries), row.id));
+    spawnProviderCliPassthrough({ launch, providerArgs: [flag], processEnv: process.env, cwd: process.cwd() });
+  };
+}
+
 /** Help references live beside the command registration, never in an alternate registry. */
 export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boolean> {
   if (!isFamilyHelpRequest(args)) return false;
@@ -23,12 +49,25 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
       : actionRoute?.hasRootCommand === false;
     if (!acceptsHelpSubcommand) return false;
   }
-  const pluginHelp = !help && !actionRoute
-    ? await (await import('./pluginCommandHelp')).resolveReadOnlyPluginCommandHelp(args, resolveCliHappyHomeDir(process.env)) : null;
-  if (!help && !actionRoute && pluginHelp === null) return false;
+  let agentHelp: (() => void) | null = null;
+  let pluginHelp: string | null = null;
+  if (!help && !actionRoute) {
+    const happyHomeDir = resolveCliHappyHomeDir(process.env);
+    const { resolveReadOnlyHelpDeclarations } = await import('./rootHelp');
+    const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
+    agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
+    if (!agentHelp) {
+      pluginHelp = await (await import('./pluginCommandHelp')).resolveReadOnlyPluginCommandHelp(args, happyHomeDir, declarations);
+    }
+    if (!agentHelp && pluginHelp === null) return false;
+  }
   ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
   takeCliApiTokenEnvironmentFrom(process.env);
+  if (agentHelp) {
+    agentHelp();
+    return true;
+  }
   if (pluginHelp !== null) {
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: 'plugin_command_help', data: { root: args[0], text: pluginHelp } });
     else console.log(pluginHelp);

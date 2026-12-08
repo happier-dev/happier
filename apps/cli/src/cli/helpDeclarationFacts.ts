@@ -13,14 +13,17 @@ export type CliAgentHelpRow = Readonly<{
 }>;
 
 /** Read-only accepted input to help, never installed into executable catalogs. */
-export async function resolveCliAgentHelpRows(happyHomeDir: string): Promise<readonly CliAgentHelpRow[]> {
-  const [{ BUNDLED_CLI_HELP_FACTS }, { resolveReadOnlyHelpDeclarations }] = await Promise.all([
-    import('@/plugins/projection/registry/sources/generatedBundledCliHelpFacts'), import('./rootHelp'),
+export async function resolveCliAgentHelpRows(
+  happyHomeDir: string,
+  declarations?: Awaited<ReturnType<typeof import('./rootHelp').resolveReadOnlyHelpDeclarations>>,
+): Promise<readonly CliAgentHelpRow[]> {
+  const [{ BUNDLED_CLI_HELP_FACTS }, admitted] = await Promise.all([
+    import('@/plugins/projection/registry/sources/generatedBundledCliHelpFacts'),
+    declarations ?? import('./rootHelp').then(({ resolveReadOnlyHelpDeclarations }) => resolveReadOnlyHelpDeclarations(happyHomeDir)),
   ]);
-  const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
   const { byIdentity } = indexAgentBindings(BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS);
   const rows: CliAgentHelpRow[] = BUNDLED_CLI_HELP_FACTS.agents
-    .filter((agent) => declarations.pluginIds.includes(agent.pluginId))
+    .filter((agent) => admitted.pluginIds.includes(agent.pluginId))
     .map((agent) => {
       // The generated help rows come from manifests. The registration binding
       // supplies the Agent ID accepted by the install and Agent commands.
@@ -31,11 +34,11 @@ export async function resolveCliAgentHelpRows(happyHomeDir: string): Promise<rea
         ...agent, id, runtimeSpec: agent.runtimeSpec && { ...agent.runtimeSpec, id },
       };
     });
-  if (declarations.installedPlugins.length > 0) {
+  if (admitted.installedPlugins.length > 0) {
     const [{ projectManifestAgentFields }, { readResolvedAgentTitle }] = await Promise.all([
       import('@/plugins/projection/registry/projectManifestAgentFields'), import('@/plugins/projection/registry/agentCommandTitle'),
     ]);
-    for (const plugin of declarations.installedPlugins) {
+    for (const plugin of admitted.installedPlugins) {
       for (const definition of plugin.manifest.contributes.agents ?? []) {
         // The only non-selectable container is the bundled custom-ACP identity;
         // canonical plugin-identity admission already rejects any replacement.

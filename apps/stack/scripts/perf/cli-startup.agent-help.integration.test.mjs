@@ -30,7 +30,7 @@ test('Agent help preserves the real native-help boundary without session runtime
   }
   assert.ok(members.some(path => /apps\/cli\/src\/index\.[jt]s/u.test(path)), 'observe the real CLI entry');
   assert.deepEqual(members.filter(path => (
-    /apps\/cli\/src\/(?:cli\/runBackendSessionCliCommand|agent\/catalog\/snapshot|plugins\/projection\/registry\/createResolvedContributionRegistry)\.[jt]s/u.test(path)
+    /apps\/cli\/src\/(?:cli\/bootstrap|cli\/runBackendSessionCliCommand|agent\/catalog\/snapshot|plugins\/projection\/registry\/createResolvedContributionRegistry)\.[jt]s/u.test(path)
     || /packages\/(?:sdk|plugin-sdk)\/(?:src|dist)\//u.test(path)
     || /packages\/agents\/(?:src|dist)\/index\.[jt]s/u.test(path)
   )), [], 'native help needs admitted launch metadata, not session execution or the full registry');
