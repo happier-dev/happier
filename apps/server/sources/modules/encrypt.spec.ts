@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { decryptBytes, encryptBytes, encryptBytesChunks, initEncrypt, readSealedKeyId, resealBytes,
+import { decryptBytes, encryptBytes, encryptBytesChunks, initEncrypt, readSealedKeyId,
     symmetricEnvelopeOverheadBytes } from './encrypt';
 
 describe('server sealed storage key rotation', () => {
-    it('opens legacy data and re-seals it under the active key without losing previous-key reads', async () => {
+    it('reads legacy and previous-key values across rotations and seals new values with the active key', async () => {
         const path = ['storage', 'rotation-test'];
         const value = new TextEncoder().encode('private value');
         await initEncrypt('legacy signing key');
@@ -13,15 +13,16 @@ describe('server sealed storage key rotation', () => {
             active: { id: 'key-a', secret: 'storage key a' }, previous: [],
         });
         expect(decryptBytes(path, legacy)).toEqual(value);
-        const first = resealBytes(path, legacy);
+        const first = encryptBytes(path, value);
         expect(readSealedKeyId(first)).toBe('key-a');
 
         await initEncrypt('legacy signing key', {
             active: { id: 'key-b', secret: 'storage key b' },
             previous: [{ id: 'key-a', secret: 'storage key a' }],
         });
+        expect(decryptBytes(path, legacy)).toEqual(value);
         expect(decryptBytes(path, first)).toEqual(value);
-        const second = resealBytes(path, first);
+        const second = encryptBytes(path, value);
         expect(readSealedKeyId(second)).toBe('key-b');
         expect(decryptBytes(path, second)).toEqual(value);
     });

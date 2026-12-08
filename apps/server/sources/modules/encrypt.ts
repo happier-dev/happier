@@ -98,8 +98,3 @@ export function decryptBytes(path: string[], encrypted: Uint8Array<ArrayBuffer>)
     const { tree, ciphertext } = opener(encrypted);
     return tree.symmetricDecryptBuffer(path, ciphertext);
 }
-
-export function resealBytes(path: string[], encrypted: Uint8Array<ArrayBuffer>) {
-    if (!activeKey) throw new Error('Server sealing keyring is not configured');
-    return encryptBytes(path, new Uint8Array(decryptBytes(path, encrypted)));
-}
