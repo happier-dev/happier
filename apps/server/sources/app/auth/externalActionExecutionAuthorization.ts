@@ -3316,6 +3316,12 @@ function isQuotaReadHttpPurpose(
             return batch.success && !proof.reviewedChild && batch.data.queries.every(query => {
                 if ('teamQuota' in query) return bindsQuotaBrokerRequest(binding, query.teamQuota, allowPersonalUsageShares);
                 if (binding.teamCredentialResourceId !== undefined) return false;
+                if ('teamQuotaForSession' in query) {
+                    const origin = binding.sessionActionOrigin;
+                    return allowPersonalUsageShares && 'authentication' in binding
+                        && query.teamQuotaForSession.initiatorMachineId === binding.machineId
+                        && (!origin || query.teamQuotaForSession.sessionId === origin.caller.sessionId);
+                }
                 return 'quota' in query || 'source' in query && query.includeCurrent === true
                     && !query.includeCoverage && !query.range && !query.projection;
             });

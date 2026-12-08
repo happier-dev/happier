@@ -248,6 +248,10 @@ async function context(respond: Parameters<typeof serveAccountHomes>[0]['route']
                 else send(index, 'read_failed', undefined);
                 return;
               }
+              if ('teamQuotaForSession' in query) {
+                send(index, 'team_quota_for_session', { ok: false, reasonCode: 'not_bound' });
+                return;
+              }
               if (!('source' in query || 'recordId' in query)) {
                 send(index, 'read_failed', undefined);
                 return;

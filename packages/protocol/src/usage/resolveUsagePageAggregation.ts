@@ -25,15 +25,15 @@ import { projectUsageAgentAccountingCalendar, resolveUsageAccountingCalendarPeri
 import type { OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
 import { readUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 import { resolveUsageBucketBounds } from './usageCalendar.js';
-import { canRetainUsageReadFailure, readBoundedAccountingPeriod, readWitnessedUsageComparisonPeriod, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery,
+import { canRetainUsageReadFailure, hasUsageSharedQuotaSessionScope, readBoundedAccountingPeriod, readWitnessedUsageComparisonPeriod, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery,
   type UsagePoolSourceSnapshot, type UsageQueryBatchResult, type UsageQueryPoolSnapshot, type UsageQueryResultSlice,
-  type UsageQuerySourceState } from './projectUsageQueryDelivery.js';
+  type UsageQuerySourceState, type UsageSharedQuota } from './projectUsageQueryDelivery.js';
 
 export { canRetainUsageReadFailure, readUsageAuthorityRefusalCode, readUsageOldestAccountingObservation,
   resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, USAGE_QUERY_EVIDENCE_SECTIONS, UsageQueryBatchResultSchema, UsageQueryPoolSnapshotSchema,
   UsageQueryResultSliceSchema, UsageQuerySourceStateSchema, UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 export type { UsagePoolSourceSnapshot, UsageQueryBatchResult, UsageQueryPoolSnapshot, UsageQueryResultSlice,
-  UsageQuerySourceState } from './projectUsageQueryDelivery.js';
+  UsageQuerySourceState, UsageSharedQuota } from './projectUsageQueryDelivery.js';
 export { projectUsagePoolHeadline, projectUsagePoolRoster } from './usagePoolHeadline.js';
 export { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from './usagePlanInsights.js';
 export type { UsagePlanInsights } from './usagePlanInsights.js';
@@ -465,8 +465,55 @@ function projectUsageAccountingReadState(source: 'accounting' | 'comparison', sn
  */
 export type UsageQuotaSourceSnapshot = Readonly<Omit<UsageQuerySourceState, 'source'> & {
   value?: readonly ConnectedServiceQuotaGetResultV1[];
+  sharedQuota?: readonly UsageSharedQuota[];
   sources?: readonly UsageQuerySourceState[];
 }>;
+
+export type UsageSharedQuotaRead =
+  | Readonly<{ kind: 'none' }>
+  | Readonly<{ kind: 'available'; value: UsageSharedQuota }>
+  | Readonly<{ kind: 'error'; errorCode: string }>;
+
+export const USAGE_SHARED_QUOTA_READ_SOURCE = 'quota:shared';
+
+/** Deduplicate the finite Home read without mixing the authority of distinct Session filters. */
+export async function readUsageSharedQuotaByQuery(queries: readonly UsageQuery[],
+  readSession: (sessionId: string) => Promise<UsageSharedQuotaRead>): Promise<ReadonlyMap<string, readonly UsageSharedQuotaRead[]>> {
+  const reads = new Map<string, Promise<UsageSharedQuotaRead>>();
+  const scoped = queries.filter(hasUsageSharedQuotaSessionScope);
+  return new Map(await Promise.all(scoped.map(async query => {
+    const sessions = typeof query.session === 'string' ? [query.session] : query.session;
+    const rows = await Promise.all(sessions.map(sessionId => {
+      let reading = reads.get(sessionId);
+      if (!reading) {
+        reading = readSession(sessionId);
+        reads.set(sessionId, reading);
+      }
+      return reading;
+    }));
+    return [getUsageQueryKey(query), rows] as const;
+  })));
+}
+
+/** Borrowed windows have no personal subscription, history or mutation target. */
+export function mergeUsageSharedQuota(owned: UsageQuotaSourceSnapshot | undefined,
+  reads: readonly UsageSharedQuotaRead[] | undefined): UsageQuotaSourceSnapshot | undefined {
+  const shared = new Map<string, UsageSharedQuota>();
+  let errorCode: string | undefined;
+  for (const read of reads ?? []) {
+    if (read.kind === 'available' && !shared.has(read.value.resourceId)) shared.set(read.value.resourceId, read.value);
+    if (read.kind === 'error') errorCode ??= read.errorCode;
+  }
+  if (shared.size === 0 && !errorCode) return owned;
+  const sources: UsageQuerySourceState[] = [...(owned?.sources ?? []), { source: USAGE_SHARED_QUOTA_READ_SOURCE,
+    status: errorCode ? (shared.size > 0 ? 'partial' : 'error') : 'available', ...(errorCode ? { errorCode } : {}) }];
+  if (shared.size === 0 && !owned?.value?.length) return { status: 'error', errorCode, sources };
+  const ownedComplete = !owned || owned.status === 'unsupported' || owned.status === 'available';
+  return { status: ownedComplete && !errorCode ? 'available' : 'partial', sources,
+    ...(owned?.value ? { value: owned.value } : {}), ...(owned?.asOfMs === undefined ? {} : { asOfMs: owned.asOfMs }),
+    ...(shared.size > 0 ? { sharedQuota: [...shared.values()] } : {}),
+  };
+}
 
 /** Distinguish an Account with no eligible sources from a completed empty quota read. */
 export function projectUsageQuotaAccountSources<Account extends Readonly<{
@@ -602,11 +649,14 @@ export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggre
       ...(pool.selection.errorCode === undefined ? {} : { errorCode: pool.selection.errorCode }) })) ?? []),
   ];
   const admittedQuota = quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? [...quota.value] : undefined;
+  const sharedQuota = hasUsageSharedQuotaSessionScope(query) && quota?.sharedQuota
+    && ['available', 'partial', 'stale'].includes(quota.status) ? [...quota.sharedQuota] : undefined;
   const admittedPools = pools?.map(pool => ({ ...pool, selection: ['available', 'stale'].includes(pool.selection.status)
     ? pool.selection : { ...pool.selection, value: undefined } }));
   const pooledHeadline = projectUsagePoolHeadline(admittedPools, admittedQuota, sources, nowMs);
   return { sources,
     ...(admittedQuota ? { quota: admittedQuota } : {}),
+    ...(sharedQuota ? { sharedQuota } : {}),
     ...(admittedPools ? { pools: admittedPools } : {}),
     ...(pooledHeadline ? { pooledHeadline } : {}),
   };

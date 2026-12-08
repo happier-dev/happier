@@ -55,7 +55,7 @@ type UsageHttpObservation = Readonly<{
     complete: string | null; prefix: string | null;
 }>;
 const usageHttpReads = createScopedResolutionSingleFlight<UsageHttpObservation>();
-const usageCoverageReads = createScopedBatchResolutionSingleFlight<ProviderAccountUsageDaySummaryBatchFrameV1>();
+const usageCoverageReads = createScopedBatchResolutionSingleFlight<DaySummaryBatchDelivery>();
 
 type ProjectionCustody = {
     accountMode: 'plain' | 'e2ee';
@@ -1110,6 +1110,80 @@ function awaitCoverageFrame<T>() {
     return { promise, resolve, reject };
 }
 
+type DaySummaryBatchDelivery = ProviderAccountUsageDaySummaryBatchFrameV1 | undefined;
+const daySummaryFrameKey = (index: number, kind: ProviderAccountUsageDaySummaryBatchFrameV1['kind']) => `${index}:${kind}`;
+
+async function readProviderAccountDaySummaryFrames(credentials: AuthCredentials, options: UsageReadTransportOptions,
+    body: string, requestedFrames: readonly (readonly string[])[], signal: AbortSignal | undefined,
+    publish: (frames: ReadonlyMap<string, DaySummaryBatchDelivery>) => void,
+    compatibility: 'strict' | 'quota' | 'team' = 'strict'): Promise<void> {
+    const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
+    const headers = { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+        ...(compatibility === 'quota' ? { 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification' } : {}) };
+    const fetchOptions = { includeAuth: false, ...(options.expectedActiveServer ? { expectedActiveServer: options.expectedActiveServer } : {}) };
+    const seen = new Set<string>();
+    const consume = async (response: Response) => {
+        if (!response.ok) {
+            const observation = await observeProviderUsageHttp(response);
+            if (compatibility !== 'strict' && (response.status === 404 || response.status === 405 || response.status === 501
+                || response.status === 400 && extractErrorCode(observation.json) === 'invalid-params')) {
+                publish(new Map(requestedFrames.flat().map(key => [key, undefined])));
+                return;
+            }
+            admitProviderAccountUsageRead(observation);
+            return;
+        }
+        await consumeProviderAccountUsageNdjson(response, { signal }, raw => {
+            const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(raw);
+            const key = daySummaryFrameKey(frame.index, frame.kind);
+            const requested = requestedFrames[frame.index];
+            if (!requested || seen.has(key) || (frame.kind !== 'read_failed' && !requested.includes(key))) {
+                throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+            }
+            seen.add(key);
+            const frames = new Map<string, DaySummaryBatchDelivery>();
+            if (frame.kind !== 'read_failed') frames.set(key, frame);
+            if (frame.kind === 'read_failed' || frame.kind === 'source' && (!frame.value || 'error' in frame.value)) {
+                for (const remaining of requested) if (!seen.has(remaining)) {
+                    frames.set(remaining, { index: frame.index, kind: 'read_failed' });
+                    seen.add(remaining);
+                }
+            }
+            publish(frames);
+        });
+    };
+    const init = { method: 'POST', body, headers, signal };
+    if (options.readTransport) await options.readTransport.read(path, init, fetchOptions, consume);
+    else await consume(await (options.request ?? createServerFetchForActiveServer(options.expectedActiveServer))(path, init, fetchOptions));
+}
+
+export async function readProviderAccountSessionTeamQuota(sessionId: string, credentials: AuthCredentials,
+    options: UsageReadTransportOptions): Promise<CoverageBatchFrame<'team_quota_for_session'> | undefined> {
+    const transport = options.readTransport;
+    const scope = transport?.scope ?? transport?.key;
+    const read = async (ids: readonly string[], signal: AbortSignal | undefined,
+        publish?: (frames: ReadonlyMap<string, DaySummaryBatchDelivery>) => void) => {
+        const requestedFrames = ids.map((_, index) => [daySummaryFrameKey(index, 'team_quota_for_session')]);
+        const idByFrameKey = new Map(requestedFrames.map(([key], index) => [key!, ids[index]!]));
+        const body = JSON.stringify({ queries: ids.map(id => ({ teamQuotaForSession: { sessionId: id } })) });
+        const delivered = new Map<string, DaySummaryBatchDelivery>();
+        await readProviderAccountDaySummaryFrames(credentials, options, body, requestedFrames, signal, frames => {
+            const values = new Map([...frames].map(([key, frame]) => [idByFrameKey.get(key)!, frame]));
+            values.forEach((value, id) => delivered.set(id, value));
+            publish?.(values);
+        }, 'team');
+        if (delivered.size !== ids.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        return delivered;
+    };
+    const frames = transport && scope
+        ? await usageCoverageReads.run(JSON.stringify([transport.key, 'session_team_quota']), [sessionId], read, { scope, signal: options.signal })
+        : await read([sessionId], options.signal);
+    const frame = frames.get(sessionId);
+    options.assertCurrent?.();
+    if (frame === undefined || frame.kind === 'team_quota_for_session') return frame;
+    throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+}
+
 /** A finite Usage read shares delivery. Each source admits its own coverage and projection. */
 export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
     source: ConnectedServiceQuotaGetInputV1['source']; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string } | { quota: unknown }>;
@@ -1125,23 +1199,25 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
         projectionTaken: false,
     }));
     const body = JSON.stringify({ queries: inputs.map(({ query }) => query) });
-    const frameKey = (index: number, kind: ProviderAccountUsageDaySummaryBatchFrameV1['kind']) => `${index}:${kind}`;
     const requestedFrames = inputs.map(({ query }, index) => [
-        ...('quota' in query ? [frameKey(index, 'quota')] : []),
-        ...('source' in query ? [frameKey(index, 'source')] : []),
-        ...('includeCurrent' in query && query.includeCurrent ? [frameKey(index, 'record')] : []),
-        ...('includeCoverage' in query && query.includeCoverage ? [frameKey(index, 'summary')] : []),
-        ...('projection' in query && query.projection ? [frameKey(index, 'projection')] : []),
+        ...('quota' in query ? [daySummaryFrameKey(index, 'quota')] : []),
+        ...('source' in query ? [daySummaryFrameKey(index, 'source')] : []),
+        ...('includeCurrent' in query && query.includeCurrent ? [daySummaryFrameKey(index, 'record')] : []),
+        ...('includeCoverage' in query && query.includeCoverage ? [daySummaryFrameKey(index, 'summary')] : []),
+        ...('projection' in query && query.projection ? [daySummaryFrameKey(index, 'projection')] : []),
     ]);
     const quotaOnly = inputs.every(({ query }) => 'quota' in query);
+    const quotaSlotsByKey = quotaOnly
+        ? new Map(slots.map((slot, index) => [daySummaryFrameKey(index, 'quota'), slot]))
+        : undefined;
     let issued = false;
     let issuedRevision: string | undefined;
     async function acquire(credentials: AuthCredentials, options: UsageReadTransportOptions) {
-        const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
-        const headers = { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json', Accept: 'application/x-ndjson',
-            ...(quotaOnly ? { 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification' } : {}) };
-        const fetchOptions = { includeAuth: false, ...(options.expectedActiveServer ? { expectedActiveServer: options.expectedActiveServer } : {}) };
-        const receive = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
+        const receive = (key: string, frame: DaySummaryBatchDelivery) => {
+            if (frame === undefined) {
+                quotaSlotsByKey?.get(key)?.quota.resolve(undefined);
+                return;
+            }
             const slot = slots[frame.index]!;
             switch (frame.kind) {
                 case 'read_failed': {
@@ -1160,43 +1236,9 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
                 case 'quota': slot.quota.resolve(frame.value); return;
             }
         };
-        const read = async (signal: AbortSignal | undefined, publish: (frames: ReadonlyMap<string, ProviderAccountUsageDaySummaryBatchFrameV1>) => void) => {
-            const seen = new Set<string>();
-            const consume = async (response: Response) => {
-                if (!response.ok) {
-                    const observation = await observeProviderUsageHttp(response);
-                    if (quotaOnly && (response.status === 404 || response.status === 405 || response.status === 501
-                        || response.status === 400 && extractErrorCode(observation.json) === 'invalid-params')) {
-                        for (const slot of slots) slot.quota.resolve(undefined);
-                        return;
-                    }
-                    admitProviderAccountUsageRead(observation);
-                    return;
-                }
-                await consumeProviderAccountUsageNdjson(response, { signal }, raw => {
-                    const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(raw);
-                    const key = frameKey(frame.index, frame.kind);
-                    const requested = requestedFrames[frame.index];
-                    if (!requested || seen.has(key) || (frame.kind !== 'read_failed' && !requested.includes(key))) {
-                        throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
-                    }
-                    seen.add(key);
-                    const frames = new Map<string, ProviderAccountUsageDaySummaryBatchFrameV1>();
-                    if (frame.kind !== 'read_failed') frames.set(key, frame);
-                    if (frame.kind === 'read_failed' || frame.kind === 'source' && (!frame.value || 'error' in frame.value)) {
-                        for (const remaining of requested) if (!seen.has(remaining)) {
-                            frames.set(remaining, { index: frame.index, kind: 'read_failed' });
-                            seen.add(remaining);
-                        }
-                    }
-                    publish(frames);
-                });
-            };
-            const init = { method: 'POST', body, headers, signal };
-            if (options.readTransport) await options.readTransport.read(path, init, fetchOptions, consume);
-            else await consume(await (options.request ?? createServerFetchForActiveServer(options.expectedActiveServer))(path, init, fetchOptions));
-        };
         try {
+            const read = (signal: AbortSignal | undefined, publish: (frames: ReadonlyMap<string, DaySummaryBatchDelivery>) => void) =>
+                readProviderAccountDaySummaryFrames(credentials, options, body, requestedFrames, signal, publish, quotaOnly ? 'quota' : 'strict');
             const transport = options.readTransport;
             const scope = transport?.scope ?? transport?.key;
             if (transport && scope) {
@@ -1204,9 +1246,9 @@ export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
                 await batch.run(requestedFrames.flat(), async (_keys, signal, publish) => {
                     await read(signal, publish);
                     throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-                }, undefined, (_key, frame) => receive(frame));
+                }, undefined, receive);
             } else {
-                await read(options.signal, frames => { for (const frame of frames.values()) receive(frame); });
+                await read(options.signal, frames => frames.forEach((frame, key) => receive(key, frame)));
             }
             // A missing frame is incomplete. Earlier completed sources stay admitted.
             throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');

@@ -580,8 +580,12 @@ describe('Team credential Provider broker admission', () => {
             payload: { v: 4, resourceId: resource.id, initiatorMachineId, consumer: { kind: 'quota_read' } },
         });
         const homeUsageReads: string[] = [];
+        const homeSelectionReads: string[] = [];
         const observe = observeSqliteRequests({ before: query => {
             if (query.model === 'ProviderAccountUsageRecord') homeUsageReads.push(query.action);
+            if (query.model === 'SessionTeamCredentialBinding' || query.model === 'TeamCredentialResource') {
+                homeSelectionReads.push(query.model);
+            }
         } });
         try {
             const response = await open(encrypted ? fixture.worker.id : undefined, true);
@@ -612,12 +616,14 @@ describe('Team credential Provider broker admission', () => {
                         brokerMachineId: fixture.broker.id,
                     },
                 });
+                const session = await fixture.createSession();
+                await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
                 const issued = await app.inject({
                     method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('usage.query'),
                     headers: { authorization: `Bearer ${token}` },
                     payload: { v: 1, machineId: fixture.worker.id, envelope: { v: 1, requestId: crypto.randomUUID(),
                         target: { kind: 'machine', machineId: fixture.worker.id },
-                        input: { queries: [{ period: { startMs: 10, endMs: 20 } }] },
+                        input: { queries: [{ session: session.id, period: { startMs: 10, endMs: 20 } }] },
                     } },
                 });
                 expect(issued.statusCode, issued.body).toBe(200);
@@ -627,18 +633,19 @@ describe('Team credential Provider broker admission', () => {
                 const payload = { queries: [resource.id, hidden.id, nonMemberShare.id].map(resourceId => ({ teamQuota: {
                         v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' },
                 } })) };
-                const batch = await app.inject({
-                    method: 'POST', url: path, payload, headers: {
+                const signedBatch = async (body: { queries: unknown[] }) => await app.inject({
+                    method: 'POST', url: path, payload: body, headers: {
                         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
                         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
                         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
                             authorizationToken: authorization.token, effectActionId, target: authorization.binding.target,
                             requestId: authorization.binding.requestId, installationId, privateKey: workerInstallation.secretKey,
-                            method: 'POST', path, body: payload,
+                            method: 'POST', path, body,
                         }),
                     },
                 });
+                const batch = await signedBatch(payload);
                 expect(batch.statusCode, batch.body).toBe(200);
                 expect(batchRequests).toBe(1);
                 const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
@@ -658,6 +665,54 @@ describe('Team credential Provider broker admission', () => {
                     expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: result,
                         freshness: response.headers['x-happier-quota-freshness'] });
                 }
+
+                const unboundSession = await fixture.createSession('-unbound');
+                const missingSessionId = crypto.randomUUID();
+                const presentUserBatch = async (bearer: string, sessionIds: string[]) => await app.inject({
+                    method: 'POST', url: path, headers: { authorization: `Bearer ${bearer}` },
+                    payload: { queries: sessionIds.map(sessionId => ({ teamQuotaForSession: { sessionId } })) },
+                });
+                const readFrames = (answer: typeof batch) => {
+                    expect(answer.statusCode, answer.body).toBe(200);
+                    return answer.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)))
+                        .sort((left, right) => left.index - right.index);
+                };
+                const selection = { resourceId: resource.id, service };
+                const browser = await presentUserBatch(token, [session.id, unboundSession.id]);
+                expect(readFrames(browser)).toEqual([
+                    encrypted
+                        ? { index: 0, kind: 'team_quota_for_session', value: { ok: false, reasonCode: 'machine_required' }, selection }
+                        : { index: 0, kind: 'team_quota_for_session', value: result,
+                            freshness: response.headers['x-happier-quota-freshness'], selection },
+                    { index: 1, kind: 'team_quota_for_session', value: { ok: false, reasonCode: 'not_bound' } },
+                ]);
+                for (const privateValue of [fixture.custodian.id, 'private-first-account', first.recordId]) {
+                    expect(browser.body).not.toContain(privateValue);
+                }
+
+                const scoped = await signedBatch({ queries: [{ teamQuotaForSession: { sessionId: session.id, initiatorMachineId: fixture.worker.id } }] });
+                if (encrypted) {
+                    expect(readFrames(scoped)).toEqual([{
+                        index: 0, kind: 'team_quota_for_session', selection,
+                        value: { ok: true, plainWindows: [], routes: [expect.objectContaining({ authority: expect.objectContaining({
+                            payload: expect.objectContaining({ consumer: { kind: 'quota_read', sessionId: session.id },
+                                initiator: expect.objectContaining({ accountId: fixture.requester.id }) }),
+                        }) })] },
+                    }]);
+                    expect(scoped.body).not.toContain(String(sentinel));
+                    expect(scoped.body).not.toContain(first.recordId);
+                } else {
+                    expect(readFrames(scoped)).toEqual([{ index: 0, kind: 'team_quota_for_session', value: result,
+                        freshness: response.headers['x-happier-quota-freshness'], selection }]);
+                }
+                const otherToken = await auth.createToken(fixture.custodian.id, undefined,
+                    { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const readsBeforeForeign = homeSelectionReads.length;
+                expect(readsBeforeForeign).toBeGreaterThan(0);
+                expect(readFrames(await presentUserBatch(otherToken, [session.id, missingSessionId]))).toEqual(
+                    [0, 1].map(index => ({ index, kind: 'team_quota_for_session', value: { ok: false, reasonCode: 'resource_forbidden' } })),
+                );
+                expect(homeSelectionReads).toHaveLength(readsBeforeForeign);
             }
             if (!encrypted) {
                 expect(result.routes).toEqual([]);

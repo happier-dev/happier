@@ -935,7 +935,7 @@ function CapacityCell(
   const noAllowance = remaining === null && !figure && current != null && wasConnectedServiceQuotaObserved(current);
   // A record with no observation (never read, not in flight) says so in the cell; the page header owns
   // "still reading", and no date is invented for it.
-  const unread = cell.account.observedAtMs === null && cell.account.state.status !== 'pending' && !noAllowance;
+  const unread = !isUsagePlanAccountDrawn(cell.account) && cell.account.state.status !== 'pending' && !noAllowance;
   const statusDetail = cell.excluded ?? staleDetail ?? usedUpDetail
     ?? (noAllowance ? t('usage.board.plans.cellNoAllowance') : unread ? t('usage.board.plans.paceNotLoaded') : null);
   const sharedWindow = cell.account.source === null ? window : null;

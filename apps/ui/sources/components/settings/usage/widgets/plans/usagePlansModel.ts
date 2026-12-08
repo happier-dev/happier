@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { projectUsageScheduledEvents } from '@happier-dev/protocol/usage/usageCalendarExport';
-import type { UsagePlanInsights, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_SHARED_QUOTA_READ_SOURCE, type UsagePlanInsights, type UsageQueryPoolSnapshot, type UsageQuerySourceState, type UsageSharedQuota } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartAdmissionV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
@@ -64,6 +64,7 @@ export type UsagePlanWindow = Readonly<{
 
 export type UsagePlanAccount = Readonly<{
   key: string;
+  shared?: true;
   /** Borrowed windows carry no owned-quota Action target. */
   source: QuotaRead['source'] | null;
   state: UsageQuerySourceState;
@@ -214,6 +215,7 @@ export function projectUsagePlans(
   nowMs: number,
   memberships?: readonly UsageQueryPoolSnapshot[],
   sourceStates?: readonly UsageQuerySourceState[],
+  sharedQuota?: readonly UsageSharedQuota[],
 ): UsagePlansProjection {
   const accounts: UsagePlanAccount[] = [];
   const pools = new Map<
@@ -232,7 +234,7 @@ export function projectUsagePlans(
   // The Resource already publishes the complete qualified source as canonical JSON in this key.
   // Decode only that admitted identity; there is no second inventory or allowance read here.
   for (const state of sourceStates ?? []) {
-    if (!state.source.startsWith('quota:')) continue;
+    if (!state.source.startsWith('quota:') || state.source === USAGE_SHARED_QUOTA_READ_SOURCE) continue;
     try {
       const parsed = QualifiedConnectedServiceUsageSourceV4Schema.safeParse(JSON.parse(state.source.slice('quota:'.length)));
       if (parsed.success) states.set(accountKey(parsed.data), { source: parsed.data, state });
@@ -300,6 +302,49 @@ export function projectUsagePlans(
         ...(event.label ? { label: event.label } : {}), ...(window ? { window } : {}) });
     }
   }
+  function appendSharedWindows(input: Readonly<{
+    key: string;
+    accountId: string;
+    groupId: string | null;
+    service: UsagePlanAccount['service'];
+    windows: UsageSharedQuota['windows'];
+    freshness: UsageSharedQuota['freshness'];
+    observedAtMs: number | null;
+    stale: boolean;
+    shared?: true;
+  }>) {
+    const { key, accountId, groupId, service, freshness, observedAtMs, stale, shared } = input;
+    const meters = input.windows.map(projectBorrowedPoolQuotaMeter);
+    const windows = meters.map(meter => projectWindow(key, meter, undefined));
+    accounts.push({
+      key, accountId, groupId, service, source: null, read: null,
+      ...(shared ? { shared } : {}),
+      state: { source: 'quota', status: windows.length === 0 ? 'unknown' : stale ? 'stale' : 'available' },
+      planLabel: null, accountLabel: null, windows, headline: pickHeadline(windows),
+      stale, quotaExhausted: readConnectedServiceQuotaExhaustion(meters) === true,
+      observedAtMs: windows.length > 0 ? observedAtMs : null,
+      subscription: null, prices: projectProviderAccountSubscriptionMonetaryFacts({ subscription: null, nowMs }),
+      recoveryCredits: null,
+    });
+    if (!stale && freshness) {
+      for (const event of projectUsageScheduledEvents([], { account: { service, accountId }, groupId: groupId ?? key,
+        meters, observedAtMs: freshness.capturedAtMs })) {
+        if (event.atMs <= nowMs) continue;
+        const window = windows.find(window => window.meterId === event.meterId);
+        if (window) events.push({ key: event.key, accountKey: key, kind: 'reset', atMs: event.atMs, label: window.label, window });
+      }
+    }
+  }
+  for (const { resourceId, service, windows, freshness } of sharedQuota ?? []) {
+    appendSharedWindows({
+      key: JSON.stringify(['team_quota', resourceId]), accountId: resourceId, groupId: null, service,
+      windows, freshness, observedAtMs: freshness?.capturedAtMs ?? null, shared: true,
+      stale: !freshness || !isConnectedServiceQuotaObservationFresh({
+        observedAtMs: freshness.capturedAtMs, maxAgeMs: freshness.staleAfterMs,
+        nowMs: Math.max(nowMs, freshness.capturedAtMs),
+      }),
+    });
+  }
   let tightest: UsagePlansProjection['tightest'] = null;
   // Compare the facts already observed while first reads continue. Refresh/history
   // activity does not make an observed allowance provisional or erase its value.
@@ -334,34 +379,18 @@ export function projectUsagePlans(
         observedAtMs: freshness.capturedAtMs, maxAgeMs: freshness.staleAfterMs,
         nowMs: Math.max(nowMs, selectedAt),
       });
-      const meters = windows.map(projectBorrowedPoolQuotaMeter);
-      const planWindows = meters.map(meter => projectWindow(accountKey, meter, undefined));
-      accounts.push({
-        key: accountKey, accountId: profileId, groupId, service, source: null, read: null,
-        state: { source: 'quota', status: windows.length === 0 ? 'unknown' : stale ? 'stale' : 'available' },
-        planLabel: null, accountLabel: null, windows: planWindows, headline: pickHeadline(planWindows),
-        stale, quotaExhausted: readConnectedServiceQuotaExhaustion(meters) === true,
-        observedAtMs: windows.length > 0 ? freshness?.capturedAtMs ?? selectedAt : null,
-        subscription: null, prices: projectProviderAccountSubscriptionMonetaryFacts({ subscription: null, nowMs }),
-        recoveryCredits: null,
+      appendSharedWindows({
+        key: accountKey, accountId: profileId, groupId, service, windows, freshness, stale,
+        observedAtMs: freshness?.capturedAtMs ?? selectedAt,
       });
-      if (!stale && freshness) {
-        const scheduled = projectUsageScheduledEvents([], { account: { service, accountId: profileId }, groupId,
-          meters, observedAtMs: freshness.capturedAtMs });
-        for (const event of scheduled) {
-          if (event.atMs <= nowMs) continue;
-          const window = planWindows.find(window => window.meterId === event.meterId);
-          if (window) events.push({ key: event.key, accountKey, kind: 'reset', atMs: event.atMs, label: window.label, window });
-        }
-      }
       return accountKey;
     });
     return { key, service, groupId, accountKeys,
       ...(pool.selection.machineId ? { selectorMachineId: pool.selection.machineId } : {}) };
   });
   events.sort((left, right) => left.atMs - right.atMs || left.key.localeCompare(right.key));
-  const readAccounts = accounts.filter(account => account.observedAtMs !== null);
-  const unreadAccounts = accounts.filter(account => account.observedAtMs === null);
+  const readAccounts = accounts.filter(isUsagePlanAccountDrawn);
+  const unreadAccounts = accounts.filter(account => !isUsagePlanAccountDrawn(account));
   const noPlansConnected = accounts.length === 0 && !qualifiedPools?.some(pool => pool.accountKeys.length > 0) && sourceStates?.some(state => state.source === 'quota'
     && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
   const hasSettledEmptySchedule = events.length === 0 && accounts.length > 0
@@ -374,6 +403,7 @@ export function projectUsagePlans(
 }
 
 export function readUsagePlanFitAccountInsight(account: UsagePlanAccount, insights: UsagePlanInsights | undefined) {
+  if (account.shared) return undefined;
   return insights?.accounts.find(entry => entry.source.ref.accountId === account.accountId
     && entry.source.ref.service.pluginId === account.service.pluginId && entry.source.ref.service.localId === account.service.localId);
 }
@@ -389,6 +419,10 @@ export function usagePlanFitHasOnlyPriceDisclosure(drawn: readonly UsagePlanAcco
 
 export function isUsagePlanAccountFirstReading(account: UsagePlanAccount): boolean {
   return account.observedAtMs === null && account.state.status === 'pending';
+}
+
+export function isUsagePlanAccountDrawn(account: UsagePlanAccount): boolean {
+  return account.observedAtMs !== null || (account.shared === true && account.windows.length > 0);
 }
 
 /** Project the freshness of the measured windows after the quota owner's expiry decision. */

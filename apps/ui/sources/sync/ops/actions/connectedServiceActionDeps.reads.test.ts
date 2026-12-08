@@ -3,6 +3,11 @@ import { Linking } from 'react-native';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, TeamCredentialQuotaReadResultSchema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc/errors';
@@ -10,6 +15,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -22,6 +28,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { Encryption } from '@/sync/encryption/encryption';
+import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import * as machineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { ConnectedPresentationRowMutationV1Schema, type ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -260,7 +267,16 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
   const accountId = 'quota-recipient';
   const requesterMachineId = 'recipient-machine';
   const resourceId = 'custodian-share';
+  const sessionId = 'recipient-session';
+  const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const baseSession = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
+    metadata: { path: '/repo', host: 'fixture', machineId: requesterMachineId } });
   const secret = new Uint8Array(32).fill(17);
+  if (baseSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the plain Session fixture owner envelope');
+  const [sessionMetadata] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(baseSession.metadata)]);
+  const session = { ...baseSession, encryptionMode: 'e2ee' as const, metadata: Buffer.from(sessionMetadata!).toString('base64'),
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: baseSession.ownerMetadata.v,
+      randomBytes: length => new Uint8Array(length).fill(3) }) };
   const machineKey = new Uint8Array(32).fill(29);
   const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
     secret: Buffer.from(secret).toString('base64url') };
@@ -282,6 +298,7 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
   const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: null, remainingPct: 99, resetsAt: null }];
   const refusal = { ok: false, reasonCode: 'resource_forbidden' } as const;
   let allowed = true;
+  let scoped = false;
   const rosterScopes: Array<string | null> = [];
   const http = createHomeHubArtifactHttpBoundary(accountId);
   const connection = await restoreServerAccountForTest({ accountId, credentials, serverUrl: 'https://quota-recipient.test',
@@ -292,7 +309,7 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
         if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
         expect(payload.method).toBe(`${requesterMachineId}:${RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ}`);
         const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
-        expect(decoded.params).toEqual({ resourceId });
+        expect(decoded.params).toEqual(scoped ? { resourceId, sessionId } : { resourceId });
         const outcome = TeamCredentialQuotaReadResultSchema.parse(allowed ? { ok: true, windows } : refusal);
         return { ok: true, result: await socketRpcCodec.encodeResponse(content, outcome, decoded.callId) };
       });
@@ -301,6 +318,23 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
       const target = new URL(String(url));
       const path = target.pathname;
       if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1) return Response.json({ ok: false, reasonCode: 'machine_required' });
+      if (path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+        expect(ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(JSON.parse(String(init?.body)))).toEqual({
+          queries: [{ teamQuotaForSession: { sessionId } }],
+        });
+        const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse({
+          index: 0, kind: 'team_quota_for_session', value: { ok: false, reasonCode: 'machine_required' },
+          selection: { resourceId, service },
+        });
+        return new Response(JSON.stringify(frame) + '\n', { headers: { 'Content-Type': 'application/x-ndjson' } });
+      }
+      if (path === `/v2/sessions/${sessionId}`) return Response.json({ session });
+      if (path === '/v2/sessions/read-batch') {
+        const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+        return Response.json({ results: request.sessionIds.map(id => ({ sessionId: id,
+          detail: id === sessionId ? { status: 200, body: { session } } : { status: 404, body: { error: 'not_found' } },
+        })) });
+      }
       if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
       if (path === '/v1/machines') {
         rosterScopes.push(target.searchParams.get('daemonStateScope'));
@@ -324,6 +358,19 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
     expect(rosterScopes).not.toContain(null);
     allowed = false;
     await expect(read()).resolves.toMatchObject({ ok: false, errorCode: refusal.reasonCode });
+    scoped = true;
+    allowed = true;
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    try {
+      const { readUiUsageQueryBatch } = await import('@/sync/api/account/usageQueryResource');
+      const query = normalizeUsageQuery({ period: { relative: '7days' }, session: [sessionId], includeAccounting: false });
+      const shared = await readUiUsageQueryBatch(account, { queries: [query] });
+      expect(shared.results[0]?.sharedQuota).toEqual([{ resourceId, service, windows }]);
+      allowed = false;
+      const refused = await readUiUsageQueryBatch(account, { queries: [query] }, undefined, shared);
+      expect(refused.results[0]?.sharedQuota).toBeUndefined();
+      expect(refused.results[0]?.sources).toContainEqual({ source: 'quota:shared', status: 'error', errorCode: refusal.reasonCode });
+    } finally { account.dispose(); }
   } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });
 

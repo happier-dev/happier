@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import { registerMachineConnectedAccountRpcHandlers } from './rpcHandlers.connectedAccounts';
@@ -14,7 +15,7 @@ describe('shared quota over Machine RPC', () => {
             rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler) => { handlers.set(method, handler); } },
         };
         registerMachineConnectedAccountRpcHandlers(registration);
-        const handler = handlers.get('daemon.teamCredential.quota.read');
+        const handler = handlers.get(RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ);
         expect(handler).toBeDefined();
         if (!handler) throw new Error('recipient quota read is not registered');
         const context = {
@@ -34,5 +35,10 @@ describe('shared quota over Machine RPC', () => {
         await expect(handler({ resourceId: 'share' }, { ...context, contentMode: 'plain', verifiedLocalPeer: true }))
             .resolves.toEqual({ ok: true, windows });
         await expect(handler({ resourceId: 'share' }, { ...context, contentMode: 'e2ee' })).resolves.toEqual({ ok: true, windows });
+        await expect(handler({ resourceId: 'share', sessionId: 'recipient-session' }, { ...context, contentMode: 'e2ee' }))
+            .resolves.toEqual({ ok: true, windows });
+        expect(read).toHaveBeenLastCalledWith({
+            resourceId: 'share', sessionId: 'recipient-session', signal: context.signal,
+        });
     });
 });

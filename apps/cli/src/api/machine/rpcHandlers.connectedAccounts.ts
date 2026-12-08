@@ -2,6 +2,8 @@ import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_
 import type { ConnectedAccountDaemonCommand } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialQuotaReadRequest, TeamCredentialQuotaReadResult } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import * as z from 'zod/mini';
 import {
     CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
@@ -21,6 +23,7 @@ export type TeamCredentialQuotaRead = (request: TeamCredentialQuotaReadRequest) 
 
 const TeamCredentialQuotaMachineRequestSchema = z.strictObject({
     resourceId: z.string().check(z.trim(), z.minLength(1)),
+    sessionId: z.optional(asProtocolZod(SessionIdSchema)),
 });
 
 export type ConnectedServicePoolSelectionRead = (
@@ -75,7 +78,7 @@ export function registerMachineConnectedAccountRpcHandlers(params: Readonly<{
             }
             const request = TeamCredentialQuotaMachineRequestSchema.parse(raw);
             const read = params.getTeamCredentialQuotaRead?.();
-            return read ? await read({ resourceId: request.resourceId, signal: context.signal })
+            return read ? await read({ ...request, signal: context.signal })
                 : { ok: false, reasonCode: 'quota_unavailable' };
         },
     );

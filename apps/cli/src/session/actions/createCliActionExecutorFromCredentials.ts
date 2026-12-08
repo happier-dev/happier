@@ -1302,6 +1302,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       },
     });
     const accountServerActionDeps = createAccountServerActionDeps({
+      openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
       ...(params.usageHistoryPort ? { usageHistoryPort: params.usageHistoryPort } : {}),
       token: credentials.token,
       ...(params.machineId ? { machineId: params.machineId } : {}),

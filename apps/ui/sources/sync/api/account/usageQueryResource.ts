@@ -7,6 +7,10 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { readUsageAppCallsAccounting, readUsageAppCallsPriceOverrides } from './usageAppCallsAccounting';
+import { mergeUsageSharedQuota, readUsageSharedQuotaByQuery, USAGE_SHARED_QUOTA_READ_SOURCE,
+    type UsageSharedQuotaRead } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { projectTeamCredentialQuotaReadResult } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { parseBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { getUsageAnalyticsQueryRequestKey, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -300,6 +304,111 @@ function readQuotaFeatureDecision(context: UsageQueryAccountContext, scope: NonN
         settings: scope.state.settings, snapshot, scope: { scopeKind: 'runtime' } });
 }
 
+function readSharedQuotaProjection(slice: UsageQueryResultSlice): readonly UsageSharedQuotaRead[] | undefined {
+    const errorCode = slice.sources.find(state => state.source === USAGE_SHARED_QUOTA_READ_SOURCE)?.errorCode;
+    if (!slice.sharedQuota && !errorCode) return undefined;
+    const reads: UsageSharedQuotaRead[] = slice.sharedQuota?.map(value => ({ kind: 'available', value })) ?? [];
+    if (errorCode) reads.push({ kind: 'error', errorCode });
+    return reads;
+}
+
+function withoutUsageSharedQuota(slice: UsageQueryResultSlice): UsageQueryResultSlice {
+    if (!slice.sharedQuota && !slice.sources.some(state => state.source === USAGE_SHARED_QUOTA_READ_SOURCE)) return slice;
+    const { sharedQuota: _shared, ...owned } = slice;
+    const quota = new Map(owned.quota?.map(value => [createCanonicalJsonSigningInput(value.source), value]));
+    const individualSources = owned.sources.filter(state => state.source.startsWith('quota:')
+        && state.source !== USAGE_SHARED_QUOTA_READ_SOURCE);
+    const aggregate = projectUsageQuotaCoverage(individualSources.map(state => ({
+        state, value: quota.get(state.source.slice('quota:'.length)) ?? null,
+    })), 'unsupported');
+    const sources: UsageQuerySourceState[] = owned.sources.flatMap(state =>
+        state.source === USAGE_SHARED_QUOTA_READ_SOURCE ? []
+            : state.source === 'quota' ? [{ source: 'quota', status: aggregate.status,
+                ...(aggregate.errorCode ? { errorCode: aggregate.errorCode } : {}),
+                ...(aggregate.asOfMs === undefined ? {} : { asOfMs: aggregate.asOfMs }) }]
+                : [state]);
+    return { ...owned, sources, pending: owned.pending || aggregate.status === 'pending' };
+}
+
+function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined) {
+    const shares = new Map<string, readonly UsageSharedQuotaRead[]>();
+    for (const slice of previous?.results ?? []) {
+        const reads = readSharedQuotaProjection(slice);
+        if (reads) shares.set(slice.key, reads);
+    }
+    return shares;
+}
+
+function joinOpenedSharedQuota(owned: OpenedQuotaRead, queries: readonly UsageQuery[],
+    readsByQuery: ReadonlyMap<string, readonly UsageSharedQuotaRead[]> | undefined): OpenedQuotaRead {
+    if (!readsByQuery?.size) return owned;
+    const { quotaByQuery: ownedByQuery, ...head } = owned;
+    const shared = new Map<string, UsageQuotaSourceSnapshot>();
+    for (const [key, reads] of readsByQuery) {
+        const snapshot = ownedByQuery?.get(key) ?? head;
+        const joined = mergeUsageSharedQuota(snapshot, reads);
+        if (joined && joined !== snapshot) shared.set(key, joined);
+    }
+    if (shared.size === 0) return owned;
+    const quotaByQuery = new Map(queries.map(query => {
+        const key = getUsageQueryKey(query);
+        return [key, shared.get(key) ?? ownedByQuery?.get(key) ?? head] as const;
+    }));
+    return { ...head, quotaByQuery };
+}
+
+/** Machine-signed callers use their own Usage authorization, never the mounted Account bearer. */
+export function isMountedUsageQuotaCaller(context: ActionExecutorContext | undefined): boolean {
+    return !context || (context.authority === 'present_user' && !context.externalActionExecutionAuthorization
+        && !context.rpcSessionAuthorization && !context.externalActionCredential);
+}
+
+/** An explicit Action may join a presentation read without inheriting its quota disclosure. */
+export function projectUsageResultForAction(batch: UsageQueryBatchResult, context: ActionExecutorContext): UsageQueryBatchResult {
+    if (isMountedUsageQuotaCaller(context)) return batch;
+    const results = batch.results.map(withoutUsageSharedQuota);
+    return results.some((slice, index) => slice !== batch.results[index]) ? { ...batch, results } : batch;
+}
+
+async function readSharedQuotaForMountedUsage(context: UsageQueryAccountContext, sessionId: string,
+    signal?: AbortSignal): Promise<UsageSharedQuotaRead> {
+    try {
+        const { readProviderAccountSessionTeamQuota } = await import('./apiProviderAccountUsage');
+        const frame = await readProviderAccountSessionTeamQuota(sessionId, context.credentials, {
+            request: context.request, readTransport: context.readTransport, signal, assertCurrent: () => requireCurrent(context),
+        });
+        requireCurrent(context, signal);
+        if (!frame) return { kind: 'none' };
+        const { selection, value } = frame;
+        if (!value.ok && value.reasonCode === 'not_bound') return { kind: 'none' };
+        if (!value.ok && value.reasonCode !== 'machine_required') return { kind: 'error', errorCode: value.reasonCode };
+        if (!selection || value.ok && value.routes.length > 0) return { kind: 'error', errorCode: 'broker_unavailable' };
+        let projection;
+        if (value.ok) projection = projectTeamCredentialQuotaReadResult(value.plainWindows);
+        else {
+            const [{ captureLazyActionAccountContext }, { readTeamCredentialQuotaFromUiMachine }] = await Promise.all([
+                import('@/sync/ops/actions/actionAccountContext'),
+                import('@/sync/ops/actions/readTeamCredentialQuotaForUi'),
+            ]);
+            const account = await captureLazyActionAccountContext(context.accountLifetime.scope.serverId, signal);
+            try {
+                requireCurrent(context, signal); account.assertCurrent();
+                if (!areServerAccountScopesEqual(account.accountLifetime.scope, context.accountLifetime.scope)) {
+                    return { kind: 'error', errorCode: 'stale_surface' };
+                }
+                projection = await readTeamCredentialQuotaFromUiMachine(account, { resourceId: selection.resourceId, sessionId }, signal);
+            } finally { account.dispose(); }
+        }
+        requireCurrent(context, signal);
+        if (!projection.ok) return { kind: 'error', errorCode: projection.reasonCode };
+        const freshness = parseBrokerQuotaFreshnessHeader(frame.freshness);
+        return { kind: 'available', value: { ...selection, windows: projection.windows, ...(freshness ? { freshness } : {}) } };
+    } catch (error) {
+        requireCurrent(context, signal);
+        return { kind: 'error', errorCode: readUsageHistoryFailure(error).errorCode };
+    }
+}
+
 export type UsageQueryAccountContext = Readonly<{
     credentials: AuthCredentials;
     accountLifetime: ServerAccountScopeLifetime;
@@ -505,17 +614,17 @@ export function getRetainedQuotaPeriodKey(query: UsageQuery): string {
 }
 
 type RetainedUsageAllowance = Readonly<{
-    slices: ReadonlyMap<string, UsageQueryResultSlice>;
+    slices: ReadonlyMap<string, UsageAllowanceProjection>;
     heads: ReadonlyMap<string, Readonly<{ read: ConnectedServiceQuotaGetResultV1; state: UsageQuerySourceState }>>;
 }>;
 
 function retainUsageAllowance(batch: UsageQueryBatchResult, previous: RetainedUsageAllowance | undefined): RetainedUsageAllowance | undefined {
-    const slices = new Map<string, UsageQueryResultSlice>();
+    const slices = new Map<string, UsageAllowanceProjection>();
     const heads = new Map<string, { read: ConnectedServiceQuotaGetResultV1; state: UsageQuerySourceState }>();
     const nowMs = Date.now();
     for (const slice of batch.results) {
         if (slice.requestedQuery.includeQuota === false) continue;
-        slices.set(getRetainedQuotaPeriodKey(slice.requestedQuery), slice);
+        slices.set(getRetainedQuotaPeriodKey(slice.requestedQuery), withoutUsageSharedQuota(slice));
         const sources = new Map(slice.sources.map(source => [source.source, source]));
         for (const read of slice.quota ?? []) {
             const { current } = read;
@@ -1757,9 +1866,45 @@ export async function readUiUsageQueryBatch(
         ...reads.map(read => [getUsageQueryKey(read.query), read.period] as const)]);
     const quotaQueries = queries.filter(query => query.includeQuota !== false);
     const quotaDemands = quotaQueries.map(query => ({ query, period: periods.get(getUsageQueryKey(query))! }));
+    const sharedQuotaAllowed = isMountedUsageQuotaCaller(context.callerContext);
+    const retainShared = sharedQuotaAllowed && (readOptions?.retainAllowance === true || readOptions?.allowanceTargets !== undefined);
+    const retainedSharedQuota = retainShared ? readRetainedSharedQuota(previous) : undefined;
+    const readAllowanceEvidence = async (seed: OpenedQuotaRead, onProgress: (quota: OpenedQuotaRead) => void,
+        recoverySources?: ReadonlySet<string>,
+        onAcquiredAccounts?: (accounts: ReadonlyMap<string, ReadonlySet<string>>) => void): Promise<OpenedQuotaRead> => {
+        let owned = seed;
+        let shared = retainedSharedQuota;
+        let last: { owned: OpenedQuotaRead; shared: typeof shared; value: OpenedQuotaRead } | undefined;
+        const joined = () => {
+            if (last?.owned === owned && last.shared === shared) return last.value;
+            const value = joinOpenedSharedQuota(owned, quotaQueries, shared);
+            last = { owned, shared, value };
+            return value;
+        };
+        const ownedRead = readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
+            owned = value;
+            onProgress(joined());
+        }, previous, seed, readOptions?.allowanceTargets, readOptions?.allowanceDayChange,
+        recoverySources, readOptions?.refreshPendingWork, onAcquiredAccounts).then(value => { owned = value; });
+        if (retainShared || !sharedQuotaAllowed) {
+            await ownedRead;
+        } else {
+            await Promise.all([ownedRead, readUsageSharedQuotaByQuery(quotaQueries,
+                sessionId => readSharedQuotaForMountedUsage(context, sessionId, signal)).then(reads => {
+                if (reads.size) {
+                    const prior = joined();
+                    shared = reads;
+                    const updated = joined();
+                    if (updated !== prior) onProgress(updated);
+                }
+            })]);
+        }
+        return joined();
+    };
     if (readOptions?.retainedProjection) {
         const retainedProjection = readOptions.retainedProjection;
-        let quota = readOpenedQuota(context, quotaQueries, previous);
+        const ownedQuota = readOpenedQuota(context, quotaQueries, previous);
+        let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota);
         let pools: readonly UsagePoolSourceSnapshot[] | undefined;
         let affectedAccounts: ReadonlyMap<string, ReadonlySet<string>> | undefined;
         const reproject: UsageQueryReprojection = projectionSignal => retainedProjection(projectionSignal, { quota, pools, nowMs: accountingNowMs });
@@ -1769,10 +1914,10 @@ export async function readUiUsageQueryBatch(
                 await readOptions.onAccountingSettled(await reproject(signal));
                 readOptions.onAccountingSettled = undefined;
             }
-            quota = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
+            quota = await readAllowanceEvidence(ownedQuota, value => {
                     quota = value;
                     progress = readOptions.onProgress?.(reproject);
-                }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange, undefined, readOptions.refreshPendingWork,
+                }, undefined,
                 accounts => { if (readOptions.allowanceTargets) affectedAccounts = accounts; });
             // A quota update can change the daemon's preferred member without changing group state.
             if (affectedAccounts === undefined || affectedAccounts.size > 0) {
@@ -1874,7 +2019,8 @@ export async function readUiUsageQueryBatch(
         retained?: ReturnType<typeof readRetainedActivityAfterRefusal>; nowMs?: number }>> | undefined;
     let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
     let mcpCatalogRead: Promise<McpServerCatalogSnapshotV1> | undefined;
-    let quota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
+    let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
+    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota);
     let pools: readonly UsagePoolSourceSnapshot[] = quotaQueries.length ? readOpenedUsagePools(context, quotaQueries) : [];
     const priorSlices = new Map(previous?.results.map(slice => [slice.key, slice]));
     const coachQueries = evidenceQueries.filter(query => query.includeCoach !== false)
@@ -2254,9 +2400,7 @@ export async function readUiUsageQueryBatch(
             // Acquisition follows the changed input, independently of whether
             // its retained observation is complete, stale, unavailable or failed.
             if (quotaQueries.length && !readOptions?.retainAllowance) {
-                const settled = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal,
-                    value => { quota = value; publish(); }, previous, quota, readOptions?.allowanceTargets, readOptions?.allowanceDayChange,
-                    recoveryQuotaSources, readOptions?.refreshPendingWork);
+                const settled = await readAllowanceEvidence(ownedQuota, value => { quota = value; publish(); }, recoveryQuotaSources);
                 if (settled !== quota) { quota = settled; publish(); }
             }
         })(),
@@ -2279,7 +2423,7 @@ export async function readUiUsageQueryBatch(
                     && !source.startsWith('selection:')) ?? [{ source: 'accounting', status: query.includeAccounting ? 'pending' : 'unsupported' } satisfies UsageQuerySourceState];
                 const sources = [...independentSources, ...allowanceSources];
                 return [{ ...prior, key, requestedQuery: query, shownQuery: prior?.shownQuery ?? query, sources,
-                    quota: fields.quota, pools: fields.pools, pooledHeadline: fields.pooledHeadline,
+                    quota: fields.quota, sharedQuota: fields.sharedQuota, pools: fields.pools, pooledHeadline: fields.pooledHeadline,
                     pending: sources.some(source => isUsageQuerySourceOutstanding(query, source)) }];
             });
             return retainUsageQueryResultReferences({ v: 1, results }, shown);
@@ -2307,6 +2451,8 @@ export async function readUiUsageQueryBatch(
         // Its retained presentation closure needs the latest consumed admission,
         // never the replaced read's fallback population or period witnesses.
         previous = admittedPrevious;
+        // The retained projection uses the settled quota, not its acquisition seed.
+        ownedQuota = { status: 'not_loaded' };
         priorAccounting.clear();
         priorSlices.clear();
         if (admittedPrevious) settleUsageQueryProjection(accounting, admittedPrevious);
@@ -2546,7 +2692,8 @@ function hasPendingCoachEvidence(slice: UsageQueryResultSlice) {
 }
 
 function withdrawUsageQuerySlice(slice: UsageQueryResultSlice, errorCode: UsageAccountingSliceRefusal['code']): UsageQueryResultSlice {
-    // Quota belongs to the viewer. Independent Activity has its own per-Session admission.
+    // Owned quota belongs to the viewer. Independent Activity has its own per-Session admission.
+    slice = withoutUsageSharedQuota(slice);
     const preserveActivity = canReadActivityWithoutRefusedAccounting(slice.requestedQuery);
     const sources = slice.sources.filter(({ source }) => source === 'quota' || source.startsWith('quota:')
         || preserveActivity && (source === 'how_you_work' || source.startsWith('how_you_work:')));
@@ -3561,10 +3708,13 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                             if (!replacements.size) return slice;
                             const quota = new Map(slice.quota?.map(read => [createCanonicalJsonSigningInput(read.source), read]));
                             replacements.forEach((read, key) => quota.set(key, read));
-                            const { value: _values, sources: _qualified, ...aggregate } = projectUsageQuotaCoverage(
-                                sources.filter(state => state.source.startsWith('quota:')).map(state => ({
+                            const owned = projectUsageQuotaCoverage(
+                                sources.filter(state => state.source.startsWith('quota:')
+                                    && state.source !== USAGE_SHARED_QUOTA_READ_SOURCE).map(state => ({
                                     state, value: quota.get(state.source.slice('quota:'.length)) ?? null,
                                 })), 'partial');
+                            const { value: _values, sources: _qualified, sharedQuota: _shared, ...aggregate } =
+                                mergeUsageSharedQuota(owned, readSharedQuotaProjection(slice)) ?? owned;
                             const updatedQuota = [...quota.values()];
                             const updatedSources = sources.map(state => state.source === 'quota' ? { source: 'quota', ...aggregate } : state);
                             return { ...slice, quota: updatedQuota, sources: updatedSources,

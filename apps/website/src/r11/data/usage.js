@@ -890,7 +890,7 @@ export default {
       id: 'where-you-see-it',
       eyebrow: 'WHERE YOU WORK',
       title: 'See what is left, and what it cost, without leaving your work.',
-      lede: 'Tap the ring in the composer to see the limits of the account this session uses and what happens when it runs low. Open Usage on a session for its tokens, cache hits and cost. Team managers see shared-credential usage by person, model and session, with daily, weekly or monthly limits.',
+      lede: 'Tap the ring in the composer to see the limits of the account this session uses and what happens when it runs low. Open Usage on a session for its tokens, cache hits and cost. In 0.3 development, the session’s Plans also show remaining quota when a brokered Team share makes it visible. Team managers see shared-credential usage by person, model and session, with daily, weekly or monthly limits.',
       html: whereHTML(),
       mount(sec) {
         paintMarks(sec, theme());

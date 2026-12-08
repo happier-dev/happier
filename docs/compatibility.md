@@ -12025,6 +12025,15 @@ cut. The broker calls Home for each read and receives the admitted source
 bindings encrypted to its installation. Reopen quota after updating both
 components. Plain quota reads use the existing Home read snapshot.
 
+Unreleased 0.3 Usage can read the shared broker quota for an explicitly
+selected private Session. This requires the new Session selector on the
+qualified provider usage batch. Older Homes continue to provide owned quota
+and standalone broker reads through their existing routes. A Usage Action that
+returns the optional `sharedQuota` field requires readers with the matching
+strict result schema. Its windows have no reset or history controls. Sealed
+windows still use the recipient Machine quota tunnel. The addressed Machine
+needs the optional Session ID on its quota RPC to open them in that scope.
+
 In 0.3 development, the shared plugin UI icon vocabulary accepts `folder`.
 Railway Project choices carry it as optional presentation metadata in the
 existing options result. Choices without an icon keep their earlier behavior.

@@ -9,7 +9,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { readMachineOnlineGraceMsFromEnv } from '@/sync/domains/machines/reachability/machinePresence';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -31,16 +35,34 @@ export async function readTeamCredentialQuotaForUi(
         ? projectTeamCredentialQuotaReadResult(opened.plainWindows)
         : { ok: false, reasonCode: 'broker_unavailable' };
     if (opened.reasonCode !== 'machine_required') return opened;
+    return await readTeamCredentialQuotaFromUiMachine(account, input, signal);
+}
 
-    const mode = await account.resolveAccountMode(signal);
+/** Continue Home's broker opening on the recipient's confidential Machine path. */
+export async function readTeamCredentialQuotaFromUiMachine(
+    account: LazyActionAccountContext,
+    input: Readonly<{ resourceId: string; sessionId?: string }>,
+    signal?: AbortSignal,
+): Promise<TeamCredentialQuotaReadResult> {
+    const { sessionId } = input;
     const localMachineId = readProductionMachineRpcLocalMachineId(account.serverId);
-    const rows = await fetchLiveOwnedMachineRows({ credentials: account.credentials, accountId: account.accountId,
-        request: account.request, readTransport: account.readTransport, signal, compactRevoked: true, daemonStateScope: 'active' });
+    const [mode, rows, sessionMachineId] = await Promise.all([
+        account.resolveAccountMode(signal),
+        fetchLiveOwnedMachineRows({ credentials: account.credentials, accountId: account.accountId,
+            request: account.request, readTransport: account.readTransport, signal, compactRevoked: true, daemonStateScope: 'active' }),
+        sessionId === undefined ? undefined : runWithServerRequestAuthorityForServerAccountScope({
+            scope: account.accountLifetime.scope, activeRequest: account.request, signal,
+        }, async authority => {
+            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+                includeMetadataTupleMutationSnapshot: false, signal, isCurrent: account.accountLifetime.isCurrent });
+            return resolveSessionMachineId(readSessionOwnerMetadataView(session));
+        }),
+    ]);
     account.assertCurrent();
     // The census carries Home's presence answer before it is published into the UI store.
     const now = Date.now();
     const graceMs = readMachineOnlineGraceMsFromEnv();
-    const online = rows.filter(row => isMachineOnlineV1(row, now, graceMs));
+    const online = rows.filter(row => (sessionId === undefined || row.id === sessionMachineId) && isMachineOnlineV1(row, now, graceMs));
     if (online.length === 0) return { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
     const local = online.find(row => row.id === localMachineId);
     if (!local && mode === 'plain') return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
@@ -57,7 +79,7 @@ export async function readTeamCredentialQuotaForUi(
         const projection = TeamCredentialQuotaReadResultSchema.safeParse(result);
         return projection.success ? projection.data : { ok: false, reasonCode: 'broker_unavailable' };
     } catch (error) {
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         account.assertCurrent();
         if (mode === 'e2ee' && isMachineRequestReachabilityFailure(error)) {
             return { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };

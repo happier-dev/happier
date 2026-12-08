@@ -279,6 +279,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     | Promise<CliServerFeaturesSnapshot | undefined>;
   /** The daemon shares History across invocations of its finite Action executor. */
   usageHistoryPort?: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort>;
+  openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
 }> & AccountServerActionFixedHome): AccountServerActionDeps & Readonly<{
   reissueDirectAccountApiToken: (
@@ -772,6 +773,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const context = { ...callerContext, signal };
         try {
           const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
+            readUsageSharedQuotaByQuery, mergeUsageSharedQuota,
             USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
             { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
             import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
@@ -998,12 +1000,24 @@ export function createAccountServerActionDeps(input: Readonly<{
           if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
           if (refusal) return refusal;
+          const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
+          const authorizeQuotaRead = (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) =>
+            requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, ...request }));
+          const dispatchQuotaRead = async (path: string, body: unknown) => {
+            const headers = authorizeQuotaRead({ method: 'POST', path, body });
+            const result = await dispatchAccountServerActionHttpRequest({ headers: {
+              ...headers, 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification',
+            }, method: 'POST', path, body, signal: context.signal, sideEffectClass: 'read' });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            const refusal = classifyUsageHomeHttpFailure(result.response.status, result.response.data).refusal;
+            if (refusal) throw createActionExecuteFailureError(refusal);
+            return result.response;
+          };
           // Cold plugin discovery has no abort signal, so start quota after the Accounting refusal check.
           const quotaRead = settleRead(connectedAccountInputs.then(async result => {
             if (!result.ok) throw result.error;
             if (!result.value) return undefined;
             const { storage, settings, parsedSettings, profile } = result.value;
-            const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
             const [{ readCliUsageQuota }, { createCliConnectedServiceQuotaAccountRead }, { createProviderAccountUsageHistoryWitnessReader }] = await Promise.all([
               import('@/usage/readCliUsageQuota'), import('@/session/actions/connectedServiceActionDeps'),
               import('@/daemon/connectedServices/accountUsage/readQuota'),
@@ -1020,20 +1034,57 @@ export function createAccountServerActionDeps(input: Readonly<{
                 const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
                 return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
                   refs, token: credentials.token, signal: context.signal,
-                  ...(signed ? { dispatch: async (path, body) => {
-                    const headers = requireExternalActionHeaders(resolveRequestHeaders({ context,
-                      effectActionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, method: 'POST', path, body }));
-                    const result = await dispatchAccountServerActionHttpRequest({ headers: {
-                      ...headers, 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification',
-                    }, method: 'POST', path, body, signal: context.signal, sideEffectClass: 'read' });
-                    if (!result.ok) throw createActionExecuteFailureError(result);
-                    const refusal = classifyUsageHomeHttpFailure(result.response.status, result.response.data).refusal;
-                    if (refusal) throw createActionExecuteFailureError(refusal);
-                    return result.response;
-                  } } : {}),
+                  ...(signed ? { dispatch: dispatchQuotaRead } : {}),
                 }));
               },
             });
+          }));
+          const sharedQuotaRead = settleRead(readUsageSharedQuotaByQuery(userQueries, async sessionId => {
+            try {
+              const [{ readQualifiedProviderAccountSessionTeamQuotaV1 }, { createTeamCredentialQuotaReader },
+                { parseBrokerQuotaFreshnessHeader }] = await Promise.all([
+                import('./client/qualifiedConnectedAccountApi'),
+                import('@/providers/broker/teamCredentialQuotaClient'),
+                import('@happier-dev/protocol/providers/brokerRouteGrantV1'),
+              ]);
+              const binding = context.externalActionExecutionAuthorization?.binding;
+              const machineId = binding?.machineId ?? (!signed ? input.machineId : undefined);
+              const frame = await readQualifiedProviderAccountSessionTeamQuotaV1({
+                query: { sessionId, initiatorMachineId: machineId }, token: credentials.token,
+                signal: context.signal, dispatch: dispatchQuotaRead,
+              });
+              if (!frame) return { kind: 'none' };
+              const { selection, value } = frame;
+              if (!value.ok) return value.reasonCode === 'not_bound'
+                ? { kind: 'none' }
+                : { kind: 'error', errorCode: value.reasonCode };
+              if (!selection) return { kind: 'error', errorCode: 'usage_quota_read_failed' };
+              const openTunnel = input.openTeamCredentialQuotaTunnel;
+              let initiatorAccountId = binding?.accountId;
+              if (value.routes.length > 0) {
+                if (!openTunnel) return { kind: 'error', errorCode: 'no_online_machine' };
+                const requestedStorage = !signed ? await storageRead : undefined;
+                if ((binding?.accountEncryptionMode ?? (requestedStorage?.ok ? requestedStorage.value.mode : undefined)) !== 'e2ee') {
+                  return { kind: 'error', errorCode: 'confidential_path_unavailable' };
+                }
+                const requestedProfile = !signed ? await profileRead : undefined;
+                if (requestedProfile?.ok) initiatorAccountId = requestedProfile.value.id;
+              }
+              const freshness = parseBrokerQuotaFreshnessHeader(frame.freshness);
+              const read = createTeamCredentialQuotaReader({
+                initiatorMachineId: machineId, initiatorAccountId,
+                openBroker: async () => ({ ...value, ...(freshness ? { freshness } : {}) }),
+                openTunnel: openTunnel ?? (async () => { throw new Error('recipient_quota_tunnel_unavailable'); }),
+              });
+              const quota = await read({ resourceId: selection.resourceId, sessionId, includeFreshness: true, signal: context.signal });
+              if (!quota.ok) return { kind: 'error', errorCode: quota.reasonCode };
+              return { kind: 'available', value: { ...selection, windows: quota.windows,
+                ...(quota.freshness ? { freshness: quota.freshness } : {}) } };
+            } catch (error) {
+              context.signal?.throwIfAborted();
+              const refusal = parseActionExecuteFailure(error) ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
+              return { kind: 'error', errorCode: refusal?.errorCode ?? 'usage_quota_read_failed' };
+            }
           }));
           // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.
           const suppressionsRead = coachQueryKeys.size > 0 && settingsRead
@@ -1059,8 +1110,8 @@ export function createAccountServerActionDeps(input: Readonly<{
               return requireExternalActionHeaders(authorization);
             },
           });
-          const [detail, appAccounting, quotaResult, poolResult, connectedAccounts, settingsResult, suppressions] = await Promise.all([
-            detailRead, appAccountingRead, quotaRead, poolsRead, connectedAccountInputs, settingsRead, suppressionsRead,
+          const [detail, appAccounting, quotaResult, sharedQuotaResult, poolResult, connectedAccounts, settingsResult, suppressions] = await Promise.all([
+            detailRead, appAccountingRead, quotaRead, sharedQuotaRead, poolsRead, connectedAccountInputs, settingsRead, suppressionsRead,
           ]);
           if (!appAccounting.ok) throw appAccounting.error;
           accounting.push(...appAccounting.value);
@@ -1069,7 +1120,16 @@ export function createAccountServerActionDeps(input: Readonly<{
             ? quotaError.code : 'usage_quota_read_failed';
           const quota: NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['quota']> = quotaResult.ok
             ? { status: 'unknown' } : { status: quotaErrorCode === 'unsupported' ? 'unsupported' : 'unknown', errorCode: quotaErrorCode };
-          const quotaByQuery = quotaResult.ok ? quotaResult.value : undefined;
+          if (!sharedQuotaResult.ok) throw sharedQuotaResult.error;
+          const ownedQuotaByQuery = quotaResult.ok ? quotaResult.value : undefined;
+          const quotaByQuery = sharedQuotaResult.value.size > 0
+            ? new Map(userQueries.flatMap(query => {
+              const key = getUsageQueryKey(query);
+              const owned = ownedQuotaByQuery ? ownedQuotaByQuery.get(key) : quota;
+              const combined = mergeUsageSharedQuota(owned, sharedQuotaResult.value.get(key));
+              return combined ? [[key, combined] as const] : [];
+            }))
+            : ownedQuotaByQuery;
           const pools = poolResult.ok ? poolResult.value : undefined;
           const accountSettings = settingsResult?.ok ? settingsResult.value.parsedSettings : undefined;
           const preferences = accountSettings?.usageCoachPreferencesV1;

@@ -11,7 +11,9 @@ import { summarizeUsageMergedOutcomes, UsageWorkSummarySchema,
 import { UsageHowYouWorkSchema } from './resolveUsageHowYouWork.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { UsageCoachEvaluationSchema } from './coach/coachFinding.js';
-import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { TeamCredentialQuotaWindowV4Schema } from '../teams/credentials/quotaWindowV4.js';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '../connect/connectedServicePoolSelection.js';
 import { UsagePlanInsightsSchema } from './usagePlanInsights.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
@@ -164,6 +166,20 @@ const UsagePoolHeadlineSchema = lazyZodSchema(() => z.discriminatedUnion('kind',
     segments: z.array(z.strictObject({ accountId: z.string(), meterId: z.string() })) }),
 ]));
 
+const UsageSharedQuotaSchema = lazyZodSchema(() => z.strictObject({
+  resourceId: z.string().check(z.minLength(1)),
+  service: asProtocolZod(QualifiedConnectedAccountServiceRefSchema),
+  windows: z.array(TeamCredentialQuotaWindowV4Schema).check(z.minLength(1)),
+  freshness: z.optional(z.strictObject({ capturedAtMs: z.number().check(z.int(), z.nonnegative()),
+    staleAfterMs: z.number().check(z.int(), z.positive()) })),
+}));
+export type UsageSharedQuota = z.infer<typeof UsageSharedQuotaSchema>;
+
+export function hasUsageSharedQuotaSessionScope(query: UsageQuery): query is UsageQuery & { session: NonNullable<UsageQuery['session']> } {
+  return query.includeQuota !== false && query.session !== null && query.session.length > 0
+    && query.population !== 'public_eligible_personal';
+}
+
 export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
   key: z.string().check(z.minLength(1)),
   requestedQuery: UsageQuerySchema,
@@ -174,6 +190,7 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
     endMs: z.number().check(z.int(), z.nonnegative()) })),
   costFactTotals: z.optional(z.array(UsageCostFactTotalSchema)),
   quota: z.optional(z.array(ConnectedServiceQuotaGetResultV1Schema)),
+  sharedQuota: z.optional(z.array(UsageSharedQuotaSchema)),
   pools: z.optional(z.array(UsageQueryPoolSnapshotSchema)),
   pooledHeadline: z.optional(UsagePoolHeadlineSchema),
   planInsights: z.optional(UsagePlanInsightsSchema),
@@ -256,8 +273,11 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
   if (work && (!slice.requestedQuery.includeWorkEvidence || !compactWork && !completeWorkInputs)) {
     context.addIssue({ code: 'custom', path: ['work'], message: 'Work must conserve the exact admitted contributions' });
   }
-  if (slice.quota && !slice.sources.some(source => source.source === 'quota' && ['available', 'partial', 'stale'].includes(source.status))) {
+  if ((slice.quota || slice.sharedQuota) && !slice.sources.some(source => source.source === 'quota' && ['available', 'partial', 'stale'].includes(source.status))) {
     context.addIssue({ code: 'custom', path: ['quota'], message: 'Unavailable allowance cannot disclose protected facts' });
+  }
+  if (slice.sharedQuota && !hasUsageSharedQuotaSessionScope(slice.shownQuery)) {
+    context.addIssue({ code: 'custom', path: ['sharedQuota'], message: 'Shared allowance requires private Session scope' });
   }
   if (slice.planInsights?.accounts.some(account => !slice.quota?.some(read => sameStrictJsonValue(read.source, account.source)))) {
     context.addIssue({ code: 'custom', path: ['planInsights', 'accounts'], message: 'Plan facts must identify an admitted qualified allowance account' });

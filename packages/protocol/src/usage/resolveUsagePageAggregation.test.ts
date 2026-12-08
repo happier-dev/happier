@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as coachEvaluation from './coach/evaluateUsageCoach.js';
-import { normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsQueryResponseSchema, UsageAnalyticsSourceCoverageSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
+import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
 import type { UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -949,6 +949,39 @@ describe('resolveUsagePageAggregation', () => {
     expect(UsageQueryBatchResultSchema.safeParse({ ...batch, results: [{ ...batch.results[1], accounting }] }).success).toBe(false);
     const refreshed = resolveUsagePageAggregation({ queries: [quota], previous: batch, quota: { status: 'unsupported' } }, bundledUsageModelPriceCatalog);
     expect(refreshed.results[0]).toBe(batch.results[1]);
+  });
+  it('projects only an admitted Session’s broker windows alongside owned quota', async () => {
+    const recipient = normalizeUsageQuery({ session: ['recipient-session'], includeAccounting: false });
+    const overlap = normalizeUsageQuery({ ...recipient, includeQuotaHistory: !recipient.includeQuotaHistory });
+    const foreign = normalizeUsageQuery({ ...recipient, session: ['foreign-session'] });
+    const excluded = normalizeUsageQuery({ ...recipient, includeQuota: false });
+    const publicQuery = normalizeUsageQuery({ ...recipient, population: 'public_eligible_personal' });
+    const unscoped = normalizeUsageQuery({ ...recipient, session: null });
+    const queries = [recipient, overlap, foreign, excluded, publicQuery, unscoped];
+    const shared = {
+      resourceId: 'team-share', service: { pluginId: 'example.accounts', localId: 'contributor' },
+      windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null },
+        { meterId: 'rolling', label: 'Rolling 5h', windowDurationMs: 18000000, remainingPct: 100, resetsAt: null }],
+    };
+    const read = vi.fn(async (sessionId: string) => sessionId === 'recipient-session'
+      ? { kind: 'available' as const, value: shared }
+      : { kind: 'error' as const, errorCode: 'resource_forbidden' });
+    const sharedByQuery = await readUsageSharedQuotaByQuery(queries, read);
+    expect(read.mock.calls.map(([session]) => session)).toEqual(['recipient-session', 'foreign-session']);
+    const owned = { status: 'unsupported' as const, errorCode: 'no_connected_accounts' };
+    const quotaByQuery = new Map(queries.map(query => {
+      const key = getUsageQueryKey(query);
+      return [key, mergeUsageSharedQuota(owned, sharedByQuery.get(key)) ?? owned] as const;
+    }));
+    const batch = UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries, quotaByQuery }, bundledUsageModelPriceCatalog));
+    for (const slice of batch.results.slice(0, 2)) {
+      expect(slice.sharedQuota).toEqual([shared]);
+      expect(slice.quota).toBeUndefined();
+      expect(slice.sources).toContainEqual({ source: 'quota', status: 'available' });
+    }
+    expect(batch.results[2]).not.toHaveProperty('sharedQuota');
+    expect(batch.results[2]?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
+    expect(batch.results.slice(3).every(slice => !slice.sharedQuota)).toBe(true);
   });
   it('projects Work allocations only for the slice that requested Work evidence', () => {
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeWorkEvidence: false });

@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { randomBytes } from 'node:crypto';
@@ -2360,6 +2361,65 @@ describe('CLI and MCP personal usage Account transport', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('projects a signed recipient’s broker quota without substituting the installed Account', async () => {
+    const app = fastify();
+    const signer = tweetnacl.sign.keyPair();
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const sessionId = 'borrower-session';
+    const selection = { resourceId: 'shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } };
+    const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null },
+      { meterId: 'rolling', label: 'Rolling 5h', windowDurationMs: 18000000, remainingPct: 100, resetsAt: null }];
+    const grants = ['borrower', 'foreign'].map(accountId => ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: `home-minted-${accountId}`, binding: { serverIdentityId: 'home', accountId, principalId: accountId,
+        credentialId: 'credential', custodianAccountId: 'installed-custodian', installationId: 'installation',
+        grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', actionId: USAGE_QUERY_ACTION_ID_V1, requestId: 'request',
+        requestEnvelopeDigest: 'A'.repeat(43), target },
+    }));
+    app.post('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.post('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    app.post('/v1/account/profile', async request => {
+      const signed = decodeExternalActionHttpBodyV1(request.body)?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+      const accountId = grants.find(candidate => candidate.token === signed)?.binding.accountId ?? 'installed-custodian';
+      return { id: accountId, connectedAccountsV4: [], connectedAccountGroupsV4: [] };
+    });
+    const brokerActors: string[] = [];
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (request, reply) => {
+      expect(request.headers.authorization).toBeUndefined();
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      const authorization = grants.find(candidate => candidate.token === framed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
+      expect(authorization).toBeDefined();
+      expect(framed?.body).toEqual({ queries: [{ teamQuotaForSession: { sessionId, initiatorMachineId: 'machine' } }] });
+      const effectActionId = framed?.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
+      expect(effectActionId).toBe(CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1);
+      const signature = framed?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: authorization!.token,
+        effectActionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, target, installationId: 'installation', requestId: 'request', method: 'POST',
+        path: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, body: framed?.body, publicKey: signer.publicKey, signature })).toBe(true);
+      const actor = authorization!.binding.accountId;
+      brokerActors.push(actor);
+      const value = actor === 'borrower'
+        ? { selection, value: { ok: true, routes: [], plainWindows: windows.map(window => ({ ...window, observations: 1 })) } }
+        : { value: { ok: false, reasonCode: 'resource_forbidden' } };
+      return reply.type('application/x-ndjson').send(JSON.stringify({ index: 0, kind: 'team_quota_for_session', ...value }) + '\n');
+    });
+    const serverHttpBaseUrl = 'http://signed-team-usage.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const deps = createAccountServerActionDeps({ token: 'lender-bearer-must-not-cross', serverId: 'home', serverIdentityId: 'home',
+      serverHttpBaseUrl, externalActionMachineRequestPrivateKey: signer.secretKey, externalActionMachineInstallationId: 'installation' });
+    const query = normalizeUsageQuery({ session: [sessionId], includeAccounting: false, includeComparison: false, includeQuotaHistory: false });
+    try {
+      const [recipient, foreign] = await Promise.all(grants.map(async authorization => UsageQueryBatchResultSchema.parse(
+        await deps.usageActions!.query({ queries: [query] }, { surface: 'api', externalActionTarget: target,
+          externalActionExecutionAuthorization: authorization }),
+      ).results[0]));
+      expect(brokerActors.sort()).toEqual(['borrower', 'foreign']);
+      expect(recipient).toMatchObject({ sharedQuota: [{ ...selection, windows }], sources: expect.arrayContaining([{ source: 'quota', status: 'available' }]) });
+      expect(recipient?.quota).toBeUndefined();
+      expect(foreign?.sharedQuota).toBeUndefined();
+      expect(foreign?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
+    } finally { await app.close(); }
   });
 
   it('starts account settings fetch in parallel with encryption currentness during usage.query', async () => {

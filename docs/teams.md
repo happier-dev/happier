@@ -688,6 +688,13 @@ turn off quota visibility. A pool aggregates only the quota of its owned members
 and members whose upstream share also admits that recipient's quota read. The
 quota read and the Team usage limits below use separate authorities.
 
+An explicit Session-scoped Usage query resolves the owner's current accepted
+brokered Provider-model binding on Home. The ordinary quota broker evaluates
+the selected resource's visibility and the requester's entitlement. Usage
+shows current read-only windows with the source's reset time when available.
+For encrypted sources, the requester Machine uses the existing sealed broker
+route. A foreign Session receives the same refusal as a missing Session.
+
 ## Shared credential usage limits
 
 Team credential usage queries in 0.3 development use the canonical analytics

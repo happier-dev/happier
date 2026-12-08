@@ -17,7 +17,7 @@ import { QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnected
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageSessionTeamQuotaQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { BuiltInLegacyConnectedAccountOperation, BuiltInLegacyConnectedServiceId, QualifiedConnectedAccountConfigurationTargetV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4, ProviderAccountUsageRecordId } from '@happier-dev/protocol';
@@ -1188,7 +1188,7 @@ async function readQualifiedUsageBatch(params: Readonly<{
     });
     if (response.status === 404 || response.status === 405 || response.status === 501) return null;
     // The predecessor batch schema rejects the locally validated quota arm before executing it.
-    if (response.status === 400 && body.queries.every(query => 'quota' in query)
+    if (response.status === 400 && body.queries.every(query => 'quota' in query || 'teamQuotaForSession' in query)
         && z.looseObject({ error: z.literal('invalid-params') }).safeParse(response.data).success) return null;
     if (response.status !== 200) throw createHttpStatusError(response.status, 'Qualified provider-account usage batch read failed');
 
@@ -1229,6 +1229,22 @@ export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<
         if (record.value.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
         return { resolution, record: record.value.status === 'resolved' ? record.value.body : null };
     }));
+}
+
+export async function readQualifiedProviderAccountSessionTeamQuotaV1(params: Readonly<{
+    query: ProviderAccountUsageSessionTeamQuotaQueryV1;
+    token: string;
+    signal?: AbortSignal;
+    dispatch: UsageBatchDispatch;
+}>) {
+    const frames = await readQualifiedUsageBatch({ ...params, queries: [{ teamQuotaForSession: params.query }] });
+    if (!frames) return null;
+    const row = frames[0];
+    const quota = row?.get('team_quota_for_session');
+    if (row?.has('read_failed') || quota?.kind !== 'team_quota_for_session') {
+        throw new Error('Session Team quota batch row did not settle');
+    }
+    return quota;
 }
 
 export async function readQualifiedConnectedAccountQuotaBatchV4(params: Readonly<{

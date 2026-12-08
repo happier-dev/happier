@@ -15,8 +15,9 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { ProviderAccountUsagePageProjectionWriteV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { QualifiedConnectedServiceUsageSourceResolveV4Schema, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceResolveV4Schema, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema,
     WIDGET_SURFACE_ARTIFACT_KIND_V1, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
@@ -2131,9 +2132,13 @@ describe('mounted Usage page scope commands', () => {
         });
     });
 
-    it('shows Plans with no connected service as one connect scene: Projections, Plan fit and Resets leave the view', async () => {
+    it.each(['unscoped', 'Team Session'] as const)('shows Plans without a personally connected service for %s Usage', async scope => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const sessionId = 'team-quota-session';
+        const resourceId = 'team-quota-resource';
+        const now = Date.now();
+        const scopedReads: string[] = [];
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-none.test', accountId: 'account-a',
             profile: { connectedAccountsV4: [] } }],
             route: request => {
@@ -2142,6 +2147,25 @@ describe('mounted Usage page scope commands', () => {
                 }));
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+                    const { queries } = request.body as { queries: { teamQuotaForSession?: { sessionId: string } }[] };
+                    const frames = queries.map(({ teamQuotaForSession }, index) => {
+                        if (!teamQuotaForSession) return { index, kind: 'read_failed' };
+                        scopedReads.push(teamQuotaForSession.sessionId);
+                        if (teamQuotaForSession.sessionId !== sessionId) return { index, kind: 'team_quota_for_session',
+                            value: { ok: false, reasonCode: 'resource_forbidden' } };
+                        return { index, kind: 'team_quota_for_session',
+                            selection: { resourceId, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+                            freshness: formatBrokerQuotaFreshnessHeader({ capturedAtMs: now, staleAfterMs: 600_000 }),
+                            value: { ok: true, routes: [], plainWindows: [
+                                { meterId: 'weekly', label: 'Weekly', remainingPct: 98, windowDurationMs: 604_800_000, resetsAt: null, observations: 1 },
+                                { meterId: 'rolling', label: 'Rolling 5h', remainingPct: 100, windowDurationMs: 18_000_000, resetsAt: null, observations: 1 },
+                            ] } };
+                    });
+                    return new Response(frames.map(frame => JSON.stringify(frame) + '\n').join(''), {
+                        headers: { 'Content-Type': 'application/x-ndjson' },
+                    });
+                }
                 if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || request.path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)
                     return Response.json({ status: 'deleted', revision: 1 });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
@@ -2156,9 +2180,23 @@ describe('mounted Usage page scope commands', () => {
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'plans', period: '7days', metric: 'tokens', costMode: 'auto', focus: null }} />
+                <CurrentContextPort /><UsageWidgetPage initialFilters={resolveUsagePageInitialFilters({ layoutId: 'plans', period: '7days',
+                    ...(scope === 'Team Session' ? { scope: JSON.stringify({ session: [sessionId] }) } : {}) })} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>, 1440);
+        if (scope === 'Team Session') {
+            await waitForHomeGovernance(() => {
+                const visible = screen.getTextContent();
+                expect(visible).toContain('98%');
+                const cell = screen.findAll(node => typeof node.type === 'string'
+                    && node.props.testID?.endsWith(`.cell.${resourceId}`))[0];
+                expect(cell?.props.accessibilityLabel).toContain('Weekly');
+                expect(cell?.props.accessibilityLabel).toContain('Rolling 5h · 100%');
+                expect(visible).not.toContain(t('usage.board.plans.capacitySignInTitle'));
+            });
+            expect(scopedReads).toEqual([sessionId]);
+            return;
+        }
         const widget = (index: number) => screen.findHostByTestId(`usage-area.widget.plans:group:0:widget:${index}`);
         await waitForHomeGovernance(() => {
             expect(screen.getTextContent()).toContain(t('usage.board.plans.capacitySignInTitle'));
@@ -2169,6 +2207,7 @@ describe('mounted Usage page scope commands', () => {
         // Settled: the page stays this way rather than bringing the cards back while its reads finish.
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
         expect([widget(1), widget(2), widget(3)]).toEqual([null, null, null]);
+        expect(scopedReads).toEqual([]);
     });
 
     it('keeps populated Usage values through an offline refresh and warm return, then refreshes on recovery', async () => {

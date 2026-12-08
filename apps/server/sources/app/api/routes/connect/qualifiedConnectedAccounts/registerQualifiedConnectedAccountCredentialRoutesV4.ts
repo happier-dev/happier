@@ -1458,13 +1458,23 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     send({ index, kind: 'quota', value: projectQualifiedQuotaReply(quota.value) });
                     return;
                 }
-                if ('teamQuota' in query) {
+                if ('teamQuota' in query || 'teamQuotaForSession' in query) {
                     const context = await (teamQuota ??= prepareTeamQuota());
+                    const kind = 'teamQuotaForSession' in query ? 'team_quota_for_session' : 'team_quota';
                     if (context.reasonCode) {
-                        send({ index, kind: 'team_quota', value: { ok: false, reasonCode: context.reasonCode } });
+                        send({ index, kind, value: { ok: false, reasonCode: context.reasonCode } });
+                        return;
+                    }
+                    const broker = { ...context, actorAccountId: accountId, grantId: randomUUID() };
+                    if ('teamQuotaForSession' in query) {
+                        const { freshness, selection, ...value } = await openTeamCredentialQuotaBroker({
+                            ...broker, query: query.teamQuotaForSession,
+                        });
+                        send({ index, kind: 'team_quota_for_session', value,
+                            ...(selection ? { selection } : {}), ...(freshness ? { freshness: formatBrokerQuotaFreshnessHeader(freshness) } : {}) });
                     } else {
                         const { freshness, ...value } = await openTeamCredentialQuotaBroker({
-                            ...context, actorAccountId: accountId, request: query.teamQuota, grantId: randomUUID(),
+                            ...broker, request: query.teamQuota,
                         });
                         send({ index, kind: 'team_quota', value, ...(freshness ? { freshness: formatBrokerQuotaFreshnessHeader(freshness) } : {}) });
                     }

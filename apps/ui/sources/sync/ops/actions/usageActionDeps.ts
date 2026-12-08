@@ -5,7 +5,7 @@ import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageH
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
 import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { decodeUsageQueryResource, getUsageQueryResourceStore, readUiQuota, readUiUsageModelPrices, getUiUsageHistoryState, readUiUsageHistory, cancelUiUsageHistory, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
+import { decodeUsageQueryResource, getUsageQueryResourceStore, projectUsageResultForAction, readUiQuota, readUiUsageModelPrices, getUiUsageHistoryState, readUiUsageHistory, cancelUiUsageHistory, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -185,7 +185,7 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
         });
         account.assertCurrent();
         throwIfAborted(context.signal);
-        return result;
+        return projectUsageResultForAction(result, context);
       } catch (error) {
         account.assertCurrent();
         throwIfAborted(context.signal);

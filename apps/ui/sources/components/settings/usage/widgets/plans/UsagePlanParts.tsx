@@ -44,7 +44,8 @@ import {
 import { useUsageWidgetPageHasCoverageDetail } from '../usageWidgetBatch';
 import { useUsageDisclosureCommand, useUsageRetryCommand, type UsageRetryRead } from '../usageMountedControls';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { UsagePlanAccount, UsagePlanWindow } from './usagePlansModel';
+import { isUsagePlanAccountDrawn, type UsagePlanAccount, type UsagePlanWindow } from './usagePlansModel';
+export { isUsagePlanAccountDrawn } from './usagePlansModel';
 import type { UsagePlanAccountName } from './useUsagePlans';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatUsagePaceDepletion } from '@/components/settings/connectedServices/usage/UsageMeterRow';
@@ -159,16 +160,7 @@ export function planAccountStatesMode(
  */
 /** An account never read and not being read now: one collapsed "not read yet" line, never a row or segment (R1). */
 export function isUsagePlanAccountSettledUnread(account: UsagePlanAccount): boolean {
-  return account.observedAtMs === null && account.state.status !== 'pending' && !isOwnershipUnproven(account);
-}
-
-/**
- * Whether a plan body draws the account as a row or segment: only once it has a reading. A first read still in flight
- * is said by the body's reading line instead; drawn as a placeholder row, every account of a cold load grew the body
- * past its settled size and it shrank as never-read accounts collapsed (Plans #5 Capacity 838 → 400, #7 Plan fit).
- */
-export function isUsagePlanAccountDrawn(account: UsagePlanAccount): boolean {
-  return account.observedAtMs !== null;
+  return !isUsagePlanAccountDrawn(account) && account.state.status !== 'pending' && !isOwnershipUnproven(account);
 }
 
 export function UsagePlanAccountStates(props: Readonly<{

@@ -13,6 +13,9 @@ import { QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedConnectedAccou
   QualifiedProviderAccountUsageReadFailureV4Schema } from './qualifiedConnectedAccountsV4.js';
 import { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionReadV1Schema } from './providerAccountUsagePageProjection.js';
 import { parseBrokerQuotaFreshnessHeader, ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '../providers/brokerRouteGrantV1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
+import { ConnectedAccountServiceIdentityV1Schema } from './qualifiedConnectedAccountPersistence.js';
 
 export { packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 
@@ -52,6 +55,12 @@ export const ProviderAccountUsageDaySummaryResponseV1Schema = lazyZodSchema(() =
     rewriteOnly: z.optional(z.literal(true)),
     precedingSummary: z.optional(z.strictObject({ dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema })) })),
 }));
+export const ProviderAccountUsageSessionTeamQuotaQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod(SessionIdSchema),
+  initiatorMachineId: ProviderBrokerQuotaOpenRequestV4Schema.shape.initiatorMachineId,
+}));
+export type ProviderAccountUsageSessionTeamQuotaQueryV1 = z.infer<typeof ProviderAccountUsageSessionTeamQuotaQueryV1Schema>;
+
 export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() => z.strictObject({
   queries: z.array(z.union([
     z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
@@ -62,9 +71,26 @@ export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() 
     }).check(z.refine(query => query.includeCoverage === true || (query.includeCurrent === true && !query.projection && !query.range))),
     z.strictObject({ quota: QualifiedConnectedAccountQuotaQueryV4Schema }),
     z.strictObject({ teamQuota: ProviderBrokerQuotaOpenRequestV4Schema }),
+    z.strictObject({ teamQuotaForSession: ProviderAccountUsageSessionTeamQuotaQueryV1Schema }),
   ])).check(z.minLength(1)),
 }));
 const batchIndex = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+const teamQuotaFreshness = lazyZodSchema(() => z.string().check(z.refine(value => parseBrokerQuotaFreshnessHeader(value) !== undefined)));
+const teamQuotaOpenResponse = lazyZodSchema(() => z.union([
+  ProviderBrokerQuotaOpenResponseV4Schema,
+  z.strictObject({ ok: z.literal(false), reasonCode: z.enum(['feature_disabled', 'present_user_required']) }),
+]));
+export const ProviderAccountUsageSessionTeamQuotaSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: ProviderBrokerQuotaOpenRequestV4Schema.shape.resourceId,
+  service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
+}));
+export type ProviderAccountUsageSessionTeamQuotaSelectionV1 = z.infer<typeof ProviderAccountUsageSessionTeamQuotaSelectionV1Schema>;
+export const ProviderAccountUsageSessionTeamQuotaOpenResponseV1Schema = lazyZodSchema(() => z.union([
+  teamQuotaOpenResponse,
+  z.strictObject({ ok: z.literal(false), reasonCode: z.literal('not_bound') }),
+]));
+export type ProviderAccountUsageSessionTeamQuotaOpenResponseV1 = z.infer<typeof ProviderAccountUsageSessionTeamQuotaOpenResponseV1Schema>;
+
 export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ index: batchIndex, kind: z.literal('source'), value: z.union([
     QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema, z.null(),
@@ -89,10 +115,10 @@ export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(()
     z.strictObject({ status: z.literal(404), body: QualifiedConnectedAccountQuotaNotFoundV4Schema }),
     z.strictObject({ status: z.literal(409), body: QualifiedProviderAccountUsageReadFailureV4Schema }),
   ]) }),
-  z.strictObject({ index: batchIndex, kind: z.literal('team_quota'), value: z.union([
-    ProviderBrokerQuotaOpenResponseV4Schema,
-    z.strictObject({ ok: z.literal(false), reasonCode: z.enum(['feature_disabled', 'present_user_required']) }),
-  ]), freshness: z.optional(z.string().check(z.refine(value => parseBrokerQuotaFreshnessHeader(value) !== undefined))) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('team_quota'), value: teamQuotaOpenResponse, freshness: z.optional(teamQuotaFreshness) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('team_quota_for_session'), value: ProviderAccountUsageSessionTeamQuotaOpenResponseV1Schema,
+    freshness: z.optional(teamQuotaFreshness), selection: z.optional(ProviderAccountUsageSessionTeamQuotaSelectionV1Schema),
+  }).check(z.refine(({ value, selection }) => Boolean(selection) === (value.ok || value.reasonCode === 'machine_required'))),
   z.strictObject({ index: batchIndex, kind: z.literal('read_failed') }),
 ]));
 export type ProviderAccountUsageDaySummaryBatchFrameV1 = z.infer<typeof ProviderAccountUsageDaySummaryBatchFrameV1Schema>;

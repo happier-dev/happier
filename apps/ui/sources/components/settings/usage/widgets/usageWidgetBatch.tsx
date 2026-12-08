@@ -309,7 +309,7 @@ function readStandaloneClauses(): UsageWidgetQueryOverrides {
 type HowYouWork = NonNullable<UsageQueryResultSlice['howYouWork']>;
 /** Source state follows the accounting, activity and Work facts admitted for these chart styles. */
 function projectUsageWidgetHowSources(slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined): UsageQueryResultSlice {
-  const { quota: _quota, pools: _pools, pooledHeadline: _headline, planInsights: _planInsights, coach: _coach, ...facts } = slice;
+  const { quota: _quota, sharedQuota: _sharedQuota, pools: _pools, pooledHeadline: _headline, planInsights: _planInsights, coach: _coach, ...facts } = slice;
   const sources = retainShallow(previous?.sources, readUsageSourceStates(slice, [
     'accounting', ...readUsageChartSources(slice), ...(slice.shownQuery.includeWorkEvidence ? ['work'] : []),
   ]));

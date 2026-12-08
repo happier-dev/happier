@@ -640,6 +640,16 @@ export async function readAcceptedSessionTeamCredentialProviderModelBindingInTx(
     return result.value;
 }
 
+/** Read the accepted selection for a consumer that requires the Session owner. */
+export async function readOwnedAcceptedSessionTeamCredentialProviderModelBindingInTx(
+    tx: Tx,
+    input: Readonly<{ sessionId: string; accountId: string }>,
+) {
+    const owner = await admitSessionBindingOwnerInTx(tx, input);
+    if (!owner.ok) return { ok: false } as const;
+    return { ok: true, binding: await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, input.sessionId) } as const;
+}
+
 /** Current accepted bindings for a detail corpus; corrupt storage stays local to its Session. */
 export async function readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx: Tx, sessionIds: readonly string[]):
     Promise<ReadonlyMap<string, PromiseSettledResult<SessionTeamCredentialBindingIntentListV1[number] | null>>> {

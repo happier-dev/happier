@@ -79,8 +79,8 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   const accountIdentities = useConnectedServiceAccountIdentities();
   const registry = useProjectedConnectedServicesRegistry();
   const baseProjection = React.useMemo(
-    () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources),
-    [quota, projectionNowMs, slice.pools, slice.sources],
+    () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota),
+    [quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota],
   );
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const scope = useActiveServerAccountScope();
@@ -122,7 +122,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   const names = React.useMemo(
     () =>
       presentConnectedAccountNames(
-        projection.accounts.map((account) => {
+        projection.accounts.filter(account => !account.shared).map((account) => {
           const summary = summaryByKey.get(account.key);
           return {
             key: account.key,
@@ -145,9 +145,9 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
       const accountName = name?.primaryLabel ?? serviceLabel;
       const plan = account.planLabel;
       return {
-        title: name?.inlineLabel ?? accountName,
+        title: account.shared ? t('teams.credentials.title') : name?.inlineLabel ?? accountName,
         ...(name?.inlineLabel ? { primaryLabel: accountName, ...(name.identityLabel ? { identity: name.identityLabel } : {}) } : {}),
-        qualifier: [plan, name?.identityLabel ?? null]
+        qualifier: [account.shared ? serviceLabel : plan, name?.identityLabel ?? null]
           .filter(Boolean)
           .join(' · '),
         ...(name?.numbered && !name.inlineLabel ? { numbered: name.numbered } : {}),

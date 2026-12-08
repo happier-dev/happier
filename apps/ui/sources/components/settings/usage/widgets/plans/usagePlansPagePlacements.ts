@@ -31,7 +31,7 @@ export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsenc
 export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice): UsagePagePlacementAbsence['reason'] | null {
   if (slice.planInsights?.recordedWeek.status === 'available' || slice.sources.some(source => source.source === 'quota'
     && (source.status === 'pending' || source.status === 'not_loaded'))) return null;
-  const { accounts } = projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources);
+  const { accounts } = projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources, slice.sharedQuota);
   return !accounts.some(isUsagePlanAccountFirstReading)
     && usagePlanFitHasOnlyPriceDisclosure(accounts.filter(isUsagePlanAccountDrawn), slice.planInsights)
     ? 'planPricesMissing' : null;
@@ -60,7 +60,7 @@ export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice |
 export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[]): UsagePagePlansFold {
   const quotaReads = slices.filter((slice) => slice.sources?.some((state) => state.source === 'quota'));
   if (quotaReads.length === 0) return 'unknown';
-  const projections = quotaReads.map((slice) => projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources));
+  const projections = quotaReads.map((slice) => projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources, slice.sharedQuota));
   if (projections.every((projection) => projection.noPlansConnected)) return 'noPlans';
   if (quotaReads.some((slice) => slice.sources?.some((state) => state.source === 'quota' && state.status === 'pending'))) return 'unknown';
   if (projections.some((projection) => projection.projectionReading.status === 'reading')) return 'unknown';
