@@ -1896,19 +1896,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             && ref.invocationRecordIds.length > 0) ?? [];
         const activeRunIds = params.includeActiveWaits
             ? candidateRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
-        const invocationSelections: Prisma.WorkflowRunInvocationWhereInput[] = selectedReferences.map(ref =>
-            ({ runId: ref.runId, id: { in: [...ref.invocationRecordIds] } }));
-        if (activeRunIds.length > 0) invocationSelections.push({
-            runId: { in: activeRunIds }, lifecycle: "waiting_for_review",
-        });
         const [progress, selectedInvocations, continuation, pageKeys] = await Promise.all([
             readWorkflowRunProjectionProgressInTx(tx, candidateRows,
                 publicSelection ? "membership" : includeHeld ? "held" : "root"),
-            // Read only exact requested rows and parked reviews for the admitted page.
-            invocationSelections.length === 0 ? Promise.resolve([]) : tx.workflowRunInvocation.findMany({
-                where: { OR: invocationSelections },
-                select: invocationSelect,
-            }),
+            readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds),
             readWorkflowRunFrontierContinuationsInTx(tx, candidateRows),
             readPageKeys && privateRows.length > 0
                 ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : Promise.resolve(null),
@@ -2518,6 +2509,35 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
 
 export const invocationSelect = { id: true, runId: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true, contentEnvelope: true, createdAt: true, updatedAt: true } as const;
 export type InvocationRow = Prisma.WorkflowRunInvocationGetPayload<{ select: typeof invocationSelect }>;
+
+/** Read exact provenance and parked reviews for the admitted page. */
+async function readSelectedWorkflowRunInvocationsInTx(
+    tx: Tx,
+    references: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[],
+    activeRunIds: readonly string[],
+): Promise<InvocationRow[]> {
+    const idsByRun = new Map<string, Set<string>>();
+    for (const { runId, invocationRecordIds } of references) {
+        const ids = idsByRun.get(runId) ?? new Set<string>();
+        for (const id of invocationRecordIds) ids.add(id);
+        idsByRun.set(runId, ids);
+    }
+    const selections: Array<{ bindings: number; where: Prisma.WorkflowRunInvocationWhereInput }> = [];
+    for (const [runId, ids] of idsByRun) {
+        // Each exact-run arm binds the run ID and reserves Prisma's paging operands.
+        for (const chunk of portableQueryChunks({ values: [...ids], bindingsPerValue: 1, fixedBindings: 3 })) {
+            selections.push({ bindings: chunk.length + 1, where: { runId, id: { in: [...chunk] } } });
+        }
+    }
+    if (activeRunIds.length > 0) selections.push({ bindings: activeRunIds.length + 1,
+        where: { runId: { in: [...activeRunIds] }, lifecycle: "waiting_for_review" } });
+    const byId = new Map<string, InvocationRow>();
+    for (const batch of portableQueryChunks({ values: selections, bindingsPerValue: selection => selection.bindings, fixedBindings: 2 })) {
+        const rows = await tx.workflowRunInvocation.findMany({ where: { OR: batch.map(selection => selection.where) }, select: invocationSelect });
+        for (const row of rows) byId.set(row.id, row);
+    }
+    return [...byId.values()];
+}
 
 export function projectInvocation(row: InvocationRow) {
     return { id: row.id, runId: row.runId, sequence: projectWorkflowBigIntV1(row.sequence), parentRecordId: row.parentRecordId, memberOrdinal: projectWorkflowBigIntV1(row.memberOrdinal), attempt: projectWorkflowBigIntV1(row.attempt), contentRevision: projectWorkflowBigIntV1(row.contentRevision), lifecycle: row.lifecycle as WorkflowInvocationLifecycleV1, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };

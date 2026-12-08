@@ -4389,7 +4389,11 @@ describe("workflowRunService (integration)", () => {
             invocations: ids.map((id, ordinal) => ({ id, sequence: BigInt(ordinal + 1), parentRecordId: rootId,
                 memberOrdinal: BigInt(ordinal), contentEnvelope: envelopes[ordinal]! })) });
         const selected = await listWorkflowRuns({ accountId: seeded.accountId, runIds: [runId, otherRunId],
-            invocationProvenance: [{ runId, invocationRecordIds: [ids[1]!] }],
+            invocationProvenance: [
+                { runId: otherRunId, invocationRecordIds: [ids[0]!] },
+                { runId, invocationRecordIds: [...Array.from({ length: 1_050 }, (_, i) => `missing-invocation-${i}`), ids[1]!] },
+                { runId, invocationRecordIds: [ids[1]!] },
+            ],
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(selected.runs).toHaveLength(2);
         expect(selected.invocationProgressByRunId?.[runId]).toEqual([{ index: expect.objectContaining({ id: ids[1], runId }), contentEnvelope: envelopes[1] }]);
