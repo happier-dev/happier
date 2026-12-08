@@ -7,7 +7,7 @@ import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowListResponseV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundaryWithoutInitialCurrentness } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { Socket } from 'socket.io-client';
 
@@ -18,7 +18,7 @@ describe('sync AccountChange catch-up projection · Project rows', () => {
         let listReads = 0;
         configureNextTestSocket(current => {
             socket = current;
-            configureConnectedServerSocketBoundary(current, { initialCurrentness: false });
+            configureConnectedServerSocketBoundaryWithoutInitialCurrentness(current);
         });
         await restoreTestAccount({ connectedSocket: true,
             credentials: { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }) },

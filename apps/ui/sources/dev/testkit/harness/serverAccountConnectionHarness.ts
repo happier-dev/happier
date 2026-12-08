@@ -69,7 +69,16 @@ export function createServerAccountConnectionProbeHttpResponse(pathname: string)
 }
 
 /** Deliver the external SDK's successful dial through its real registered listeners. */
-export function configureConnectedServerSocketBoundary(socket: Socket, options: Readonly<{ initialCurrentness?: false }> = {}): void {
+export function configureConnectedServerSocketBoundary(socket: Socket): void {
+    connectServerSocketBoundary(socket, {});
+}
+
+/** Connect without the subscribed Account currentness snapshot, as a Home that predates it does. */
+export function configureConnectedServerSocketBoundaryWithoutInitialCurrentness(socket: Socket): void {
+    connectServerSocketBoundary(socket, { initialCurrentness: false });
+}
+
+function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initialCurrentness?: false }>): void {
     socket.connected = false;
     socket.connect = vi.fn<typeof socket.connect>(() => {
         if (!socket.connected) {

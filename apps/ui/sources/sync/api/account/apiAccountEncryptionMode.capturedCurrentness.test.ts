@@ -5,7 +5,7 @@ import { fetchAccountEncryptionCurrentness } from './apiAccountEncryptionMode';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { Socket } from 'socket.io-client';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, configureConnectedServerSocketBoundaryWithoutInitialCurrentness, installDisconnectedServerSocketBoundary, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -59,7 +59,7 @@ it.each([{ initialSnapshot: true, httpReads: 1 }, { initialSnapshot: false, http
     let socket: Socket | undefined;
     installDisconnectedServerSocketBoundary(current => {
         socket = current;
-        configureConnectedServerSocketBoundary(current, initialSnapshot ? {} : { initialCurrentness: false });
+        (initialSnapshot ? configureConnectedServerSocketBoundary : configureConnectedServerSocketBoundaryWithoutInitialCurrentness)(current);
     });
     apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
         generation: getActiveServerSnapshot().generation,
@@ -1215,7 +1215,7 @@ it('lets finite operations share demanded HTTP before a reconnect snapshot and r
         await context.resolveAccountMode();
         socket!.disconnect();
         // A connected server may not publish a snapshot; demand must settle over HTTP.
-        configureConnectedServerSocketBoundary(socket!, { initialCurrentness: false });
+        configureConnectedServerSocketBoundaryWithoutInitialCurrentness(socket!);
         gate = held.promise;
         const before = reads;
         socket!.connect();
