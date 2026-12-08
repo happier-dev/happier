@@ -31,6 +31,28 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   }
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
+test('nightly root admits its actor before reusable release work', () => {
+  assert.equal(admitted('nightly-dev.yml', 'resolve_resume', new Set(), false), true);
+  const steps = workflows['nightly-dev.yml'].jobs.resolve_resume.steps;
+  const control = steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
+  const actor = steps.find(step => step.uses === './.github/actions/release-actor-guard');
+  assert.ok(steps.indexOf(control) < steps.indexOf(actor));
+  assert.equal(actor.if, undefined);
+  for (const [repository, ref, expected] of [
+    ['happier-dev/happier', 'refs/heads/dev', 0],
+    ['happier-dev/happier', 'refs/heads/preview', 0],
+    ['happier-dev/happier', 'refs/heads/main', 0],
+    ['other/repo', 'refs/heads/dev', 1],
+    ['happier-dev/happier', 'refs/heads/untrusted', 1],
+  ]) {
+    const result = spawnSync('bash', ['-c', control.run], { env: {
+      ...process.env, CALLER_REPOSITORY: repository, WORKFLOW_REPOSITORY: 'happier-dev/happier',
+      WORKFLOW_REF: `happier-dev/happier/.github/workflows/nightly-dev.yml@${ref}`,
+    } });
+    assert.equal(result.status, expected, `${repository}@${ref}`);
+  }
+});
+
 test('channel execution consumes root release actor admission', () => {
   const channel = workflows['release-channel.yml'];
   assert.deepEqual(Object.keys(channel.on), ['workflow_call']);

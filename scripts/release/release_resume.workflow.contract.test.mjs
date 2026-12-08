@@ -149,8 +149,14 @@ for (const [name, buildJobs] of [
 test('nightly resume pins the prior source, reuses completed immutable candidates, and records future resume identities', () => {
   const parsed = workflow('nightly-dev.yml');
   assert.ok(workflow('release.yml').on.workflow_dispatch.inputs.resume_run_id);
-  assert.equal(parsed.jobs.resolve_resume.uses, './.github/workflows/resolve-release-resume.yml');
-  assert.equal(parsed.jobs.resolve_resume.with.expected_workflow, '.github/workflows/nightly-dev.yml');
+  const inlineResume = parsed.jobs.resolve_resume.steps.find(step => step.id === 'resolve');
+  assert.equal(inlineResume.uses, './.github/actions/resolve-release-resume');
+  assert.equal(inlineResume.with.expected_workflow, '.github/workflows/nightly-dev.yml');
+  assert.ok(needs(parsed.jobs.resolve_validation_risk).includes('resolve_resume'));
+  assert.ok(needs(parsed.jobs.release_status).includes('resolve_validation_risk'));
+  assert.equal(parsed.jobs.resolve_validation_risk.outputs.verification_risks_json, '${{ needs.resolve_resume.outputs.verification_risks_json || steps.risk.outputs.verification_risks_json }}');
+  assert.equal(parsed.jobs.resolve_validation_risk.steps.find(step => step.id === 'risk').if, "${{ needs.resolve_resume.outputs.verification_risks_json == '' }}");
+  assert.equal(parsed.jobs.release_status.steps.find(step => step.env?.RELEASE_RUN).env.VERIFICATION_RISKS_JSON, '${{ needs.resolve_validation_risk.outputs.verification_risks_json }}');
   assert.equal(parsed.jobs.ui_desktop.with.resume_run_id, '${{ inputs.resume_run_id }}');
   assert.ok(needs(parsed.jobs.prepare_release_candidate).includes('resolve_resume'));
   const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));

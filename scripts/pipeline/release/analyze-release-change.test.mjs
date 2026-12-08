@@ -66,6 +66,13 @@ test('release change analysis projects workflow risk outputs from the canonical 
   assert.match(output, /risk_cli_upgrade=true/);
   assert.match(output, /risk_session_continuity=false/);
   assert.match(output, /compatibility_analysis_required=true/);
+  const snapshot = output.split('\n').find(line => line.startsWith('verification_risks_json='));
+  assert.ok(snapshot, 'the admitted risk snapshot must survive nightly status and resume');
+  assert.deepEqual(JSON.parse(snapshot.slice('verification_risks_json='.length)), {
+    cliUpgrade: analysis.risks.cliUpgrade,
+    sessionContinuity: analysis.risks.sessionContinuity,
+    relayUpgrade: analysis.risks.relayUpgrade,
+  });
 });
 
 test('release analyze CLI accepts a channel and emits the strict hmaint v1 envelope', () => {
