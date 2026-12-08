@@ -1,3 +1,6 @@
+import type { RetainedSessionWorkspace } from '@/workspaces/source/workspaceSource';
+import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { z } from 'zod/v4-mini';
 import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -125,7 +128,7 @@ export function requiresManagedSessionWorkspace(metadata: unknown): boolean {
 export async function readOwnSessionMachineWorkspace(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; sessionId: string; machineId: string;
   currentMachineHost: string; currentMachineHomeDir: string; candidatePath?: string; signal?: AbortSignal;
-}>): Promise<Readonly<{ rootPath: string; requestedPath?: string; requiresManagedTarget?: true }> | null> {
+}>): Promise<Readonly<{ rootPath: string; requestedPath?: string }> & RetainedSessionWorkspace | null> {
   const session = await fetchSessionById({ reason: 'session-control', token: input.credentials.token, serverUrl: input.serverHttpBaseUrl,
     sessionId: input.sessionId, signal: input.signal, accessProjectionVersion: 1 });
   if (!session || session.id !== input.sessionId || session.effectiveAccess?.level !== 'owner') return null;
@@ -151,6 +154,8 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   const requestedPath = input.candidatePath === undefined ? undefined
     : resolveSessionMachineWorkspacePath({ metadata, currentMachineId: input.machineId, candidatePath: input.candidatePath });
   if (input.candidatePath !== undefined && !requestedPath) return null;
+  const inPlace = readSessionCreationCorrespondence(metadata)?.recipe.inPlaceWorkspace;
   return { rootPath, ...(requestedPath ? { requestedPath } : {}),
+    ...(inPlace ? { workspace: z.object(ManagedWorkspaceAddressV2Schema.shape).parse(inPlace) } : {}),
     ...(requiresManagedSessionWorkspace(metadata) ? { requiresManagedTarget: true as const } : {}) };
 }

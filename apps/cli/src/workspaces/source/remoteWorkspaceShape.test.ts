@@ -10,7 +10,7 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
-import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { ensureAcceptedManagedWorkspaceTarget, registerManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createDirectoryRpcActionExecutor } from '@/rpc/handlers/fileSystem/directoryHandlers';
 import { registerPathMutationHandlers } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
@@ -204,6 +204,31 @@ describe('remote workspace shape contracts', () => {
       lifetime.abort();
       await rm(rootPath, { recursive: true, force: true });
     }
+  });
+
+  it('reopens the retained in-place address after the Session holder has ended', async () => {
+    const workspace = { ...managedWorkspace, workspaceId: 'retained-in-place' };
+    const lifetime = new AbortController();
+    const sessionId = 'ended-in-place';
+    const openTarget = vi.fn(async () => ({
+      lifetime: lifetime.signal, holderPath: '/fixture/holder', helperPath: '/fixture/helper',
+      openChannel: () => { throw new Error('No holder operation was requested'); },
+    }));
+    const admission = createFilesystemEffectAdmission({
+      resolveWorkspaceTarget: resolveSessionTargetWorkspace,
+      readRetainedSessionWorkspace: async id => id === sessionId ? { requiresManagedTarget: true, workspace } : null,
+      restoreManagedWorkspaceTarget: async address => ensureAcceptedManagedWorkspaceTarget({
+        workspace: address, requesterAccountId: 'owner', openTarget,
+      }),
+    });
+    const context = { authorization: { kind: 'session.write', sessionId } };
+    try {
+      await expect(admission.selectWorkspaceSource(context, { rootPath: workspace.rootPath }))
+        .resolves.toMatchObject({ kind: 'target' });
+      await expect(admission.selectWorkspaceSource(context, { workspace: { ...workspace, managedId: 'other' } }))
+        .rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+      expect(openTarget).toHaveBeenCalledOnce();
+    } finally { lifetime.abort(); }
   });
 
   it('R3: the first exact Project demand restores its target without opening an idle channel', async () => {

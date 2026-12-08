@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Dirent, Stats } from 'node:fs';
@@ -157,6 +158,11 @@ export type WorkspaceSourcePlacement = Readonly<{
   requesterAccountId?: string;
 }>;
 
+export type RetainedSessionWorkspace = Readonly<{
+  requiresManagedTarget?: true;
+  workspace?: NonNullable<WorkspaceSourcePlacement['workspace']>;
+}>;
+
 /**
  * Supplied by the Session placement owner (session host): returns the target
  * source of a Session that runs inside an execution target, or `null` when the
@@ -185,21 +191,22 @@ export function workspaceTargetUnavailable(): PluginError {
 export async function selectWorkspaceSource(
   placement: WorkspaceSourcePlacement,
   resolveTarget?: WorkspaceTargetSourceResolver,
-  readRetainedSessionWorkspace?: (sessionId: string) => Promise<Readonly<{ requiresManagedTarget?: true }> | null>,
+  readRetainedSessionWorkspace?: (sessionId: string) => Promise<RetainedSessionWorkspace | null>,
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>) => Promise<WorkspaceSource | null>,
 ): Promise<WorkspaceSource> {
   const target = resolveTarget?.(placement);
   if (target?.kind === 'target') return target;
-  if (placement.workspace) {
-    if (!placement.sessionId) {
-      const restored = await restoreManagedWorkspaceTarget?.(placement.workspace);
-      if (restored?.kind === 'target') return restored;
-    }
-    throw workspaceTargetUnavailable();
+  let workspace = placement.workspace;
+  if (placement.sessionId && (readRetainedSessionWorkspace || workspace)) {
+    const retained = await readRetainedSessionWorkspace?.(placement.sessionId);
+    if (!retained || (workspace && !isDeepStrictEqual(workspace, retained.workspace))) throw workspaceTargetUnavailable();
+    workspace = retained.workspace;
+    if (retained.requiresManagedTarget && !workspace) throw workspaceTargetUnavailable();
   }
-  if (placement.sessionId && readRetainedSessionWorkspace) {
-    const retained = await readRetainedSessionWorkspace(placement.sessionId);
-    if (!retained || retained.requiresManagedTarget) throw workspaceTargetUnavailable();
+  if (workspace) {
+    const restored = await restoreManagedWorkspaceTarget?.(workspace);
+    if (restored?.kind === 'target') return restored;
+    throw workspaceTargetUnavailable();
   }
   return target ?? localWorkspaceSource;
 }
