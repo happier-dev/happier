@@ -3422,6 +3422,13 @@ enum AutomationSessionLifecycleEvent {
     sessionStarted
     sessionArchived
     parentTurnStarted
+    contextNearLimit
+    usageLimitOrAuthFailed
+    sessionIdle
+    costThresholdReached
+    sessionPrUpdated
+    turnTestsFailed
+    planProposed
 }
 
 enum AutomationSessionLifecyclePolicyKind {

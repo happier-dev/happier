@@ -125,6 +125,38 @@ export function setSessionAttentionKindFilter(
     };
 }
 
+export type SessionNumericThresholdField = '/contextUsagePercent' | '/costUsd' | '/idleMinutes';
+
+export function readSessionNumericThresholdFilter(
+    filter: AutomationEventFilterV1 | undefined,
+    field: SessionNumericThresholdField,
+): number | null {
+    const clause = filter?.all.find(
+        (candidate) => candidate.field === field && candidate.op === 'gte',
+    );
+    if (clause && clause.op === 'gte' && typeof clause.value === 'number' && Number.isFinite(clause.value)) {
+        return clause.value;
+    }
+    return null;
+}
+
+export function setSessionNumericThresholdFilter(
+    filter: AutomationEventFilterV1 | undefined,
+    field: SessionNumericThresholdField,
+    threshold: number | null,
+): AutomationEventFilterV1 | undefined {
+    const remaining = (filter?.all ?? []).filter(
+        (candidate) => candidate.field !== field,
+    );
+    if (threshold === null || !Number.isFinite(threshold)) {
+        return remaining.length === 0 ? undefined : { v: 1, all: remaining };
+    }
+    return {
+        v: 1,
+        all: [{ field, op: 'gte', value: threshold }, ...remaining],
+    };
+}
+
 export const TRIGGER_THEN_KINDS = ['sendPrompt', 'doAction', 'notifyMe', 'runWorkflow'] as const;
 export type TriggerThenKind = (typeof TRIGGER_THEN_KINDS)[number];
 

@@ -50,7 +50,7 @@ import {
   type AutomationTriggerId,
 } from './automationTriggerIdentity.js';
 import {
-  AutomationSessionLifecycleEventSchema,
+  AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
   AutomationSessionLifecycleRequestKindSchema,
   AutomationSessionLifecycleFactsSchema,
 } from './automationSessionLifecycle.js';
@@ -172,7 +172,7 @@ const SESSION_LIFECYCLE_OCCURRENCE_SHAPE = {
 export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('event', [
   z.strictObject({
     ...SESSION_LIFECYCLE_OCCURRENCE_SHAPE,
-    event: z.enum(AutomationSessionLifecycleEventSchema.options.filter((value): value is Exclude<(typeof AutomationSessionLifecycleEventSchema.options)[number], 'userActionRequired' | 'sessionStarted' | 'sessionArchived'> => !(['userActionRequired', 'sessionStarted', 'sessionArchived'] as readonly string[]).includes(value))),
+    event: z.enum(['parentTurnStarted', 'parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled']),
     sourceTurnId: boundedNfcString(256, 'Source turn identifiers'),
   }),
   z.strictObject({
@@ -191,6 +191,13 @@ export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchem
     event: z.literal('sessionArchived'),
     /** Supplied only after the archive owner authenticates the Run publisher. */
     originRunId: z.optional(WorkflowRunIdV1Schema),
+  }),
+  z.strictObject({
+    ...SESSION_LIFECYCLE_OCCURRENCE_SHAPE,
+    event: z.enum(AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1),
+    sourceTurnId: z.optional(boundedNfcString(256, 'Source turn identifiers')),
+    /** Optional content-free deduplication key (e.g. threshold crossing id or PR event id). */
+    signalId: z.optional(boundedNfcString(256, 'Signal identifiers')),
   }),
 ]));
 export type AutomationSessionLifecycleOccurrenceEvidenceV1 = z.infer<
@@ -350,6 +357,21 @@ function occurrenceKeyParts(input:
       ];
     }
     if (input.evidence.kind === 'sessionLifecycle') {
+      if ((AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 as readonly string[]).includes(input.evidence.event)) {
+        const signalEvidence = input.evidence as Extract<
+          AutomationSessionLifecycleOccurrenceEvidenceV1,
+          { event: (typeof AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1)[number] }
+        >;
+        return [
+          '1',
+          signalEvidence.kind,
+          input.triggerId,
+          signalEvidence.event,
+          signalEvidence.sourceSessionId,
+          signalEvidence.sourceTurnId ?? '',
+          signalEvidence.signalId ?? String(signalEvidence.occurredAt),
+        ];
+      }
       if (!('sourceTurnId' in input.evidence)) {
         return ['1', input.evidence.kind, input.triggerId, input.evidence.event,
           input.evidence.sourceSessionId,

@@ -1,0 +1,386 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
+import {
+    AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
+    type AutomationSessionLifecycleEvent,
+} from "@happier-dev/protocol/automations/automationSessionLifecycle";
+import {
+    projectAutomationSessionLifecycleStructuralTrigger,
+    type AutomationSessionLifecycleTrigger,
+} from "@happier-dev/protocol/automations/automationTriggerDefinition";
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
+
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
+import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
+import { decodeAutomationRunCause } from "./automationRunCauseCodec";
+import { automationRunCauseSelect } from "./automationPersistenceSelect";
+
+const serverId = "srv_00000000000000000000000000000000";
+const authentication = createPresentUserSessionAccessAuthentication();
+
+describe("Session lifecycle U2 additional events (SQLite integration)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-u2-lifecycle-" });
+    });
+
+    beforeEach(() => harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId }));
+
+    afterAll(async () => {
+        await harness?.close();
+    });
+
+    async function createSourceSession(params: Readonly<{
+        initiator?: "user" | "workflow";
+        originRunId?: string;
+    }> = {}) {
+        const suffix = randomUUID();
+        const account = await db.account.create({
+            data: { publicKey: `key-${suffix}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: `u2-source-${suffix}`, encryptionMode: "plain", metadata: "{}" },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
+        });
+        const turnId = `turn-${suffix}`;
+        await applySessionTurnMutation({
+            actorUserId: account.id,
+            authentication,
+            mutation: {
+                v: 1,
+                sessionId: session.id,
+                mutationId: `begin-${suffix}`,
+                action: "begin",
+                turnId,
+                observedAt: Date.now() - 1_000,
+                initiator: params.initiator ?? "user",
+                workDepth: 2,
+                ...(params.initiator === "workflow" ? {
+                    workflowInvocation: {
+                        runId: params.originRunId ?? `run-${suffix}`,
+                        invocationRecordId: `inv-${suffix}`,
+                    },
+                } : {}),
+            },
+        });
+        return { accountId: account.id, sessionId: session.id, sourceSession: session, turnId, suffix };
+    }
+
+    async function createLifecycleTrigger(params: Awaited<ReturnType<typeof createSourceSession>> & Readonly<{
+        events: AutomationSessionLifecycleEvent[];
+        filter?: AutomationSessionLifecycleTrigger["filter"];
+        policy?:
+            | { kind: "firstMatch" }
+            | { kind: "nextMatches"; count: number }
+            | { kind: "everyMatch" };
+    }>) {
+        const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
+            v: 1,
+            templateVersion: 1,
+            template: { t: "plain", v: { v: 1, prompt: "Handle U2 session signal" } },
+            triggerEvidence: null,
+            target: {
+                kind: "newSession",
+                spawn: {
+                    executionTarget: { serverId: `server-${params.suffix}`, machineId: `machine-${params.suffix}` },
+                    directory: { kind: "path", path: "/tmp/u2-signal" },
+                    agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                },
+            },
+        });
+        if (recipe.kind !== "available") throw new Error("Recipe unavailable");
+        const automation = await db.automation.create({
+            data: {
+                accountId: params.accountId,
+                name: `U2 ${params.events.join(",")}`,
+                enabled: true,
+                targetType: "new_session",
+                templateCiphertext: recipe.serialized,
+                templateVersion: 1,
+            },
+            select: { id: true },
+        });
+        const executionMachineId = `exec-${randomUUID()}`;
+        await db.machine.create({
+            data: { id: executionMachineId, accountId: params.accountId, metadata: "{}" },
+        });
+        await db.automationAssignment.create({
+            data: { automationId: automation.id, machineId: executionMachineId, enabled: true },
+        });
+        const definition: AutomationSessionLifecycleTrigger = {
+            kind: "sessionLifecycle",
+            subject: { kind: "session", serverId, sessionId: params.sessionId },
+            events: params.events,
+            policy: params.policy ?? { kind: "everyMatch" },
+            ...(params.filter === undefined ? {} : { filter: params.filter }),
+        };
+        const lifecycle = encodeAutomationSessionLifecycleConfiguration(
+            projectAutomationSessionLifecycleStructuralTrigger(definition),
+        );
+        const triggerId = randomUUID();
+        return await db.automationTrigger.create({
+            data: {
+                id: triggerId,
+                automationId: automation.id,
+                kind: "sessionLifecycle",
+                revision: 1,
+                enabled: true,
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: "plain",
+                    binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 1, triggerKind: "sessionLifecycle" },
+                    definition,
+                })),
+                ...lifecycle,
+            },
+        });
+    }
+
+    it("admits content-free Runs for all 7 U2 session lifecycle signal events and decodes causes cleanly", async () => {
+        const current = await createSourceSession();
+        const triggersByEvent = new Map<AutomationSessionLifecycleEvent, Awaited<ReturnType<typeof createLifecycleTrigger>>>();
+        for (const event of AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1) {
+            triggersByEvent.set(event, await createLifecycleTrigger({
+                ...current,
+                events: [event],
+                policy: { kind: "everyMatch" },
+            }));
+        }
+
+        const baseOccurredAt = Date.now();
+        for (let i = 0; i < AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1.length; i += 1) {
+            const event = AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1[i]!;
+            const expectedTrigger = triggersByEvent.get(event)!;
+            const results = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+                tx,
+                accountId: current.accountId,
+                sourceSession: current.sourceSession,
+                recipientAccountIds: [current.accountId],
+                occurrence: {
+                    v: 1,
+                    kind: "sessionLifecycle",
+                    event,
+                    sourceSessionId: current.sessionId,
+                    ...(event === "turnTestsFailed" || event === "planProposed"
+                        ? { sourceTurnId: current.turnId } : {}),
+                    occurredAt: baseOccurredAt + i * 1_000,
+                    signalId: `sig-${event}-1`,
+                },
+            }));
+
+            expect(results).toHaveLength(1);
+            expect(results[0]?.triggerId).toBe(expectedTrigger.id);
+            expect(results[0]?.result.kind).toBe("admitted");
+
+            const run = await db.automationRun.findFirstOrThrow({
+                where: { triggerId: expectedTrigger.id },
+                select: { ...automationRunCauseSelect, triggerEvidenceEnvelope: true },
+            });
+            const decoded = decodeAutomationRunCause(run);
+            expect(decoded).toMatchObject({
+                kind: "trigger",
+                triggerId: expectedTrigger.id,
+                triggerKind: "sessionLifecycle",
+                evidence: {
+                    event,
+                    sourceSessionId: current.sessionId,
+                    ...(event === "turnTestsFailed" || event === "planProposed"
+                        ? { sourceTurnId: current.turnId } : {}),
+                    policy: { kind: "everyMatch" },
+                },
+            });
+            // Content-free invariant: zero triggerEvidenceEnvelope persisted on server.
+            expect(run.triggerEvidenceEnvelope).toBeNull();
+        }
+    });
+
+    it("enforces numeric threshold filters for contextNearLimit and costThresholdReached without consuming budget on non-matches", async () => {
+        const current = await createSourceSession();
+        const ctxTrigger = await createLifecycleTrigger({
+            ...current,
+            events: ["contextNearLimit"],
+            policy: { kind: "firstMatch" },
+            filter: { v: 1, all: [{ field: "/contextUsagePercent", op: "gte", value: 80 }] },
+        });
+        const costTrigger = await createLifecycleTrigger({
+            ...current,
+            events: ["costThresholdReached"],
+            policy: { kind: "firstMatch" },
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+        });
+
+        // Below threshold -> 0 admissions and remainingOccurrences stays 1
+        const belowCtx = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "contextNearLimit",
+                sourceSessionId: current.sessionId,
+                occurredAt: Date.now(),
+                facts: { contextUsagePercent: 62 },
+            },
+        }));
+        expect(belowCtx).toHaveLength(0);
+        const ctxAfterMiss = await db.automationTrigger.findUniqueOrThrow({
+            where: { id: ctxTrigger.id },
+            select: { remainingOccurrences: true },
+        });
+        expect(ctxAfterMiss.remainingOccurrences).toBe(1);
+
+        // At/above threshold -> 1 admission and firstMatch budget decremented to 0
+        const aboveCtx = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "contextNearLimit",
+                sourceSessionId: current.sessionId,
+                occurredAt: Date.now() + 1_000,
+                signalId: "ctx-85",
+                facts: { contextUsagePercent: 85 },
+            },
+        }));
+        expect(aboveCtx).toHaveLength(1);
+        expect(aboveCtx[0]?.result.kind).toBe("admitted");
+        const ctxAfterHit = await db.automationTrigger.findUniqueOrThrow({
+            where: { id: ctxTrigger.id },
+            select: { remainingOccurrences: true },
+        });
+        expect(ctxAfterHit.remainingOccurrences).toBe(0);
+
+        // Same for costThresholdReached
+        const belowCost = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "costThresholdReached",
+                sourceSessionId: current.sessionId,
+                occurredAt: Date.now() + 2_000,
+                facts: { costUsd: 3.75 },
+            },
+        }));
+        expect(belowCost).toHaveLength(0);
+
+        const aboveCost = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "costThresholdReached",
+                sourceSessionId: current.sessionId,
+                occurredAt: Date.now() + 3_000,
+                signalId: "cost-6.20",
+                facts: { costUsd: 6.2 },
+            },
+        }));
+        expect(aboveCost).toHaveLength(1);
+        expect(aboveCost[0]?.triggerId).toBe(costTrigger.id);
+        expect(aboveCost[0]?.result.kind).toBe("admitted");
+    });
+
+    it("suppresses recursive U2 signal admission on workflow-originated turns and does zero admissions when no triggers exist", async () => {
+        // Idle U2 shape check: session with 0 registered triggers admits 0 Runs.
+        const idleSource = await createSourceSession();
+        const idleResult = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: idleSource.accountId,
+            sourceSession: idleSource.sourceSession,
+            recipientAccountIds: [idleSource.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "sessionIdle",
+                sourceSessionId: idleSource.sessionId,
+                occurredAt: Date.now(),
+                facts: { idleMinutes: 30 },
+            },
+        }));
+        expect(idleResult).toHaveLength(0);
+
+        // Causality check: a Run admitted by trigger A that creates a workflow turn raising the same event
+        // must NOT recursively re-admit trigger A.
+        const current = await createSourceSession();
+        const testFailTrigger = await createLifecycleTrigger({
+            ...current,
+            events: ["turnTestsFailed"],
+            policy: { kind: "everyMatch" },
+        });
+        const firstAdmit = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "turnTestsFailed",
+                sourceSessionId: current.sessionId,
+                sourceTurnId: current.turnId,
+                occurredAt: Date.now(),
+                signalId: "tests-fail-1",
+            },
+        }));
+        expect(firstAdmit).toHaveLength(1);
+        const firstRunId = firstAdmit[0]?.result.kind === "admitted" ? firstAdmit[0].result.run.id : null;
+        expect(firstRunId).toBeTruthy();
+
+        const childTurnId = `child-turn-${randomUUID()}`;
+        await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            authentication,
+            mutation: {
+                v: 1,
+                sessionId: current.sessionId,
+                mutationId: `begin-child-${randomUUID()}`,
+                action: "begin",
+                turnId: childTurnId,
+                observedAt: Date.now() + 1_000,
+                initiator: "workflow",
+                workDepth: 1,
+                workflowInvocation: {
+                    runId: firstRunId!,
+                    invocationRecordId: `inv-${randomUUID()}`,
+                },
+            },
+        });
+
+        const recursiveAdmit = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx,
+            accountId: current.accountId,
+            sourceSession: current.sourceSession,
+            recipientAccountIds: [current.accountId],
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "turnTestsFailed",
+                sourceSessionId: current.sessionId,
+                sourceTurnId: childTurnId,
+                occurredAt: Date.now() + 2_000,
+                signalId: "tests-fail-child",
+            },
+        }));
+        expect(recursiveAdmit).toHaveLength(0);
+    });
+});

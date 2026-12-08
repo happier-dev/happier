@@ -2608,6 +2608,13 @@ const enAutomations = {
       userActionRequired: 'Needs your attention',
       sessionStarted: 'When the session starts',
       sessionArchived: 'When the session is archived',
+      contextNearLimit: 'Context is near limit',
+      usageLimitOrAuthFailed: 'Usage limit or auth failed',
+      sessionIdle: 'Session is idle',
+      costThresholdReached: 'Cost threshold reached',
+      sessionPrUpdated: 'Session pull request updated',
+      turnTestsFailed: 'Turn tests failed',
+      planProposed: 'Plan proposed',
     },
     lifecycleAttentionPrivacy:
       'Uses only the request identity and turn—not its private contents.',

@@ -10,9 +10,12 @@ import { Text } from '@/components/ui/text/Text';
 import {
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
+    readSessionNumericThresholdFilter,
     setSessionAttentionKindFilter,
+    setSessionNumericThresholdFilter,
     type SessionAttentionFilterOption,
     type SessionLifecycleWhen,
+    type SessionNumericThresholdField,
 } from './sessionTriggerForm';
 
 const ATTENTION_KIND_LABELS: Readonly<Record<SessionAttentionFilterOption, string>> = {
@@ -20,6 +23,25 @@ const ATTENTION_KIND_LABELS: Readonly<Record<SessionAttentionFilterOption, strin
     decision: 'Asks a question',
     approval: 'Requests permission',
     blocked: 'Is blocked',
+};
+
+type ThresholdPreset = Readonly<{
+    field: SessionNumericThresholdField;
+    values: readonly number[];
+    format: (value: number) => string;
+}>;
+
+const THRESHOLD_PRESETS_BY_KIND: Readonly<Partial<Record<SessionLifecycleWhen['kind'], ThresholdPreset>>> = {
+    contextNearLimit: {
+        field: '/contextUsagePercent',
+        values: [60, 75, 80, 90],
+        format: (value) => `>= ${value}%`,
+    },
+    costThresholdReached: {
+        field: '/costUsd',
+        values: [1, 5, 10, 25],
+        format: (value) => `>= $${value}`,
+    },
 };
 
 const styles = StyleSheet.create((theme) => ({
@@ -84,6 +106,10 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         ? readSessionAttentionKindFilter(props.when.filter)
         : null;
     const attentionOptions = props.when.kind === 'needsYou' ? readSessionAttentionFilterOptions() : null;
+    const thresholdPreset = THRESHOLD_PRESETS_BY_KIND[props.when.kind] ?? null;
+    const selectedThreshold = thresholdPreset !== null
+        ? readSessionNumericThresholdFilter(props.when.filter, thresholdPreset.field)
+        : null;
 
     const handleSelectAttentionKind = React.useCallback((option: SessionAttentionFilterOption) => {
         const nextFilter = setSessionAttentionKindFilter(props.when.filter, option);
@@ -92,6 +118,15 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         model.setFilterClauses(readPluginEventAutomationFilterClauses(nextFilter ?? null));
         props.onChange({ ...when, ...(nextFilter === undefined ? {} : { filter: nextFilter }) });
     }, [model.setFilterClauses, props.onChange, props.when]);
+
+    const handleSelectThreshold = React.useCallback((threshold: number | null) => {
+        if (thresholdPreset === null) return;
+        const nextFilter = setSessionNumericThresholdFilter(props.when.filter, thresholdPreset.field, threshold);
+        const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
+        reportedFilter.current = { value: nextFilter, invalid: undefined };
+        model.setFilterClauses(readPluginEventAutomationFilterClauses(nextFilter ?? null));
+        props.onChange({ ...when, ...(nextFilter === undefined ? {} : { filter: nextFilter }) });
+    }, [model.setFilterClauses, props.onChange, props.when, thresholdPreset]);
 
     // Its host draws "Only when" on the When card's label track; the add and clauses take the value column.
     return (
@@ -119,6 +154,55 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                                     style={isSelected ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
                                 >
                                     {ATTENTION_KIND_LABELS[option]}
+                                </Text>
+                            </HappierPressable>
+                        );
+                    })}
+                </View>
+            ) : null}
+            {thresholdPreset !== null ? (
+                <View style={styles.attentionRow}>
+                    <HappierPressable
+                        key="any"
+                        testID="session-lifecycle-threshold-any"
+                        accessibilityRole="button"
+                        selected={selectedThreshold === null}
+                        onPress={() => handleSelectThreshold(null)}
+                        style={({ pressed }) => [
+                            styles.attentionChip,
+                            selectedThreshold === null ? styles.attentionChipSelected : null,
+                            pressed ? styles.attentionChipPressed : null,
+                        ]}
+                    >
+                        <Text
+                            variant="label"
+                            emphasis={selectedThreshold === null ? 'medium' : 'regular'}
+                            style={selectedThreshold === null ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
+                        >
+                            Any
+                        </Text>
+                    </HappierPressable>
+                    {thresholdPreset.values.map((value) => {
+                        const isSelected = selectedThreshold === value;
+                        return (
+                            <HappierPressable
+                                key={String(value)}
+                                testID={`session-lifecycle-threshold-${value}`}
+                                accessibilityRole="button"
+                                selected={isSelected}
+                                onPress={() => handleSelectThreshold(value)}
+                                style={({ pressed }) => [
+                                    styles.attentionChip,
+                                    isSelected ? styles.attentionChipSelected : null,
+                                    pressed ? styles.attentionChipPressed : null,
+                                ]}
+                            >
+                                <Text
+                                    variant="label"
+                                    emphasis={isSelected ? 'medium' : 'regular'}
+                                    style={isSelected ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
+                                >
+                                    {thresholdPreset.format(value)}
                                 </Text>
                             </HappierPressable>
                         );

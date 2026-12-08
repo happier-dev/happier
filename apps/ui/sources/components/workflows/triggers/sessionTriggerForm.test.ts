@@ -18,10 +18,13 @@ import {
     createDefaultWhen,
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
+    readSessionNumericThresholdFilter,
     readTriggerThen,
     readTriggerWhen,
     readWorkflowTriggerSetForm,
+    SESSION_TRIGGER_WHEN_KINDS,
     setSessionAttentionKindFilter,
+    setSessionNumericThresholdFilter,
 } from './sessionTriggerForm';
 
 const selection = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
@@ -571,5 +574,53 @@ describe('session trigger form', () => {
             policy: { kind: 'everyMatch' },
             filter: blocked,
         });
+    });
+
+    it('supports all 7 U2 session lifecycle event kinds and numeric threshold filter helpers', () => {
+        const u2Kinds = [
+            'contextNearLimit',
+            'usageLimitOrAuthFailed',
+            'sessionIdle',
+            'costThresholdReached',
+            'sessionPrUpdated',
+            'turnTestsFailed',
+            'planProposed',
+        ] as const;
+
+        for (const kind of u2Kinds) {
+            expect(SESSION_TRIGGER_WHEN_KINDS).toContain(kind);
+            const built = buildTriggerDefinition({
+                when: { kind },
+                enabled: true,
+                sessionId: null,
+            });
+            expect(built).toEqual({
+                kind: 'sessionLifecycle',
+                enabled: true,
+                events: [kind],
+                policy: { kind: 'everyMatch' },
+            });
+            const readBack = readTriggerWhen({
+                kind: 'sessionLifecycle',
+                events: [kind],
+                policy: { kind: 'everyMatch' },
+            });
+            expect(readBack).toEqual({ kind });
+        }
+
+        const ctxFilter = setSessionNumericThresholdFilter(undefined, '/contextUsagePercent', 85);
+        expect(ctxFilter).toEqual({
+            v: 1,
+            all: [{ field: '/contextUsagePercent', op: 'gte', value: 85 }],
+        });
+        expect(readSessionNumericThresholdFilter(ctxFilter, '/contextUsagePercent')).toBe(85);
+        expect(setSessionNumericThresholdFilter(ctxFilter, '/contextUsagePercent', null)).toBeUndefined();
+
+        const costFilter = setSessionNumericThresholdFilter(undefined, '/costUsd', 10);
+        expect(costFilter).toEqual({
+            v: 1,
+            all: [{ field: '/costUsd', op: 'gte', value: 10 }],
+        });
+        expect(readSessionNumericThresholdFilter(costFilter, '/costUsd')).toBe(10);
     });
 });

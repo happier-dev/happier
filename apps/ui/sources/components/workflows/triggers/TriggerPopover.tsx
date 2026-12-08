@@ -311,6 +311,13 @@ function whenDescription(kind: TriggerWhenValue['kind'], sessionScoped: boolean)
         case 'needsYou':
         case 'sessionArchived':
         case 'sessionStarts':
+        case 'contextNearLimit':
+        case 'usageLimitOrAuthFailed':
+        case 'sessionIdle':
+        case 'costThresholdReached':
+        case 'sessionPrUpdated':
+        case 'turnTestsFailed':
+        case 'planProposed':
         case 'prComment':
         case 'pluginEvent':
             return t(`workflows.triggers.kindDescription.${kind}`);

@@ -264,6 +264,13 @@ export const AutomationSessionLifecycleEvent = {
     sessionStarted: "sessionStarted",
     sessionArchived: "sessionArchived",
     parentTurnStarted: "parentTurnStarted",
+    contextNearLimit: "contextNearLimit",
+    usageLimitOrAuthFailed: "usageLimitOrAuthFailed",
+    sessionIdle: "sessionIdle",
+    costThresholdReached: "costThresholdReached",
+    sessionPrUpdated: "sessionPrUpdated",
+    turnTestsFailed: "turnTestsFailed",
+    planProposed: "planProposed",
 } as const;
 
 export type AutomationSessionLifecycleEvent = (typeof AutomationSessionLifecycleEvent)[keyof typeof AutomationSessionLifecycleEvent];

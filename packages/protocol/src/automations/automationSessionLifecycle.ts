@@ -33,10 +33,30 @@ export const AutomationSessionLifecycleEventSchema = lazyZodSchema(() => z.enum(
   'userActionRequired',
   'sessionStarted',
   'sessionArchived',
+  'contextNearLimit',
+  'usageLimitOrAuthFailed',
+  'sessionIdle',
+  'costThresholdReached',
+  'sessionPrUpdated',
+  'turnTestsFailed',
+  'planProposed',
 ]));
 export type AutomationSessionLifecycleEvent = z.infer<
   typeof AutomationSessionLifecycleEventSchema
 >;
+
+/** Content-free session lifecycle signal events added in U2 (no new event bus or polling). */
+export const AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 = [
+  'contextNearLimit',
+  'usageLimitOrAuthFailed',
+  'sessionIdle',
+  'costThresholdReached',
+  'sessionPrUpdated',
+  'turnTestsFailed',
+  'planProposed',
+] as const satisfies readonly AutomationSessionLifecycleEvent[];
+export type AutomationSessionLifecycleSignalEvent =
+  (typeof AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1)[number];
 
 /** Authoring groups project the exact lifecycle event schema, never a matcher. */
 export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
@@ -45,6 +65,13 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
   needsYou: ['userActionRequired'],
   sessionArchived: ['sessionArchived'],
   sessionStarts: ['sessionStarted'],
+  contextNearLimit: ['contextNearLimit'],
+  usageLimitOrAuthFailed: ['usageLimitOrAuthFailed'],
+  sessionIdle: ['sessionIdle'],
+  costThresholdReached: ['costThresholdReached'],
+  sessionPrUpdated: ['sessionPrUpdated'],
+  turnTestsFailed: ['turnTestsFailed'],
+  planProposed: ['planProposed'],
 } as const satisfies Readonly<Record<string, readonly AutomationSessionLifecycleEvent[]>>;
 
 export const AutomationSessionLifecycleRequestKindSchema =
@@ -129,6 +156,15 @@ export const AUTOMATION_SESSION_LIFECYCLE_SUBJECT_KINDS_V1 = lazyDefinition(() =
 export const AUTOMATION_SESSION_LIFECYCLE_POLICY_KINDS_V1 = lazyDefinition(() =>
   Object.freeze(AutomationSessionLifecyclePolicySchema._zod.def.options.map(arm => arm.shape.kind._zod.def.values[0]!)));
 
+export const AutomationSessionLifecyclePrActionSchema = lazyZodSchema(() => z.enum([
+  'opened',
+  'merged',
+  'updated',
+]));
+export type AutomationSessionLifecyclePrAction = z.infer<
+  typeof AutomationSessionLifecyclePrActionSchema
+>;
+
 /** Matching facts are published by the lifecycle producer, never recomputed per habit. */
 export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.strictObject({
   /** Domain-separated profile digest; raw launch-profile ids stay in the private definition. */
@@ -137,6 +173,14 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
   changedFiles: z.optional(z.nullable(z.boolean())),
   /** Content-free attention kind projected from the request owner for userActionRequired filtering. */
   attentionKind: z.optional(AutomationSessionLifecycleAttentionKindSchema),
+  /** Content-free context window usage percentage (0..100) for contextNearLimit threshold filtering. */
+  contextUsagePercent: z.optional(z.nullable(z.number().check(z.minimum(0), z.maximum(100)))),
+  /** Content-free cumulative session cost in USD (>= 0) for costThresholdReached threshold filtering. */
+  costUsd: z.optional(z.nullable(z.number().check(z.minimum(0)))),
+  /** Content-free idle duration in minutes (>= 0) for sessionIdle filtering. */
+  idleMinutes: z.optional(z.nullable(z.number().check(z.minimum(0)))),
+  /** Content-free PR lifecycle transition for sessionPrUpdated filtering. */
+  prAction: z.optional(z.nullable(AutomationSessionLifecyclePrActionSchema)),
 }));
 export type AutomationSessionLifecycleFacts = z.infer<typeof AutomationSessionLifecycleFactsSchema>;
 

@@ -25,12 +25,12 @@ import {
   type AutomationTriggerRevision,
 } from './automationTriggerIdentity.js';
 import {
-  AutomationSessionLifecycleEventSchema,
+  AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
   AutomationSessionLifecyclePolicySnapshotSchema,
   AutomationSessionLifecycleRequestKindSchema,
-  type AutomationSessionLifecycleEvent,
   type AutomationSessionLifecyclePolicySnapshot,
   type AutomationSessionLifecycleRequestKind,
+  type AutomationSessionLifecycleSignalEvent,
 } from './automationSessionLifecycle.js';
 
 export {
@@ -84,7 +84,7 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
   ...automationSessionLifecycleRunCauseShape(),
   evidence: z.discriminatedUnion('event', [
     (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.strictObject({
-      event: zMini.enum(AutomationSessionLifecycleEventSchema.options.filter((value): value is Exclude<(typeof AutomationSessionLifecycleEventSchema.options)[number], 'userActionRequired' | 'sessionStarted' | 'sessionArchived'> => !(['userActionRequired', 'sessionStarted', 'sessionArchived'] as readonly string[]).includes(value))),
+      event: zMini.enum(['parentTurnStarted', 'parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled']),
       sourceSessionId: IDENTIFIER_SCHEMA,
       sourceTurnId: IDENTIFIER_SCHEMA,
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
@@ -106,6 +106,12 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
       sourceTurnId: IDENTIFIER_SCHEMA,
       requestId: IDENTIFIER_SCHEMA,
       requestKind: AutomationSessionLifecycleRequestKindSchema,
+      policy: AutomationSessionLifecyclePolicySnapshotSchema,
+    }),
+    z.strictObject({
+      event: zMini.enum(AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1),
+      sourceSessionId: IDENTIFIER_SCHEMA,
+      sourceTurnId: zMini.optional(IDENTIFIER_SCHEMA),
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
     }),
   ]),
@@ -183,7 +189,7 @@ export type AutomationRunCause = Readonly<
     occurrenceKey: AutomationOccurrenceKeyV1;
     occurredAt: AutomationOccurredAtV1;
     evidence: Readonly<{
-      event: Exclude<AutomationSessionLifecycleEvent, 'userActionRequired' | 'sessionStarted' | 'sessionArchived'>;
+      event: 'parentTurnStarted' | 'parentTurnCompleted' | 'parentTurnFailed' | 'parentTurnCancelled';
       sourceSessionId: string;
       sourceTurnId: string;
       policy: AutomationSessionLifecyclePolicySnapshot;
@@ -202,6 +208,11 @@ export type AutomationRunCause = Readonly<
       sourceTurnId: string;
       requestId: string;
       requestKind: AutomationSessionLifecycleRequestKind;
+      policy: AutomationSessionLifecyclePolicySnapshot;
+    }> | Readonly<{
+      event: AutomationSessionLifecycleSignalEvent;
+      sourceSessionId: string;
+      sourceTurnId?: string;
       policy: AutomationSessionLifecyclePolicySnapshot;
     }>;
   }
@@ -293,6 +304,22 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
       event: 'sessionArchived';
       originRunId?: string;
       sourceSessionId: string;
+      policy:
+        | Readonly<{ kind: 'currentTurn' }>
+        | Readonly<{ kind: 'firstMatch' }>
+        | Readonly<{ kind: 'nextMatches'; count: number }>
+        | Readonly<{ kind: 'everyMatch' }>;
+    }> | Readonly<{
+      event:
+        | 'contextNearLimit'
+        | 'usageLimitOrAuthFailed'
+        | 'sessionIdle'
+        | 'costThresholdReached'
+        | 'sessionPrUpdated'
+        | 'turnTestsFailed'
+        | 'planProposed';
+      sourceSessionId: string;
+      sourceTurnId?: string;
       policy:
         | Readonly<{ kind: 'currentTurn' }>
         | Readonly<{ kind: 'firstMatch' }>

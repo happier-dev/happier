@@ -96,8 +96,8 @@ export type SessionLifecycleAdmissionResult = Readonly<{
 }>;
 
 type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1;
-type ParentTurnOccurrence = Exclude<SessionLifecycleOccurrence, {
-    event: "sessionStarted" | "sessionArchived" | "userActionRequired";
+type ParentTurnOccurrence = Extract<SessionLifecycleOccurrence, {
+    event: "parentTurnStarted" | "parentTurnCompleted" | "parentTurnFailed" | "parentTurnCancelled";
 }>;
 type SessionLifecycleAdmissionSource =
     | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1 }
@@ -125,7 +125,8 @@ function buildLifecycleCause(params: Readonly<{
             sourceSessionId: occurrence.sourceSessionId,
             ...(occurrence.event === "sessionArchived" && occurrence.originRunId !== undefined
                 ? { originRunId: occurrence.originRunId } : {}),
-            ...("sourceTurnId" in occurrence ? { sourceTurnId: occurrence.sourceTurnId } : {}),
+            ...("sourceTurnId" in occurrence && occurrence.sourceTurnId !== undefined
+                ? { sourceTurnId: occurrence.sourceTurnId } : {}),
             ...(occurrence.event === "userActionRequired"
                 ? { requestId: occurrence.requestId, requestKind: occurrence.requestKind }
                 : {}),

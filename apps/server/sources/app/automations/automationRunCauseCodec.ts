@@ -1,4 +1,5 @@
 import { decodeStoredText } from '@/storage/storedContent';
+import { AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { Prisma } from "@prisma/client";
 
@@ -122,6 +123,7 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
             row.causeSessionLifecycleEvent,
             "causeSessionLifecycleEvent",
         );
+        const isSignalEvent = (AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 as readonly string[]).includes(event);
         return AutomationRunCauseSchema.parse({
             ...common,
             triggerKind: "sessionLifecycle",
@@ -130,9 +132,11 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
                 sourceSessionId: required(row.causeSourceSessionId, "causeSourceSessionId"),
                 ...(event === "sessionArchived" && row.causeOriginRunId !== null
                     ? { originRunId: row.causeOriginRunId } : {}),
-                ...(event === "sessionStarted" || event === "sessionArchived" ? {} : {
-                    sourceTurnId: required(row.causeSourceTurnId, "causeSourceTurnId"),
-                }),
+                ...(event === "sessionStarted" || event === "sessionArchived"
+                    ? {}
+                    : isSignalEvent
+                        ? (row.causeSourceTurnId !== null ? { sourceTurnId: row.causeSourceTurnId } : {})
+                        : { sourceTurnId: required(row.causeSourceTurnId, "causeSourceTurnId") }),
                 ...(event === "userActionRequired"
                     ? {
                         requestId: required(
@@ -246,7 +250,9 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
         causeSourceSessionId: cause.triggerKind === "sessionLifecycle"
             ? cause.evidence.sourceSessionId
             : null,
-        causeSourceTurnId: cause.triggerKind === "sessionLifecycle" && "sourceTurnId" in cause.evidence
+        causeSourceTurnId: cause.triggerKind === "sessionLifecycle"
+            && "sourceTurnId" in cause.evidence
+            && cause.evidence.sourceTurnId !== undefined
             ? cause.evidence.sourceTurnId
             : null,
         causeSessionLifecycleRequestId: cause.triggerKind === "sessionLifecycle"

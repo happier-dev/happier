@@ -20,6 +20,13 @@ export const TRIGGER_LIFECYCLE_GLYPHS = {
     needsYou: 'hand',
     sessionStarts: 'play',
     sessionArchived: 'archive',
+    contextNearLimit: 'lightning',
+    usageLimitOrAuthFailed: 'hand',
+    sessionIdle: 'clock',
+    costThresholdReached: 'lightning',
+    sessionPrUpdated: 'git-pull-request',
+    turnTestsFailed: 'lightning',
+    planProposed: 'hand',
 } as const satisfies Record<SessionLifecycleKind, IconName>;
 
 /** The relation glyph of an Action trigger: before (into the Action) and after (out of it); every trigger list draws it. */
