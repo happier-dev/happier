@@ -14,7 +14,7 @@ import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
-import { getActionSpec, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
+import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -27,6 +27,24 @@ import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
+  it('offers the scoped Plans, Billing and Economics reads to External MCP without offering their writes', () => {
+    const externalTools = new Map(listActionSpecMcpToolBindings());
+    for (const id of [
+      'home.plans.editor.read', 'home.plans.editor.preview',
+      'home.billing.people.list', 'home.billing.people.get', 'home.billing.queue.list',
+      'home.economics.period.read', 'home.economics.rates.read',
+    ] as const) {
+      const spec = getActionSpec(id);
+      expect.soft(isActionDiscoverableOnToolSurface(spec, 'mcp'), id).toBe(true);
+      expect.soft(externalTools.get(id.replaceAll('.', '_')), id).toBe(id);
+      expect(PublicActionIdSchema.safeParse(id).success).toBe(true);
+      expect(spec).toMatchObject({ requiredAuthority: 'account_automation', sideEffectClass: 'read' });
+    }
+    for (const id of ['home.plans.editor.apply', 'home.billing.plan.cancel', 'home.billing.reset.grant', 'home.economics.rates.apply'] as const) {
+      expect(isActionDiscoverableOnToolSurface(getActionSpec(id), 'mcp'), id).toBe(false);
+    }
+  });
+
   it('exposes the owner Economics period read to agents through the existing Home route', () => {
     const spec = getActionSpec('home.economics.period.read');
     expect(spec).toMatchObject({

@@ -1,5 +1,6 @@
 import type { z } from '../../zodRuntimePolicy.js';
 import type { ActionServerTransport } from './definition.js';
+import { HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1 } from '../../home/governance/actionIdsV1.js';
 
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -109,6 +110,9 @@ export function homeDomainActionRow<
   TOutputSchema,
   'account_automation'
 > {
+  const isExternalMcpRead = spec.safety === 'safe' && spec.sideEffectClass === 'read'
+    && HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1.has(spec.id);
+  const mcpToolName = isExternalMcpRead && spec.mcp !== false ? spec.id.replaceAll('.', '_') : undefined;
   // Authored fields describe the domain's safe approval reading. Schema
   // completion is input grammar, not a demand to disclose bearers, versions,
   // pagination or retry keys in that reading.
@@ -140,12 +144,20 @@ export function homeDomainActionRow<
       acceptsServerId: true,
       requiresServerId: true,
     },
-    ...(spec.sdkMethod || spec.voiceClientToolName ? { bindings: {
+    ...(spec.sdkMethod || spec.voiceClientToolName || mcpToolName ? { bindings: {
       ...(spec.sdkMethod ? { sdkMethod: spec.sdkMethod } : {}),
       ...(spec.voiceClientToolName ? { voiceClientToolName: spec.voiceClientToolName } : {}),
+      ...(mcpToolName ? { mcpToolName } : {}),
     } } : {}),
     placements: [],
-    surfaces: { ui: true, voice: Boolean(spec.voiceClientToolName), agent: spec.agent ?? true, mcp: spec.mcp ?? false, cli: true, rpc: false },
+    surfaces: {
+      ui: true,
+      voice: Boolean(spec.voiceClientToolName),
+      agent: spec.agent ?? true,
+      mcp: spec.mcp ?? (mcpToolName !== undefined),
+      cli: true,
+      rpc: false,
+    },
     sideEffectClass: spec.sideEffectClass,
     inputHints: spec.inputHints ?? { fields: [] },
     inputSchema: spec.inputSchema,

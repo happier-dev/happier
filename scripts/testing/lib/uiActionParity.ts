@@ -22,6 +22,7 @@ export type UiParityFinding = Site & Readonly<{
   operation: string;
 }>;
 type Discovery = Readonly<{ agentIds?: ReadonlySet<string>; mcpIds?: ReadonlySet<string>;
+  requiredMcpIds?: ReadonlySet<string>;
   cliIds?: ReadonlySet<string>; cliCommandIds?: ReadonlySet<string>;
   agentExclusionReasons?: ReadonlyMap<string, string>;
   settingBindings?: ReadonlyMap<string, readonly string[]>; sourceRoot?: string }>;
@@ -341,7 +342,8 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
     const finding = (code: UiParityFinding['code']) => findings.push({ ...site, code, operation: actionId });
     if (!spec) finding('unregistered_action');
     else if (!spec.surfaces.agent || (discovery.agentIds && !discovery.agentIds.has(actionId))) finding('agent_unavailable');
-    else if (spec.surfaces.mcp && discovery.mcpIds && !discovery.mcpIds.has(actionId)) finding('mcp_unavailable');
+    else if ((discovery.requiredMcpIds?.has(actionId) && !spec.surfaces.mcp)
+      || (spec.surfaces.mcp && discovery.mcpIds && !discovery.mcpIds.has(actionId))) finding('mcp_unavailable');
     else if (spec.surfaces.cli && discovery.cliIds && !discovery.cliIds.has(actionId)) finding('cli_command_missing');
     else if (spec.cli?.commands?.length && discovery.cliCommandIds && !discovery.cliCommandIds.has(actionId)) finding('cli_command_missing');
   }

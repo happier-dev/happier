@@ -1124,6 +1124,18 @@ test('rejects hidden agent/MCP and undeclared CLI commands without requiring CLI
   assert.deepEqual(report.findings.map(finding => finding.code), ['agent_unavailable', 'cli_command_missing']);
 });
 
+test('flags omission of an expected External MCP surface and an advertised Action missing from discovery', () => {
+  const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/Example.tsx',
+    content: `execute('demo.required', {}); execute('demo.advertised', {}); execute('demo.local', {});` }], [
+    { id: 'demo.required', surfaces: { ui: true, agent: true, mcp: false } },
+    { id: 'demo.advertised', surfaces: { ui: true, agent: true, mcp: true } },
+    { id: 'demo.local', surfaces: { ui: true, agent: true, mcp: false } },
+  ], [], { requiredMcpIds: new Set(['demo.required']), mcpIds: new Set() });
+  assert.deepEqual(report.findings.map(site => [site.code, site.operation]), [
+    ['mcp_unavailable', 'demo.required'], ['mcp_unavailable', 'demo.advertised'],
+  ]);
+});
+
 test('honours documented spec-owner exclusions without hiding other unavailable Actions', () => {
   const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/Example.tsx',
     content: `execute('demo.pluginRequest', {}); execute('demo.hidden', {});` }], [

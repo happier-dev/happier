@@ -7,6 +7,7 @@ import type { ResolvedActionDefinition } from '../../apps/cli/src/plugins/projec
 import { AGENT_ACTION_EXCLUSION_REASONS, listActionSpecs, listActionCliCommandDeclarations,
   listVoiceToolActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
+import { HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1 } from '../../packages/protocol/src/home/governance/actionIdsV1.ts';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, buildBuiltInAccountSettingMutationV1,
   readPortablePlatformAccountSettingBindingV1, resolveBuiltInAccountSettingResetValueV1 } from '../../packages/protocol/src/actions/settings/settingsDeclarations.ts';
 import { accountSettingsParse } from '../../packages/protocol/src/account/settings/accountSettings.ts';
@@ -138,6 +139,7 @@ export function readCurrentUiActionParity() {
       sourceRoot: root,
       agentIds: new Set(listActionSpecsForCatalogSurface({ surface: 'agent' }).map(spec => spec.id)),
       mcpIds: new Set(listActionSpecsForCatalogSurface({ surface: 'mcp' }).map(spec => spec.id)),
+      requiredMcpIds: HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1,
       cliIds: new Set(listActionSpecsForCatalogSurface({ surface: 'cli' }).map(spec => spec.id)),
       cliCommandIds: new Set(listActionCliCommandDeclarations().map(({ spec }) => spec.id)),
       agentExclusionReasons: new Map(Object.entries(AGENT_ACTION_EXCLUSION_REASONS)),

@@ -11,15 +11,26 @@
  * The ids live in the domain rather than beside the rows so the shared Action id
  * registry can consume them without importing the Action spec module.
  */
+export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1 = [
+  'home.billing.people.list',
+  'home.billing.people.get',
+  'home.billing.queue.list',
+  'home.economics.period.read',
+  'home.economics.rates.read',
+  'home.plans.editor.read',
+  'home.plans.editor.preview',
+] as const;
+
+export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1: ReadonlySet<string> =
+  new Set(HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1);
+
 export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.governance.get',
   'home.governance.eligibility.get',
   'home.emptiness.get',
   'home.governance.claim',
   'home.accounts.list',
-  'home.billing.people.list',
-  'home.billing.people.get',
-  'home.billing.queue.list',
+  ...HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1,
   'home.billing.plan.set',
   'home.billing.plan.cancel',
   'home.billing.credits.adjust',
@@ -28,11 +39,7 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.billing.reset.token.issue',
   'home.billing.bulk.preview',
   'home.billing.bulk.apply',
-  'home.economics.period.read',
-  'home.economics.rates.read',
   'home.economics.rates.apply',
-  'home.plans.editor.read',
-  'home.plans.editor.preview',
   'home.plans.editor.apply',
   'home.accounts.search',
   'home.accounts.get',
