@@ -695,41 +695,21 @@ describe('happier server add guided flow', () => {
     }
   });
 
-  it('guides to restart a default-following background service after adding and using a new server', async () => {
+  it('prints manual service follow-up without prompting when adding and using a relay with --yes on a TTY', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-server-add-use-followup-'));
     const prevHome = process.env.HAPPIER_HOME_DIR;
     const prevDaemonPlatform = process.env.HAPPIER_DAEMON_SERVICE_PLATFORM;
     const prevDaemonUserHomeDir = process.env.HAPPIER_DAEMON_SERVICE_USER_HOME_DIR;
     const prevDaemonHappierHomeDir = process.env.HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR;
     const prevDaemonTargetMode = process.env.HAPPIER_DAEMON_SERVICE_TARGET_MODE;
-    const restoreTty = setTtyMode(false, false);
+    const restoreTty = setTtyMode(true, true);
     const output = captureConsoleLogAndMuteStdout();
+    promptQuestions = [];
+    promptAnswers = ['n', 'n'];
 
     try {
       process.env.HAPPIER_HOME_DIR = home;
       reloadConfiguration();
-
-      await handleServerCommand([
-        'add',
-        '--yes',
-        '--name',
-        'A',
-        '--server-url',
-        'https://a.example.test',
-        '--webapp-url',
-        'https://a.example.test',
-        '--use',
-      ]);
-      await handleServerCommand([
-        'add',
-        '--yes',
-        '--name',
-        'B',
-        '--server-url',
-        'https://b.example.test',
-        '--webapp-url',
-        'https://b.example.test',
-      ]);
 
       resolveInstalledDaemonServiceInventoryForCurrentRelayMock.mockResolvedValueOnce([
         {
@@ -759,12 +739,16 @@ describe('happier server add guided flow', () => {
       ]);
 
       const out = output.logs.join('\n');
+      expect(promptQuestions).toEqual([]);
+      expect((await readSettings()).activeServerId).toBe('Company');
       expect(out).toContain('Authenticate Happier against https://company.example.test');
       expect(out).toContain('happier auth login');
       expect(out).toContain('happier service restart');
     } finally {
       output.restore();
       restoreTty();
+      promptQuestions = [];
+      promptAnswers = [];
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
       else process.env.HAPPIER_HOME_DIR = prevHome;
       if (prevDaemonPlatform === undefined) delete process.env.HAPPIER_DAEMON_SERVICE_PLATFORM;

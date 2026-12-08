@@ -325,6 +325,11 @@ happier server use company
 
 `--use` (and `happier server use ...`) sets the **default server** for future commands, so you can usually omit `--server ...` once it’s selected.
 
+In development builds, add `--yes` with `--name` and `--server-url` to save a
+relay profile without prompts or the pre-save reachability check. Pass `--use`
+to select it at the same time. The CLI can still discover the relay’s
+advertised addresses and adopt its canonical URL.
+
 The selected server hosts the account and synchronized session state; coding
 agents still run on the machine that owns the session. Changing the default
 server selects that server's account context. It does not migrate an account,
