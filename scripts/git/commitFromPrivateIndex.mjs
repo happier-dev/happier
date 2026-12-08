@@ -245,7 +245,7 @@ export async function commitFromPrivateIndex({
     for (const key of ['user.name', 'user.email']) {
       if (!git('config', '--get', key)) throw new Error(`Missing Git ${key}`);
     }
-    const { COMMIT_GATE_EXIT, finalizeGatedCommit, formatCommitGateIncomplete, formatCommitGateRefusal } = await import('../workspaces/commitGate.mjs');
+    const { COMMIT_GATE_EXIT, finalizeFrozenCommit, formatCommitGateIncomplete, formatCommitGateRefusal } = await import('../workspaces/commitGate.mjs');
     const base = git('rev-parse', 'HEAD');
     git('read-tree', base);
     if (paths.length && laneBase) {
@@ -279,10 +279,7 @@ export async function commitFromPrivateIndex({
     const message = fs.readFileSync(messageFile, 'utf8');
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
-    const { commit, gate } = await finalizeGatedCommit({
-      repo: cwd, packet, candidate, label: 'commitFromPrivateIndex', message,
-      createCommit: ({ base, tree }) => base === packet.base && tree === packet.tree ? candidate : commitPacket(base, tree),
-    });
+    const { commit, gate } = await finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message });
     if (gate?.verdict === 'incomplete') {
       throw Object.assign(new Error(formatCommitGateIncomplete(gate)), { exitCode: COMMIT_GATE_EXIT.incomplete });
     }

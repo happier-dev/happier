@@ -176,6 +176,15 @@ rechecks that its preparation and each preceding packet's overlap evidence
 are disjoint at the exact current parent. Overlapping packets keep their
 publication order.
 
+On Linux, a queued writer records its own PID, process start time, PID
+namespace, and stage in its ticket's `heartbeat` file. The gate uses the
+maximum recorded duration for that stage as its expiry threshold. When a
+stage has no recorded duration, the heartbeat still identifies the writer.
+When an identified writer's heartbeat expires, its supervisor reserves the
+same arrival, ends its own stalled worker, and retries the frozen packet.
+If its ref update already succeeded, recovery verifies that commit and
+finishes reconciling its index.
+
 When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
 The command reports the reason before creating the tree. Add `--with-install`
 when that full checkout needs its own tools for exact-tree publication. It

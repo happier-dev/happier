@@ -922,13 +922,12 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   const git = repository(repo);
   const original = { ...checked, base: git.gitText(['rev-parse', checked.base]).trim() };
   if (!git.sliceOf(original.base, original.tree).length) throw new Error('Cannot finalize an empty packet');
-  const { finalizeGatedCommit } = await import('./commitGate.mjs');
-  const result = await finalizeGatedCommit({
-    repo, ref, label: 'checkCommitTypeCoherence', packet: original, message,
-    createCommit: ({ base, tree, message: preparedMessage }) => {
-      const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
-      return git.git(['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', base], { input: preparedMessage ?? message, encoding: 'utf8' }).trim();
-    },
+  const { finalizeFrozenCommit } = await import('./commitGate.mjs');
+  const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
+  const candidate = git.git(['commit-tree', ...(sign ? ['-S'] : []), original.tree, '-p', original.base],
+    { input: message, encoding: 'utf8' }).trim();
+  const result = await finalizeFrozenCommit({
+    repo, ref, label: 'checkCommitTypeCoherence', candidate, message, sign, assessRestoration: false,
   });
   return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };
 }

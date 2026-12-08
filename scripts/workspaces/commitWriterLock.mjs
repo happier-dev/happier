@@ -128,12 +128,24 @@ export async function withCommitLock(options, run) {
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
   prepareOffQueue, waitForDisk, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
   stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
-  headAlertMs = 5 * 60_000 }, run) {
+  headAlertMs = 5 * 60_000, heartbeat, beforePublish }, run) {
+  const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [],
+    publicationLockWaitMs: 0, diskCapacityWaitMs: 0 };
+  let ticket;
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
+  const setStage = stage => { if (ticket) heartbeat?.update(ticket, stage); };
+  const waitOnCapacity = async shortage => {
+    setStage('disk-capacity');
+    const started = performance.now();
+    try { return await waitForDisk(shortage); }
+    finally { queueTiming.diskCapacityWaitMs += performance.now() - started; }
+  };
   const prepare = async (action, result) => {
+    setStage('preparation');
     result ??= await action();
     while (result?.diskLow && waitForDisk) {
-      await waitForDisk(result.diskLow);
+      await waitOnCapacity(result.diskLow);
+      setStage('preparation');
       result = await action();
     }
     return result;
@@ -157,11 +169,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const preparationMarker = entry => join(queue, `.${entry}.preparation-slot`);
   const preparationEvidence = entry => join(queue, `.${entry}.preparing`);
   const legacyEvidence = entry => join(queue, entry, 'preparing');
-  let ticket;
   let mark;
   let lock;
   let lockedAt;
-  const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [] };
   let watcher;
   let headTimer;
 
@@ -192,6 +202,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
     renameSync(draft, join(queue, name));
     ticket.dir = join(queue, name);
+    setStage('preparation-window');
     onAttached?.();
   };
   const reservePriorityTurn = () => {
@@ -202,6 +213,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     renameSync(ticket.dir, join(queue, ticket.priorityName));
     ticket.name = ticket.priorityName;
     ticket.dir = join(queue, ticket.name);
+    heartbeat?.move(ticket);
   };
   const clearHeadTimer = () => {
     clearTimeout(headTimer);
@@ -210,6 +222,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const leaveQueue = () => {
     if (!ticket) return;
     clearHeadTimer();
+    heartbeat?.stop();
     const { dir, fd } = ticket;
     try {
       releasePreparationSlot();
@@ -386,6 +399,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     const waitForPredecessors = async prepared => {
       let predecessor = pendingPredecessor();
       if (!predecessor) return;
+      setStage('fifo');
       const started = performance.now();
       const startedAt = new Date().toISOString();
       let disjoint;
@@ -426,7 +440,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
       observeSafely();
     }
-    if (capacityOnly) return await waitForDisk(capacityOnly);
+    if (capacityOnly) return await waitOnCapacity(capacityOnly);
     if (usesPreparationWindow) {
       let started;
       for (;;) {
@@ -448,7 +462,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
     }
     beforeAdmission?.();
-    if (!prepareOffQueue && initialDiskShortage) await waitForDisk(initialDiskShortage);
+    if (!prepareOffQueue && initialDiskShortage) await waitOnCapacity(initialDiskShortage);
     let prepared = prepareOffQueue ? await prepare(prepareOffQueue, initialPreparation) : undefined;
     let yielded = false;
     for (;;) {
@@ -462,14 +476,19 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       // Keep the FIFO ticket while walking the ordinary packet's moved basis.
       // A verified repair can still advance the ref before we take flock.
       const observedHead = !disjoint && !initialPreparation && refresh && prepared && currentHead();
-      const observed = observedHead && observedHead !== prepared.head
-        ? await refresh(prepared, observedHead, { beforeLock: true })
-        : prepared;
+      let observed = prepared;
+      if (observedHead && observedHead !== prepared.head) {
+        setStage('preparation');
+        observed = await refresh(prepared, observedHead, { beforeLock: true });
+      }
 
       lock = openSync(path, 'a');
+      setStage('publication-wait');
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
       lockedAt = performance.now();
+      queueTiming.publicationLockWaitMs += lockedAt - waitingAt;
+      setStage('publication');
       const ahead = pendingPredecessor();
       const publishAhead = ahead && canPublishAhead(prepared, disjoint);
       if (!ahead || publishAhead) {
@@ -552,7 +571,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
     mark = `${path}.holder`;
     writeFileSync(mark, `pid=${process.pid} since=${new Date().toISOString().slice(11, 19)}Z msg=${label}\n`);
-    return await run(moveRef, prepared);
+    return await run(publication => {
+      beforePublish?.(publication);
+      moveRef(publication);
+    }, prepared);
   } catch (error) {
     if (!reexecute || error.code !== COMMIT_GATE_REEXEC) throw error;
     // The replacement attaches at the original arrival before we release our turn.

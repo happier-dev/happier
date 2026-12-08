@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1098,3 +1098,141 @@ test('each writer is timed from the head of its attempt and alerts without chang
   }
   assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'writer 1\nwriter 2');
 });
+
+test('a stalled ticket is reported and the frozen packet publishes once at its original arrival',
+  { skip: process.platform !== 'linux' || !hasFlock, timeout: 15_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const base = git('rev-parse', 'HEAD');
+    const message = 'recover this exact packet';
+    await writeFile(join(repo, 'packet.txt'), 'frozen bytes\n');
+    git('add', '--', 'packet.txt');
+    const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', message);
+    await writeFile(join(repo, 'message'), message + '\n');
+    await writeFile(join(repo, 'packet.patch'), git('diff', '--binary', base, candidate) + '\n');
+    const ledger = join(repo, '.project/tmp/commit-tree-gate');
+    await mkdir(ledger, { recursive: true });
+    await writeFile(join(ledger, 'holds.jsonl'), JSON.stringify({ queue: { publicationLockWaitMs: 1800 } }) + '\n');
+
+    const lockFile = commitGateLockPath(repo);
+    const guard = spawn('flock', ['-x', lockFile, 'sh', '-c', 'echo locked; read release'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const guardClosed = once(guard, 'close');
+    await once(guard.stdout, 'data');
+    let released = false;
+    const release = async () => {
+      if (!released) {
+        released = true;
+        guard.stdin.end('release\n');
+      }
+      await guardClosed;
+    };
+    const arrival = Date.now() - 1000;
+    const gateWriter = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + git('symbolic-ref', 'HEAD'),
+      '--packet=' + join(repo, 'packet.patch'), '--message=' + join(repo, 'message')], {
+      cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival), P03_CP_PREPARE_OFF_QUEUE: 'false' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    for (const stream of [gateWriter.stdout, gateWriter.stderr]) stream.on('data', chunk => { output += chunk; });
+    const done = once(gateWriter, 'close');
+    const waitFor = async (probe, failure) => {
+      const until = performance.now() + 5000;
+      do {
+        const value = await probe();
+        if (value) return value;
+        await delay(25);
+      } while (performance.now() < until);
+      assert.fail(failure + '\n' + output);
+    };
+    let stopped;
+    let later;
+    try {
+      const queue = lockFile + '.writers';
+      const readPulses = async () => {
+        const dirs = await readdir(queue).catch(() => []);
+        return await Promise.all(dirs.map(name =>
+          readFile(join(queue, name, 'heartbeat'), 'utf8').then(JSON.parse, () => undefined)));
+      };
+      const original = await waitFor(async () => (await readPulses()).find(pulse => pulse?.stage === 'publication-wait'),
+        'the blocked ticket must expose its live publication-wait heartbeat');
+      assert.equal(original.arrival, arrival);
+      assert.equal(original.candidate, candidate);
+      assert.equal(original.namespace, await readlink('/proc/self/ns/pid'));
+      assert.match(original.processInstance, /^linux-proc:\d+$/u);
+      assert.equal(original.measuredMaximumMs, 1800);
+      await waitFor(async () => (await readPulses()).find(pulse => pulse?.pid === original.pid
+        && pulse.monotonicMs - original.monotonicMs >= original.measuredMaximumMs),
+        'a live writer must continue to renew its heartbeat beyond the stage maximum');
+      assert.doesNotMatch(output, /heartbeat expired/u);
+      later = start(arrival + 1);
+      const laterPrefix = String(arrival + 1).padStart(16, '0') + '-';
+      await waitFor(async () => (await readdir(queue)).some(name => name.startsWith(laterPrefix)),
+        'the successor must already hold its ticket before recovery');
+      stopped = original.pid;
+      process.kill(stopped, 'SIGSTOP');
+      await waitFor(() => output.includes('heartbeat expired'), 'the gate must report the stopped holder');
+      await waitFor(async () => (await readPulses()).find(pulse => pulse?.stage === 'publication-wait'
+        && pulse.pid !== stopped && pulse.arrival === arrival && pulse.candidate === candidate),
+        'the verified frozen packet must reattach at its original arrival');
+      await release();
+      assert.equal((await done)[0], 0, output);
+      await later;
+      assert.equal(git('log', '-2', '--reverse', '--format=%s'), message + '\nwriter ' + (arrival + 1));
+      assert.equal(git('show', 'HEAD^:packet.txt'), 'frozen bytes');
+      assert.equal((output.match(/^COMMITTED /gmu) ?? []).length, 1, output);
+      stopped = undefined;
+    } finally {
+      if (stopped) {
+        try { process.kill(stopped, 'SIGCONT'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
+      await release();
+      if (gateWriter.exitCode === null && gateWriter.signalCode === null) gateWriter.kill();
+      await Promise.allSettled([done, later]);
+    }
+  });
+
+test('a stale publisher keeps the ref update it already made and completes the frozen packet once',
+  { skip: process.platform !== 'linux' || !hasFlock, timeout: 15_000 }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const base = git('rev-parse', 'HEAD');
+    const subject = 'recover after the successful ref update';
+    const patch = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    const preload = join(repo, 'stop-after-update.mjs');
+    await writeFile(join(repo, 'committed.txt'), 'already published\n');
+    git('add', '--', 'committed.txt');
+    const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', subject);
+    await writeFile(patch, git('diff', '--binary', base, candidate) + '\n');
+    await writeFile(message, subject + '\n');
+    const ledger = join(repo, '.project/tmp/commit-tree-gate');
+    await mkdir(ledger, { recursive: true });
+    await writeFile(join(ledger, 'holds.jsonl'), JSON.stringify({ hold: { elapsedMs: 1800 } }) + '\n');
+    // Suspend the gate's fixture worker immediately after Git updates the ref.
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const exec = childProcess.execFileSync;
+      childProcess.execFileSync = function(command, args, options) {
+        const result = exec(command, args, options);
+        if (command === 'git' && args[0] === 'update-ref' && args[1] === '-m'
+          && process.argv.includes('--writer-attempt')) process.kill(process.pid, 'SIGSTOP');
+        return result;
+      };
+      syncBuiltinESMExports();
+    `);
+    const supervisor = spawn(process.execPath, ['--import', preload, gate, '--candidate=' + candidate,
+      '--ref=' + git('symbolic-ref', 'HEAD'), '--packet=' + patch, '--message=' + message], {
+      cwd: repo, env: { ...process.env, P03_CP_PREPARE_OFF_QUEUE: 'false' }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    for (const stream of [supervisor.stdout, supervisor.stderr]) stream.on('data', chunk => { output += chunk; });
+    const done = once(supervisor, 'close');
+    t.after(async () => {
+      if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill('SIGKILL');
+      await done;
+    });
+    assert.equal((await done)[0], 0, output);
+    assert.match(output, /heartbeat expired.+publication/u);
+    assert.equal((output.match(/^COMMITTED /gmu) ?? []).length, 1, output);
+    assert.equal(git('rev-list', '--count', base + '..HEAD'), '1');
+    assert.equal(git('show', 'HEAD:committed.txt'), 'already published');
+  });
