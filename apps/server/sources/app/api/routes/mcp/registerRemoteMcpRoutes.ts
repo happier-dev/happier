@@ -39,9 +39,9 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protoco
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { db } from "@/storage/db";
 
+import { admitHeadlessAction } from "../actions/headlessActionAdmission";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
     formatRemoteMcpWwwAuthenticateHeader,
@@ -388,24 +388,15 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
     }
 
-    const homeDomainResult = await tryExecuteHomeDomainAction(app, request, actionId, args);
-    if (homeDomainResult !== null) {
-        return homeDomainResult;
+    const parsedInput = getActionSpec(actionId).inputSchema.safeParse(args);
+    if (!parsedInput.success) {
+        return formatMcpToolError("invalid_parameters", { details: parsedInput.error.issues });
     }
-
-    const account = await db.account.findUnique({
-        where: { id: principal.accountId },
-        select: { encryptionMode: true },
-    });
-    const accountEncryptionMode = account
-        ? resolveEffectiveAccountEncryptionModeFromAccountRow(account)
-        : null;
-    if (accountEncryptionMode?.status !== "ready") {
-        return formatMcpToolError("account_encryption_mode_unavailable");
-    }
+    const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp" });
+    if (!admission.ok) return formatMcpToolError(admission.errorCode);
     if (
         !isExternalActionRequestVersionAllowedForAccountModeV1({
-            accountEncryptionMode: accountEncryptionMode.mode,
+            accountEncryptionMode: admission.encryptionMode,
             envelopeVersion: 1,
         })
     ) {
@@ -413,6 +404,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             message:
                 "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server.",
         });
+    }
+
+    const homeDomainResult = await tryExecuteHomeDomainAction(app, request, actionId, args);
+    if (homeDomainResult !== null) {
+        return homeDomainResult;
     }
 
     if (!dispatch) {

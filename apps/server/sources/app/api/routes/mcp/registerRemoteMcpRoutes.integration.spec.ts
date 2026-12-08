@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { Server } from "socket.io";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
@@ -14,6 +14,7 @@ import {
     McpServerDiscoverResultSchema,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
 import { auth } from "@/app/auth/auth";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -75,6 +76,72 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    describe("with Home Action routes and no connected Machine", () => {
+        let app: AppFastify;
+        let token: string;
+        let io: Server;
+        let accountId: string;
+
+        beforeEach(async () => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            accountId = account.id;
+            const pat = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Full PAT"),
+            });
+            token = pat.token;
+            io = new Server();
+            app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+            io.attach(app.server);
+            registerSessionDeleteRoute(app);
+            await app.ready();
+        });
+
+        afterEach(async () => {
+            await io.close();
+            await app.close();
+        });
+
+        async function call(actionId: string, input: Readonly<Record<string, unknown>>) {
+            const response = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "tools/call",
+                    params: { name: findMcpToolNameForActionId(actionId), arguments: input },
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            const { result } = response.json();
+            return { isError: result.isError, value: JSON.parse(result.content[0].text) };
+        }
+
+        it("requires approval before looking up or deleting a Session", async () => {
+            // No Session exists for this id. A refusal must come from admission, before the effect.
+            expect(await call("session.delete", { sessionId: crypto.randomUUID() })).toMatchObject({
+                isError: true,
+                value: { errorCode: "approval_required" },
+            });
+        });
+
+        it("applies the Account's MCP approval policy before Machine dispatch", async () => {
+            await db.account.update({
+                where: { id: accountId },
+                data: { settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
+                    v: 1, actions: { "session.open": { approvalRequiredSurfaces: ["mcp"] } },
+                } } }) },
+            });
+            expect(await call("session.open", { sessionId: crypto.randomUUID() })).toMatchObject({
+                isError: true,
+                value: { errorCode: "approval_required" },
+            });
+        });
     });
 
     it("serves public SEP-2127 server card at /.well-known/mcp/server-card.json and rejects GET /mcp with 405", async () => {
@@ -673,7 +740,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                                 machineId: "ctrl-allowed",
                                 installationId: "inst-allowed",
                             },
-                            provider: {
+                            contribution: {
                                 pluginId: "acme.compute",
                                 localId: "cloud",
                             },
@@ -683,7 +750,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             expect(allowedCheck.statusCode).toBe(200);
             const allowedCheckBody = allowedCheck.json();
-            expect(allowedCheckBody.result.isError).not.toBe(true);
+            expect(allowedCheckBody.result.isError, allowedCheckBody.result.content[0].text).not.toBe(true);
             expect(dispatchedCalls).toEqual([
                 {
                     actionId: "machines.provisioners.check",
@@ -710,7 +777,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                                 machineId: "ctrl-denied",
                                 installationId: "inst-denied",
                             },
-                            provider: {
+                            contribution: {
                                 pluginId: "acme.compute",
                                 localId: "cloud",
                             },
@@ -740,28 +807,22 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     params: {
                         name: managedAcquireTool,
                         arguments: {
-                            homeId: "home-1",
+                            selection: { kind: "preset", homeId: "home-1", id: "preset-1", revision: 1 },
                             controller: {
                                 machineId: "ctrl-allowed",
                                 installationId: "inst-allowed",
                             },
-                            provider: {
-                                pluginId: "acme.compute",
-                                localId: "cloud",
-                            },
-                            requestId: "req-acquire-1",
                         },
                     },
                 },
             });
             expect(allowedAcquire.statusCode).toBe(200);
             const allowedAcquireBody = allowedAcquire.json();
-            expect(allowedAcquireBody.result.isError).not.toBe(true);
-            expect(dispatchedCalls).toHaveLength(2);
-            expect(dispatchedCalls[1]).toEqual({
-                actionId: "machines.managed.acquire",
-                target: { kind: "machine", machineId: "ctrl-allowed" },
+            expect(allowedAcquireBody.result.isError).toBe(true);
+            expect(JSON.parse(allowedAcquireBody.result.content[0].text)).toMatchObject({
+                errorCode: "approval_required",
             });
+            expect(dispatchedCalls).toHaveLength(1);
         } finally {
             await app.close();
         }
