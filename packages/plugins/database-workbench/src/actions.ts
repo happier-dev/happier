@@ -40,8 +40,7 @@ export type DatabaseActionProducers = Readonly<{
 /** The existing plugin producer supplies handlers; the SDK owns input/result admission. */
 export function createDatabaseActions(producers: DatabaseActionProducers): Record<string, PluginActionDefinition> {
     const actions: Record<string, PluginActionDefinition> = {};
-    const surfacesWithoutMcp = ['ui', 'cli', 'plugin', 'agent'] as const;
-    const common = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: [...surfacesWithoutMcp, 'mcp'] } as const;
+    const common = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'] } as const;
     const accountStorage = producers.useAccountStorage ? { hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID] } : {};
     const exportMetadata = databaseActionMetadata[database.DATABASE_ROWS_EXPORT_ACTION_ID_V1];
     actions[databaseActionLocalIdV1(database.DATABASE_ROWS_EXPORT_ACTION_ID_V1)] = {
@@ -154,7 +153,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
         const actionId = database.DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1;
         const { input: inputSchema, result: resultSchema } = databaseAbi.DatabaseInsightSourceReadSchemasV1;
         actions[databaseActionLocalIdV1(actionId)] = {
-            ...common, ...databaseActionMetadata[actionId], surfaces: surfacesWithoutMcp, inputSchema, resultSchema,
+            ...common, ...databaseActionMetadata[actionId], inputSchema, resultSchema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
                 await readInsightSource(input as ReturnType<typeof inputSchema.parse>, context)),
         };
@@ -163,7 +162,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (dismissFinding) {
         const actionId = database.DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1;
         actions[databaseActionLocalIdV1(actionId)] = {
-            ...common, ...databaseActionMetadata[actionId], surfaces: surfacesWithoutMcp,
+            ...common, ...databaseActionMetadata[actionId],
             inputSchema: databaseAbi.DatabaseFindingDismissInputV1ProtocolSchema,
             resultSchema: databaseAbi.DatabaseFindingDismissResultV1ProtocolSchema,
             run: async (input: JsonValue, context: PluginInvocationContext) =>

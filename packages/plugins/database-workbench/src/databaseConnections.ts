@@ -159,7 +159,7 @@ export const readConnectionSavedSecretAction = {
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration,
     title: 'Save connection for Team', dangerLevel: 'writesRemote',
-    surfaces: ['ui', 'cli', 'plugin', 'agent'],
+    surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Share the database login and its current privileges with the Team?',
         body: 'The Workbench access level governs what you can do in Workbench.',

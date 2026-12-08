@@ -61,6 +61,18 @@ function declarations() {
 }
 
 describe('producer-backed database Action declarations', () => {
+    it('offers every Agent Action to MCP and keeps file download person-only', () => {
+        const actions = workbenchPlugin.manifest.contributes.actions ?? [];
+        expect(actions.filter(action => action.surfaces.includes('agent') && !action.surfaces.includes('mcp'))
+            .map(action => action.id)).toEqual([]);
+        const exportRows = actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_ACTION_ID_V1));
+        const download = actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1));
+        expect(exportRows?.surfaces).toEqual(expect.arrayContaining(['agent', 'mcp']));
+        expect(download).toMatchObject({ personOnly: true });
+        expect(download?.surfaces).not.toContain('agent');
+        expect(download?.surfaces).not.toContain('mcp');
+    });
+
     it('discloses the login privileges only for Team save in the shared confirmation and agent approval model', () => {
         const saveForTeam = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
             entry => entry.id === DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
