@@ -55,7 +55,7 @@ import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
-import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchWorkerRowsTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
+import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchGitWorkerTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
 const TYPECHECK_INCOMPLETE_EXIT = 2;
@@ -1981,7 +1981,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     remoteCommand: command, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
   });
   const workerRows = args.includes('--worker-rows');
-  const capturesRefusal = args.includes('--worker-changed-tests') || args.includes('--worker-prepare-packet');
+  const workerPreparation = args.includes('--worker-prepare-packet');
+  const capturesRefusal = workerPreparation || args.includes('--worker-changed-tests');
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
   const result = await new Promise(resolveResult => {
@@ -1989,7 +1990,11 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
-    const finishProgress = workerRows ? watchWorkerRowsTransport(child, { label: `worker ${worker} ${scope}`, log }) : undefined;
+    const finishProgress = workerRows || workerPreparation
+      ? watchGitWorkerTransport(child, { label: workerPreparation
+        ? `worker ${worker} routed preparation${gateArrival ? ` at arrival ${gateArrival}` : ''}`
+        : `worker ${worker} ${scope}`, log, preparation: workerPreparation })
+      : undefined;
     let refusal;
     if (capturesRefusal) {
       child.stderr.on('data', chunk => process.stderr.write(chunk));
@@ -2556,19 +2561,22 @@ export async function workerPrepareCommitGate(argv, entry) {
   const repo = join(slugState, 'repo.git');
   const pool = join(slugState, `lane-${COHERENCE_LANE}`);
   const runner = resolve(dirname(entry), '../..');
-  return await withExactGateWorktree(pool, async state => {
-    const dependencyEntry = join(dirname(entry), 'commitPackageTypecheck.mjs');
-    const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: toolingTree, entry: dependencyEntry });
-    symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
-    const launcher = join(runner, 'apps/stack/bin/hstack-exec');
-    const child = spawn(launcher, ['--heavyweight-admission', '--class=gate-entry-loads', '--machine=worker',
-      `--repo-dir=${worktree}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs',
-      '--exec-admitted', '--', process.execPath, join(runner, 'scripts/workspaces/commitGate.mjs'), '--worker-prepare-packet'],
-    { cwd: worktree, stdio: 'inherit', env: { ...process.env,
-      HAPPIER_COMMIT_GATE_COMPILE: compileBearing ? '1' : '' } });
-    const [status] = await once(child, 'close');
-    return status ?? 75;
-  });
+  const stopProgress = startWorkerRowsCpuProgress();
+  try {
+    return await withExactGateWorktree(pool, async state => {
+      const dependencyEntry = join(dirname(entry), 'commitPackageTypecheck.mjs');
+      const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: toolingTree, entry: dependencyEntry });
+      symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
+      const launcher = join(runner, 'apps/stack/bin/hstack-exec');
+      const child = spawn(launcher, ['--heavyweight-admission', '--class=gate-entry-loads', '--machine=worker',
+        `--repo-dir=${worktree}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs',
+        '--exec-admitted', '--', process.execPath, join(runner, 'scripts/workspaces/commitGate.mjs'), '--worker-prepare-packet'],
+      { cwd: worktree, stdio: 'inherit', env: { ...process.env,
+        HAPPIER_COMMIT_GATE_COMPILE: compileBearing ? '1' : '' } });
+      const [status] = await once(child, 'close');
+      return status ?? 75;
+    });
+  } finally { stopProgress(); }
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit', workers: selectedWorkers, signal }) {

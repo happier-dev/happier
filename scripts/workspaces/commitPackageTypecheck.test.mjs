@@ -2747,6 +2747,48 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
+for (const progress of [false, true]) {
+  test(`silent routed preparation reports infrastructure failure ${progress ? 'after worker progress stops' : 'without a first heartbeat'}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // Longest one-attempt preparation in the gate ledger, plus file catch-up.
+    const silenceMs = 1_717_609 + 1000;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      kill: signal => child.emit('close', null, signal),
+    });
+    const { promise: started, resolve: start } = Promise.withResolvers();
+    const logs = [];
+    const result = runGitTypecheckWorker({
+      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+      remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPreparationWorker.mjs',
+      args: ['--worker-prepare-packet'], env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: '123' }, request: {},
+      log: message => logs.push(message),
+      spawnWorker: () => { start(); return child; },
+    });
+    try {
+      await started;
+      if (progress) {
+        t.mock.timers.tick(silenceMs - 1);
+        child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tworker CPU +55.36s\n');
+      }
+      t.mock.timers.tick(silenceMs - 1);
+      assert.equal(child.stdin.writableEnded, false, 'the worker gets the full silence window');
+      t.mock.timers.tick(1);
+      assert.equal(child.stdin.writableEnded, true, 'silence closes the worker custody lifeline');
+      assert.match(logs.join('\n'), /worker-preparation-stalled.*123/u);
+      t.mock.timers.tick(180_000);
+      const outcome = await result;
+      assert.equal(outcome.signal, 'SIGKILL');
+      assert.equal(outcome.failure?.code, 'worker-preparation-stalled');
+    } finally {
+      child.stderr.end();
+      child.stdout.end();
+      child.emit('close', 0, null);
+      await result;
+    }
+  });
+}
+
 test('remote worker rows give an active turn time and close only the stalled turn lifeline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const idleWindow = 30 * 60 * 1000;

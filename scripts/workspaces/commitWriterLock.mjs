@@ -126,7 +126,7 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
-  prepareOffQueue, waitForDisk, waitForCompiler, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, preparationMemory,
+  prepareOffQueue, waitForDisk, waitForPreparation, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, preparationMemory,
   stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
   headAlertMs = 5 * 60_000, heartbeat, beforePublish }, run) {
   const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [],
@@ -140,13 +140,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     try { return await waitForDisk(shortage); }
     finally { queueTiming.diskCapacityWaitMs += performance.now() - started; }
   };
+  const needsPreparationRetry = result => waitForPreparation && (result?.compilerUnavailable || result?.preparationUnavailable);
   const prepare = async (action, result) => {
     setStage('preparation');
     result ??= await action();
-    while (result?.diskLow && waitForDisk || result?.compilerUnavailable && waitForCompiler) {
+    while (result?.diskLow && waitForDisk || needsPreparationRetry(result)) {
       if (result.diskLow) await waitOnCapacity(result.diskLow);
       else {
-        await waitForCompiler(result.unavailable);
+        await waitForPreparation(result);
         beforeAdmission?.();
       }
       setStage('preparation');
@@ -497,7 +498,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       if (observedHead && observedHead !== prepared.head) {
         setStage('preparation');
         observed = await refresh(prepared, observedHead, { beforeLock: true });
-        if (observed?.compilerUnavailable && waitForCompiler) {
+        if (needsPreparationRetry(observed)) {
           prepared = await prepare(() => planOnQueue({ writerPriority: true }), observed);
           continue;
         }

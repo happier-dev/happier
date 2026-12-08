@@ -20,6 +20,7 @@ import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
 import { affectsBundledPluginCompile, checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, routesExactCommitWorkToNl3, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
+import { WORKER_PREPARATION_STALLED } from './workerRowsProgress.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMAND_MEMORY_MEASUREMENTS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
@@ -409,7 +410,7 @@ async function proveExactHeadRestoration({ repo, git, breaking, head, tree, repl
   }
   const freshness = await prepareAdmittedPacket({ repo, replayScratchRoot, writerPriority,
     freshnessRepair: { breaking, head, tree } });
-  if (freshness.diskLow) return { diskLow: freshness.diskLow };
+  if (freshness.diskLow || freshness.preparationUnavailable) return freshness;
   if (freshness.freshnessProof) {
     const { name, paths } = freshness.freshnessProof;
     console.error(`commit gate: Restores-HEAD verified ${name} repair: ${paths.join(', ')}`);
@@ -477,7 +478,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
       continue;
     }
     if (proof.unavailable) {
-      console.error(`commit gate: Restores-HEAD compiler proof waiting (${proof.unavailable}); keeping earned arrival`);
+      console.error(`commit gate: Restores-HEAD proof waiting (${proof.unavailable}); keeping earned arrival`);
       await delay(CAPACITY_RETRY_MS);
       continue;
     }
@@ -577,6 +578,9 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
   const result = await workerCommitPreparation({ repo, trees, request, onStdoutLine, toolingTree: headTree,
     staleAgainst: freshnessRepair ? undefined : { head, ref, current } });
   if (result.stale) return { head, timing: {}, unavailable: 'prepared HEAD moved during nl3 admission' };
+  if (result.failure?.code === WORKER_PREPARATION_STALLED) {
+    return { head, timing: {}, unavailable: result.failure.message, preparationUnavailable: true };
+  }
   if (['HSTACK_DISK_UNAVAILABLE', COMMIT_GATE_DISK_LOW].includes(result.refusal?.code)) {
     return { diskLow: result.refusal.detail };
   }
@@ -1027,8 +1031,9 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       preparationMemory, prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
-      waitForCompiler: !dry && (async reason => {
-        console.error(`commit gate: waiting for compiler comparison (${reason}); keeping writer arrival ${arrival}`);
+      waitForPreparation: !dry && (async ({ unavailable, preparationUnavailable }) => {
+        const check = preparationUnavailable ? 'routed preparation' : 'compiler comparison';
+        console.error(`commit gate: waiting for ${check} (${unavailable}); keeping writer arrival ${arrival}`);
         await delay(CAPACITY_RETRY_MS);
       }),
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
@@ -1046,7 +1051,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     if (result.priorityRetry.diskLow) {
       await holdCapacityTicket(result.priorityRetry.diskLow);
     } else {
-      console.error(`commit gate: Restores-HEAD compiler proof waiting (${result.priorityRetry.unavailable}); keeping earned arrival`);
+      console.error(`commit gate: Restores-HEAD proof waiting (${result.priorityRetry.unavailable}); keeping earned arrival`);
       await delay(CAPACITY_RETRY_MS);
     }
   }
@@ -1074,7 +1079,7 @@ const frozenWriterOwners = [
   'commitGateDiskFloor.mjs', 'commitGateStatus.mjs', 'commitSourceSyntax.mjs', 'commitPluginManifests.mjs',
   'commitLockfile.mjs', 'commitProducerClosure.mjs', 'commitPrismaRuntimeImports.mjs',
   'commitExtensionBoundaries.mjs', 'commitImportCycles.mjs', 'commitTreeEntryLoads.mjs',
-  'checkCommitTypeCoherence.mjs', 'commitPackageTypecheck.mjs', 'commitTypeCoherenceDiagnostics.mjs',
+  'checkCommitTypeCoherence.mjs', 'commitPackageTypecheck.mjs', 'commitTypeCoherenceDiagnostics.mjs', 'workerRowsProgress.mjs',
   'distTypeScriptProjectConfig.mjs', 'runCommitTypeCoherenceApi.mjs',
   '../../apps/stack/scripts/utils/proc/admission_client.mjs',
   '../../apps/stack/scripts/utils/proc/admission_memory.mjs',

@@ -43,6 +43,32 @@ async function writerFixture(t, maxSpeculativePreparations) {
   return { repo, git, start };
 }
 
+test('a routed preparation infrastructure refusal retries the existing arrival before a newer writer',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { git, start } = await writerFixture(t, 2);
+    const refused = Promise.withResolvers();
+    const newerPrepared = Promise.withResolvers();
+    let attempts = 0;
+    const older = start(1, undefined, {
+      plan: async () => {
+        if (++attempts === 1) {
+          refused.resolve();
+          const head = git('rev-parse', 'HEAD');
+          return { head, unavailable: 'worker-preparation-stalled', preparationUnavailable: true };
+        }
+        return { head: git('rev-parse', 'HEAD') };
+      },
+      waitForPreparation: () => newerPrepared.promise,
+    });
+    try {
+      await refused.promise;
+      const newer = start(2, () => newerPrepared.resolve());
+      await Promise.all([older, newer]);
+    } finally { newerPrepared.resolve(); }
+    assert.equal(attempts, 2);
+    assert.equal(git('log', '-2', '--format=%s'), 'writer 2\nwriter 1');
+  });
+
 test('three ordinary writers publish in arrival order even when newer writers prepare first',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t);

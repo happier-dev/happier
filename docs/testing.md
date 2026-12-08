@@ -176,6 +176,11 @@ rechecks that its preparation and each preceding packet's overlap evidence
 are disjoint at the exact current parent. Overlapping packets keep their
 publication order.
 
+Routed commit preparation also watches its SSH session for worker output,
+including observed compiler CPU progress. After the measured preparation
+silence window, the gate reports an infrastructure refusal, closes that
+session's custody pipe, and retries the frozen packet at its original arrival.
+
 On Linux, a queued writer records its own PID, process start time, PID
 namespace, and stage in its ticket's `heartbeat` file. The gate uses the
 maximum recorded duration for that stage as its expiry threshold. When a
