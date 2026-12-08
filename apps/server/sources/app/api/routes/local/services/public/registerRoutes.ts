@@ -120,7 +120,7 @@ type RouteRequest = Readonly<{
     body?: unknown;
     userId?: string;
     authAuthority?: "present_user" | "account_automation";
-    authTokenKind?: "account" | "account_directory" | "terminal" | "api_token" | "ephemeral_session_runner";
+    authTokenKind?: import("@happier-dev/protocol/auth/authToken").AuthTokenKind;
     sessionRuntimePrincipal?: SessionAccessAuthentication["sessionRuntimePrincipal"];
     authTokenAuthenticationEvidence?: readonly import("@happier-dev/protocol").AuthTokenAuthenticationEvidenceV1[];
 }>;
@@ -460,12 +460,6 @@ async function handleCreateExposure(
     }
 
     const { data: createRequest } = parsed;
-    if (temporary && (typeof temporary.maxTtlMs !== 'number'
-        || !Number.isSafeInteger(temporary.maxTtlMs) || temporary.maxTtlMs <= 0)) {
-        const failure = resolveLocalServicePublicPreviewCreateFailureV1('invalid_policy');
-        sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
-        return;
-    }
     if (!isLocalServicePublicPreviewCreateConfirmed(createRequest)) {
         sendError(reply, 403, "public_preview_denied", "confirmation_required");
         return;
@@ -497,7 +491,7 @@ async function handleCreateExposure(
                 return;
             }
             reply.code?.(200).send?.(LocalServiceTemporaryPreviewAdmissionV1Schema.parse({ binding,
-                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs) }));
+                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs ?? createRequest.ttlMs) }));
             return;
         }
 

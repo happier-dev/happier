@@ -188,6 +188,7 @@ export const FEATURE_READER_DEFAULTS = {
     sessionsFilteredListingEnabled: { ...ON, ...HOME },
     sessionsBoardEnabled: { ...ON, ...HOME },
     sessionsFollowingEnabled: { ...ON, ...HOME },
+    sessionsReactionsEnabled: { ...ON, ...HOME },
     sessionsConversationsEnabled: { ...ON, ...HOME },
     sessionsUsageLimitRecoveryEnabled: { ...ON, ...HOME },
     machinesTransferDirectPeerEnabled: { ...ON, ...AT_STARTUP },
@@ -282,6 +283,7 @@ export const FEATURE_READER_DEFAULTS = {
     happierCloudHostLinksEnabled: { ...ON, ...HOME },
     happierCloudSuggestEnabled: { ...OFF, ...HOME },
     happierCloudBuiltInContentServicesEnabled: { ...ON, ...HOME },
+
     localServicesEnabled: { ...ON, ...HOME },
     localServicesManagedEnabled: { ...ON, ...HOME },
     localServicesLauncherEnabled: { ...ON, ...HOME },
@@ -315,7 +317,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Longest a public preview stays exposed, in milliseconds. Required before public or temporary previews can be shared.',
+        description: 'Longest a public preview stays exposed, in milliseconds. Unset leaves the protocol limit.',
     },
     localServicesPublicPreviewMaxConcurrentExposures: {
         type: 'int',

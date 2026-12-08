@@ -182,13 +182,13 @@ describe("local services server feature resolver", () => {
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '1', HAPPIER_PUBLIC_SERVER_URL: 'https://app.example.test' };
         const noHost = resolveServerFeaturePayload(env, serverFeatureRegistry);
         expect(readServerEnabledBit(noHost, 'localServices.publicPreview')).toBe(false);
-        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview')).toBe(false);
-        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview.quickTunnel')).toBe(false);
-        const boundedEnv = { ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '3600000' };
-        const boundedNoHost = resolveServerFeaturePayload(boundedEnv, serverFeatureRegistry);
+        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview')).toBe(true);
+        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview.quickTunnel')).toBe(true);
+        const boundedNoHost = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '3600000' }, serverFeatureRegistry);
         expect(readServerEnabledBit(boundedNoHost, 'localServices.temporaryPreview')).toBe(true);
         expect(readServerEnabledBit(boundedNoHost, 'localServices.temporaryPreview.quickTunnel')).toBe(true);
-        const withHost = resolveServerFeaturePayload({ ...boundedEnv, HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test' }, serverFeatureRegistry);
+        expect(boundedNoHost.capabilities.localServices.publicPreview.maxTtlMs).toBe(3_600_000);
+        const withHost = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test' }, serverFeatureRegistry);
         expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview')).toBe(true);
         expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview.quickTunnel')).toBe(false);
         const optedOut = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '0' }, serverFeatureRegistry);

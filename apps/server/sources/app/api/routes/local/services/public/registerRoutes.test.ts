@@ -330,12 +330,14 @@ describe("local service public exposure routes", () => {
         expect(foreign.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'preview_binding_mismatch' });
     });
 
-    it('refuses a temporary public preview when Home has no maximum lifetime', async () => {
+    it('admits a temporary public preview with the requested protocol-bounded lifetime when Home has no maximum lifetime', async () => {
         const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
         const app = createFakeRouteApp();
+        const createExposure = vi.fn();
+        const authorizeSessionAccess = allowSessionAccess();
         registerLocalServicePublicRoutes(app as never, {
             ...publicRouteFixture(), resolvePreview: () => preview,
-            createExposure: vi.fn(), authorizeSessionAccess: allowSessionAccess(),
+            createExposure, authorizeSessionAccess,
             revokeExposure: vi.fn(), validateAccess: vi.fn(),
             featureEnabled: () => false, temporaryAdmission: () => ({}),
         });
@@ -346,8 +348,11 @@ describe("local service public exposure routes", () => {
         } };
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/public')(request, reply);
-        expect(reply.statusCode).toBe(503);
-        expect(reply.send).toHaveBeenCalledWith({ error: 'public_preview_unavailable', reasonCode: 'invalid_policy' });
+        expect(reply.statusCode).toBe(200);
+        expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 120_000,
+            binding: expect.objectContaining({ previewId: preview.previewId, target: preview.target }) }));
+        expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'public_exposure', userId: 'user_1' }));
+        expect(createExposure).not.toHaveBeenCalled();
     });
 
     it("rejects every restricted Runner public-preview control request for a sibling Session before resource lookup", async () => {

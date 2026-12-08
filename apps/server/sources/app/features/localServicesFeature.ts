@@ -124,8 +124,8 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
                     enabled: publicRuntimeReady,
                 },
                 temporaryPreview: {
-                    enabled: featureConfig.publicPreviewEnabled && publicMaxTtlConfigured,
-                    quickTunnel: { enabled: featureConfig.publicPreviewEnabled && publicMaxTtlConfigured && !publicDnsTlsHostModeAvailable },
+                    enabled: featureConfig.publicPreviewEnabled,
+                    quickTunnel: { enabled: featureConfig.publicPreviewEnabled && !publicDnsTlsHostModeAvailable },
                 },
             },
         },
