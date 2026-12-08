@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentCreationDefaultsV1 } from '@happier-dev/deployments';
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createDeploymentBackupConfigureActionForHost, type DeploymentBackupConfigureHost } from './backupConfigure';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
@@ -62,6 +65,35 @@ function fixture() {
 }
 
 describe('backup configure coordinator', () => {
+    it('refuses Cloud Vault assent supplied by an unattended caller before contacting Home or the destination', async () => {
+        const f = fixture();
+        await expect(createDeploymentBackupConfigureActionForHost(f.host)({ ...f.input, intent: 'save',
+            termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+        }, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(f.counts).toMatchObject({ reads: 0, native: 0, saves: 0 });
+    });
+
+    it('continues an MCP Vault request after the account holder approves that exact configuration', async () => {
+        const f = fixture();
+        const configure = createDeploymentBackupConfigureActionForHost(f.host);
+        const input = { ...f.input, intent: 'save' as const, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } };
+        const actionId = DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1;
+        const review = { surface: 'mcp' as const, authority: 'present_user' as const, bypassApprovals: true,
+            runtimeAccountId: 'owner', actionRequestId: 'request', presentUserApproval: {
+                actionId, requestId: 'request', decidingAccountId: 'owner',
+                inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+            } };
+
+        await expect(configure(input, { ...review, runtimeAccountId: 'other' })).resolves
+            .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        await expect(configure({ ...input, intent: 'initializeAndSave' }, review)).resolves
+            .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(f.counts).toMatchObject({ reads: 0, native: 0, saves: 0 });
+        await expect(configure(input, review)).resolves.toMatchObject({ kind: 'configured' });
+        expect(f.counts).toMatchObject({ reads: 1, native: 1, saves: 1 });
+    });
+
     it('refuses an unpublished SQLite dump before native effects or configuration publication', async () => {
         const f = fixture();
         f.environment.content.template = DeploymentEnvironmentTemplateProvenanceV1Schema.parse({

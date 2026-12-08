@@ -1,5 +1,7 @@
 import type { ActionExecutorContext, EnvironmentSecretBindingV1, EnvironmentSecretBindingInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { environmentSecretBindingIdentityV1, isSettledEnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { prepareDeploymentBackupConfigurationV1, prepareDeploymentBackupNotNeededV1 } from '@happier-dev/deployments';
 import { resolveSshKnownHostTrust } from '@happier-dev/cli-common/systemTasks';
@@ -54,6 +56,10 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
         const failure = (code: string) => retainSetupFailure(projectDeploymentFailure(code));
         try {
             if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
+            if ('termsAcceptance' in input && input.termsAcceptance
+                && !hasPresentUserActionConsentV1(DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, input, context)) {
+                return failure('present_user_required');
+            }
             const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
             if (environment.environment.id !== input.environmentId || environment.environment.revision !== input.expectedRevision) {
                 return failure('deployment_conflict');

@@ -2,6 +2,7 @@ import { isPreparedHostedDeploymentActionV1 } from '../deployments/deploymentDep
 import { readRecord } from '../inputs/inputRecords.js';
 import { DECISION_ACTION_IDS } from './actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import type { ActionSpec } from './specs/definition.js';
 
 export const TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS = ['session.user_action.answer'] as const;
@@ -41,6 +42,8 @@ export function requiresPresentUserExecutionAuthorityForActionInputV1(
     || isProjectSetupTrustRequestV1(spec.id, input)
     || isPublicLinkCreationActionV1(spec.id)
     || isLegacyWorkflowConversionInputV1(spec, input)
+    || (spec.id === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
+      && readRecord(input).termsAcceptance !== undefined)
     || isSessionMessageHumanReturnInputV1(spec, input)
     || (Array.isArray(initialDocParticipants) && initialDocParticipants.length > 0)
     || (spec.id === 'session.open' && typeof input === 'object' && input !== null

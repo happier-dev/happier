@@ -85,6 +85,8 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         options: DEPLOYMENT_BACKUP_CONFIGURE_INTENT_OPTIONS_V1 },
       { path: 'configuration', title: 'Destination and included sources', widget: 'json' },
       { path: 'backupBindings', title: 'Backup credential bindings', widget: 'json' },
+      { path: 'termsAcceptance', title: 'Happier Cloud Terms acceptance', widget: 'json',
+        description: 'For first use of Backup Vault, include the current Terms version after the account holder agrees to https://docs.happier.dev/legal/terms.' },
     ] } as const : backup ? { fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
@@ -462,7 +464,8 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     // configuration only correlate the request and read under Technical details.
     ...(backupConfigure ? { approvalPresentation: {
       summary: (input: unknown) => {
-        const intent = readRecord(input).intent;
+        const { intent, termsAcceptance } = readRecord(input);
+        if (termsAcceptance !== undefined) return 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows Happier Backup Vault to store this Environment’s backups.';
         return intent === 'test' ? 'Checks that the backup destination can be reached. Nothing is saved.'
           : intent === 'initializeAndSave' ? 'Creates a backup repository at the destination and saves this Environment’s backup setup.'
           : intent === 'rekeyAndSave' ? 'Re-keys this Environment’s backups and saves the new setup.'
@@ -472,7 +475,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       // The press's own title says which setup action it is; the chosen defaults and configuration plumbing
       // stay under Technical details, while backupBindings stays visible so its Saved Secret names render.
       technicalInputPaths: ['serverId', 'environmentId', 'expectedRevision', 'intent', 'configuration', 'explicit',
-        'destinationSetup'],
+        'destinationSetup', 'termsAcceptance'],
       ...(secretReferenceForField ? { referenceForField: secretReferenceForField } : {}),
     } } : {}),
     inputHints,

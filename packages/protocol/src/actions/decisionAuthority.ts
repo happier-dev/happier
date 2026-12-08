@@ -27,6 +27,21 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
+import type { ActionExecutorContext } from './executor/types.js';
+
+/** Assent comes from the person’s own invocation or the exact request they reviewed. */
+export function hasPresentUserActionConsentV1(actionId: ActionId, input: unknown, context: ActionExecutorContext): boolean {
+  const approval = context.presentUserApproval;
+  if (approval) {
+    return !!context.actionRequestId && !!context.runtimeAccountId
+      && approval.actionId === actionId && approval.requestId === context.actionRequestId
+      && approval.decidingAccountId === context.runtimeAccountId
+      && approval.inputDigest === computeActionInputApprovalDigestV1(actionId, input, context.sessionTargetsV1);
+  }
+  return context.bypassApprovals !== true && (isPresentUserHostInvocation(context)
+    || isHomeAdmittedPresentUserHostInvocation(context, actionId));
+}
 
 /** Safe Session relocation can contain an explicitly chosen workspace-writing effect. */
 export function isActionWorkspaceWriteV1(
