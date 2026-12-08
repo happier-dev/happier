@@ -6612,6 +6612,7 @@ export const fr: TranslationStructure = {
         folderSortMixedDisabledInDateMode: 'L’ordre mélangé des dossiers est disponible en ordre personnalisé.',
         filters: 'Filtres',
         moveToFolder: 'Déplacer vers un dossier',
+        goToProject: 'Aller au projet',
         moveToWorkspaceRoot: 'Racine du workspace',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Déplacer ' + item,

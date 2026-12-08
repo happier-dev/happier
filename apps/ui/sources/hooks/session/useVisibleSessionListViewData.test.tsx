@@ -393,6 +393,78 @@ describe('useVisibleSessionListViewData', () => {
         await hook.unmount();
     });
 
+    describe('home group of a lifted row', () => {
+        const groupA = 'server:server-a:active:project:repo-a';
+        const groupB = 'server:server-a:active:project:repo-b';
+
+        function buildProjectSource(groupKey: string): SessionListViewItem[] {
+            return [
+                { type: 'header', title: 'Active', headerKind: 'active', serverId: 'server-a' },
+                { type: 'header', title: '~/repo', headerKind: 'project', groupKey, section: 'active', serverId: 'server-a' },
+                {
+                    type: 'session',
+                    session: makeRenderableSession('pinned-one', { active: true }),
+                    section: 'active',
+                    groupKey,
+                    groupKind: 'project',
+                    serverId: 'server-a',
+                },
+                {
+                    type: 'session',
+                    session: makeRenderableSession('plain', { active: true }),
+                    section: 'active',
+                    groupKey,
+                    groupKind: 'project',
+                    serverId: 'server-a',
+                },
+            ];
+        }
+
+        function readRow(items: ReadonlyArray<SessionListViewItem> | null, sessionId: string) {
+            return items?.find((item): item is Extract<SessionListViewItem, { type: 'session' }> => (
+                item.type === 'session' && item.session.id === sessionId
+            ));
+        }
+
+        it('keeps the project a pinned session was lifted out of, so the list can still go to it', async () => {
+            sourceData.activeData = buildProjectSource(groupA);
+            sourceData.sessionOrganizationProjection = {
+                ...makeOrganizationProjection({}),
+                pinnedSessionIds: ['pinned-one'],
+            };
+
+            const { useVisibleSessionListViewData } = await import('./useVisibleSessionListViewData');
+            const hook = await renderHook(() => useVisibleSessionListViewData());
+
+            expect(readRow(hook.getCurrent(), 'pinned-one')).toMatchObject({
+                groupKind: 'pinned',
+                section: 'active',
+                homeGroupKey: groupA,
+            });
+            expect(readRow(hook.getCurrent(), 'plain')?.groupKey).toBe(groupA);
+            expect(readRow(hook.getCurrent(), 'plain')?.homeGroupKey).toBeUndefined();
+            await hook.unmount();
+        });
+
+        it('follows the session to its new project when a full refresh regroups equal session payloads', async () => {
+            sourceData.activeData = buildProjectSource(groupA);
+            sourceData.sessionOrganizationProjection = {
+                ...makeOrganizationProjection({}),
+                pinnedSessionIds: ['pinned-one'],
+            };
+            const { useVisibleSessionListViewData } = await import('./useVisibleSessionListViewData');
+            const hook = await renderHook(() => useVisibleSessionListViewData());
+            expect(readRow(hook.getCurrent(), 'pinned-one')?.homeGroupKey).toBe(groupA);
+
+            // Same session payloads in fresh objects, filed under another project.
+            sourceData.activeData = buildProjectSource(groupB);
+            await hook.rerender();
+
+            expect(readRow(hook.getCurrent(), 'pinned-one')?.homeGroupKey).toBe(groupB);
+            await hook.unmount();
+        });
+    });
+
     it('returns a lightweight visible session count that matches hidden-inactive filtering', async () => {
         sourceData.hideInactiveSessions = true;
         sourceData.activeData = [

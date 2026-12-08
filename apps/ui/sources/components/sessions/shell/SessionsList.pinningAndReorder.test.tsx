@@ -726,6 +726,129 @@ describe('SessionsList pinning + per-group ordering', () => {
         );
     });
 
+    describe('going to the project of a session', () => {
+        const pinnedGroupKey = 'pinned-v1';
+        const sectionHeader = (headerKind: 'active' | 'inactive') => ({
+            type: 'header',
+            title: headerKind,
+            headerKind,
+            serverId: 'server_a',
+            serverName: 'Server A',
+        });
+        const projectHeader = (section: 'active' | 'inactive') => ({
+            type: 'header',
+            title: '~/repoA',
+            headerKind: 'project',
+            groupKey: projectGroupKey,
+            section,
+            serverId: 'server_a',
+            serverName: 'Server A',
+        });
+        const sessionRow = (id: string, section: 'active' | 'inactive', placement: Record<string, unknown>) => ({
+            type: 'session',
+            session: { ...sessionA, id, active: section === 'active', presence: section === 'active' ? 'online' : 'offline' },
+            section,
+            serverId: 'server_a',
+            serverName: 'Server A',
+            ...placement,
+        });
+        const inProject = (id: string, section: 'active' | 'inactive') =>
+            sessionRow(id, section, { groupKey: projectGroupKey, groupKind: 'project' });
+        const liftedFrom = (id: string, section: 'active' | 'inactive', homeGroupKey: string) =>
+            sessionRow(id, section, { groupKey: pinnedGroupKey, groupKind: 'pinned', pinned: true, homeGroupKey });
+        const pinnedHeader = { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: pinnedGroupKey };
+
+        function spyOnListScrollToIndex() {
+            const refHandle = expectPresent(virtualizedListHarness.state?.refHandle, 'expected the list ref handle') as {
+                scrollToIndex: (params: unknown) => void;
+            };
+            return vi.spyOn(refHandle, 'scrollToIndex').mockImplementation(() => undefined);
+        }
+
+        async function goToProject(screen: Awaited<ReturnType<typeof renderSessionsList>>, sessionId: string) {
+            const row = expectPresent(findSessionItem(screen, sessionId), `expected ${sessionId} session row`);
+            expect(typeof row.props.onGoToProject).toBe('function');
+            await act(async () => {
+                row.props.onGoToProject();
+            });
+        }
+
+        it('scrolls the list to the project header in the activity section of the row, pinned rows included', async () => {
+            mockVisibleSessionListViewData = [
+                pinnedHeader, // 0
+                liftedFrom('sess_pin_active', 'active', projectGroupKey), // 1
+                liftedFrom('sess_pin_inactive', 'inactive', projectGroupKey), // 2
+                sectionHeader('active'), // 3
+                projectHeader('active'), // 4
+                inProject('sess_in_active', 'active'), // 5
+                sectionHeader('inactive'), // 6
+                projectHeader('inactive'), // 7
+                inProject('sess_in_inactive', 'inactive'), // 8
+            ];
+            const screen = await renderSessionsList();
+            const scrollToIndex = spyOnListScrollToIndex();
+            try {
+                await goToProject(screen, 'sess_pin_active');
+                expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 4, animated: true, viewPosition: 0 });
+
+                await goToProject(screen, 'sess_pin_inactive');
+                expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 7, animated: true, viewPosition: 0 });
+
+                await goToProject(screen, 'sess_in_active');
+                expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 4, animated: true, viewPosition: 0 });
+
+                await goToProject(screen, 'sess_in_inactive');
+                expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 7, animated: true, viewPosition: 0 });
+                expect(scrollToIndex).toHaveBeenCalledTimes(4);
+            } finally {
+                scrollToIndex.mockRestore();
+            }
+        });
+
+        it('offers nothing to go to for rows whose project the list does not show', async () => {
+            mockVisibleSessionListViewData = [
+                pinnedHeader,
+                liftedFrom('sess_orphan', 'active', 'server:server_a:active:project:gone'),
+                { type: 'header', title: 'Today', headerKind: 'date', groupKey, serverId: 'server_a', serverName: 'Server A' },
+                { type: 'session', session: sessionA, groupKey, groupKind: 'date', serverId: 'server_a', serverName: 'Server A' },
+            ];
+
+            const screen = await renderSessionsList();
+
+            expect(expectPresent(findSessionItem(screen, 'sess_orphan'), 'expected the orphaned pinned row').props.onGoToProject)
+                .toBeUndefined();
+            expect(expectPresent(findSessionItem(screen, 'sess_a'), 'expected the date-grouped row').props.onGoToProject)
+                .toBeUndefined();
+        });
+
+        it('dirties the row gate and the rows\' offer exactly when a project header comes or goes', async () => {
+            const pinnedRow = liftedFrom('sess_pin', 'active', projectGroupKey);
+            const activeHeader = sectionHeader('active');
+            const header = projectHeader('active');
+            const projectRow = inProject('sess_in_project', 'active');
+            mockVisibleSessionListViewData = [pinnedHeader, pinnedRow, activeHeader, header, projectRow];
+            const { SessionsList } = await import('./SessionsList');
+            const screen = await renderScreen(<SessionsList />);
+            const baselineExtraData = expectPresent(virtualizedListHarness.state?.props?.extraData, 'expected row extra data');
+            expect(typeof expectPresent(findSessionItem(screen, 'sess_pin'), 'expected the pinned row').props.onGoToProject)
+                .toBe('function');
+
+            // Republishing the same content invalidates no mounted row.
+            mockVisibleSessionListViewData = [...mockVisibleSessionListViewData];
+            await screen.update(<SessionsList />);
+            expect(virtualizedListHarness.state?.props?.extraData).toBe(baselineExtraData);
+
+            // Mounted rows only hear about a project header leaving through the row gate.
+            mockVisibleSessionListViewData = [pinnedHeader, pinnedRow, activeHeader, projectRow];
+            await screen.update(<SessionsList />);
+            expect(virtualizedListHarness.state?.props?.extraData).not.toBe(baselineExtraData);
+            expect(expectPresent(findSessionItem(screen, 'sess_pin'), 'expected the pinned row').props.onGoToProject)
+                .toBeUndefined();
+            expect(expectPresent(findSessionItem(screen, 'sess_in_project'), 'expected the project row').props.onGoToProject)
+                .toBeUndefined();
+        });
+    });
+
     it('renders project headers and keeps path/machine subtitles available on project rows', async () => {
         const sess1 = {
             ...sessionA,

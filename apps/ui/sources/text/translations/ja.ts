@@ -7260,6 +7260,7 @@ localTailscale: {
     folderSortMixedDisabledInDateMode: 'フォルダーの混在順はカスタム順で利用できます。',
     filters: 'フィルター',
     moveToFolder: 'フォルダーへ移動',
+    goToProject: 'プロジェクトへ移動',
     moveToWorkspaceRoot: 'ワークスペースのルート',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

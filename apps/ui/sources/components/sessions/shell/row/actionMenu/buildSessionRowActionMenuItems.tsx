@@ -14,6 +14,7 @@ import {
 import { buildSessionAppearanceColorMenuItem } from '@/components/sessions/shell/appearance/sessionAppearanceColorMenu';
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { t } from '@/text';
+export const SESSION_PROJECT_GO_MENU_ID = 'session.goToProject';
 
 import type { SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -162,6 +163,11 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
         ...(params.leadingItems ?? []),
         ...remainingItems,
         ...(moveToFolderItem ? [moveToFolderItem] : []),
+        ...(params.canGoToProject ? [{
+            id: SESSION_PROJECT_GO_MENU_ID,
+            title: t('sessionsList.goToProject'),
+            icon: <Icon name="folder-open" size={16} color={params.iconColor} />,
+        }] : []),
         ...(params.trailingItems ?? []),
     ];
 }

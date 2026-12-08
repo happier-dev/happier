@@ -72,6 +72,14 @@ for itself when its session is no longer live: it shows **last seen …** under
 the title. A quiet pinned row with nothing under its title is live. Anywhere in
 the list, a session that is not live also has a dimmed avatar or agent logo.
 
+In development builds, a session's menu also offers **Go to project**. It
+scrolls the list to the session's project heading, in **Active** for a live
+session and in **Inactive** for any other, so it is the way from a pinned row
+back to its project. If that section no longer lists the project (for example
+because every live session in it is pinned), it uses the project's other
+heading. When the list shows no heading for the project at all, the action is
+not offered.
+
 Pinned sessions appear during the first paint of a long list rather than after
 you scroll, which is the point of pinning them. Archiving a session removes it
 from the pinned list and gives the pin quota back.

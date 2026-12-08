@@ -6037,6 +6037,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         folderSortMixedDisabledInDateMode: '混合資料夾順序僅在自訂順序中可用。',
         filters: '篩選器',
         moveToFolder: '移動到資料夾',
+        goToProject: '前往專案',
         moveToWorkspaceRoot: '工作區根目錄',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

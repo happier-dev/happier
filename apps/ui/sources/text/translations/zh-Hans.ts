@@ -6787,6 +6787,7 @@ export const zhHans: TranslationStructure = {
     folderSortMixedDisabledInDateMode: '混合文件夹顺序仅在自定义顺序中可用。',
     filters: '筛选器',
     moveToFolder: '移动到文件夹',
+    goToProject: '转到项目',
     moveToWorkspaceRoot: '工作区根目录',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
