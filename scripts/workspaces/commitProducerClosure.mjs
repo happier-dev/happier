@@ -459,6 +459,23 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     visit(source);
     return { source, imports };
   };
+  // Each consumer retains its own producer set. Index substring matches by
+  // demanded member and producer so repeated uses share the same source scan.
+  const memberDemand = new Map();
+  const matchesDirtyMemberDemand = (name, producers) => {
+    let matches = memberDemand.get(name);
+    if (!matches) memberDemand.set(name, matches = new Map());
+    for (const [file, text] of producers) {
+      let contains = matches.get(file);
+      if (contains === undefined) {
+        contains = text.includes(name);
+        matches.set(file, contains);
+      }
+      if (contains) return true;
+    }
+    return false;
+  };
+
   const checkoutText = new Map();
   const checkoutRoot = realpathSync(repo);
   const dirtyText = file => {
@@ -516,7 +533,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     const collect = node => {
       const name = propertyName(node);
       if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
-          && [...dirty.values()].some(text => text.includes(name.text))) probes.set(probeKey(node), name.text);
+          && matchesDirtyMemberDemand(name.text, dirty)) probes.set(probeKey(node), name.text);
       ts.forEachChild(node, collect);
     };
     collect(source);

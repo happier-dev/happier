@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommitGate } from './commitGate.mjs';
-import { createRevisionViewReader } from './commitProducerClosure.mjs';
+import { commitLocalImportClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
 
 async function fixture(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-local-imports-'));
@@ -99,6 +99,34 @@ test('the dirty producer probe batches blobs behind a wide star barrel', async t
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');
+});
+
+test('repeated member demand scans each dirty producer once and retains every stranded consumer', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, 'export const value = { existing: 1 };\n');
+  const base = commit('apps/ui');
+  const consumers = [hook, query];
+  await Promise.all(consumers.map(file => write(file, [
+    "import { value } from './machinePresetsResource.js';",
+    "export const used = [value.added, value['added'], value.existing, value.unknown];",
+  ].join('\n'))));
+  const tree = commit(...consumers);
+  const overlay = 'export const value = { existing: 1, added: 2 };\n';
+  await write(presets, overlay);
+
+  // Count reads of the actual dirty producer rather than using a host-dependent timer.
+  const includes = String.prototype.includes;
+  let scans = 0;
+  let result;
+  String.prototype.includes = function(needle, ...args) {
+    if (String(this) === overlay && needle === 'added') scans++;
+    return includes.call(this, needle, ...args);
+  };
+  try { result = commitLocalImportClosure({ repo, base, tree }); }
+  finally { String.prototype.includes = includes; }
+
+  assert.deepEqual(result.findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from ${presets}`));
+  assert.equal(scans, 1);
 });
 
 test('c456ebb6c75: a new call cannot rely on an import only in the checkout', async t => {
