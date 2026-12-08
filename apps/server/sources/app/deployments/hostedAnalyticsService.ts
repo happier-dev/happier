@@ -11,8 +11,7 @@ import { createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createCli
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
-import { releaseHostedUsageBucketInTx, reserveHostedUsageBucketInTx,
-    settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
+import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
@@ -23,7 +22,7 @@ import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
-const usageTx = { isolationLevel: 'Serializable', transactionClass: 'hostedAnalyticsUsage' } as const;
+const usageTx = { transactionClass: 'hostedAnalyticsUsage' } as const;
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
@@ -168,8 +167,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
             metric: 'analytics_events', period: formatUtcUsagePeriod(now),
         };
-        const reservation = await inTx(async tx => {
-            // The plan admits a batch against the entitlement. The bucket decides remaining monthly capacity.
+        const charged = await inTx(async tx => {
+            // The plan admits a batch against the entitlement. The bucket atomically settles remaining monthly capacity
+            // in one Read Committed write transaction; downstream failure refunds the settled delta.
             const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
                 0, delta, env, now);
             if (!allowance.ok) {
@@ -178,38 +178,30 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             }
             const limit = allowance.allowance.kind === 'unlimited' ? Infinity
                 : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-            const reserved = await reserveHostedUsageBucketInTx(tx, { ...key, accountId, delta, limit, now });
-            return reserved.ok ? undefined : refuse(429, 'hosted_analytics_events_limit', { limit: reserved.limit, current: reserved.used });
+            const settled = await reserveHostedUsageBucketInTx(tx, {
+                ...key, accountId, delta, limit, now, settleImmediately: true,
+            });
+            return settled.ok ? undefined : refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
         }, usageTx);
-        if (reservation) return reservation;
+        if (charged) return charged;
 
-        const settlement = { ...key, accountId, now, reservedDelta: delta };
         let accepted: number;
         try {
             ({ accepted } = await clickhouse.ingest(partition, events));
         } catch {
             try {
-                await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
+                await inTx(tx => releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta, now }), usageTx);
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
             }
             return storeUnavailable;
         }
-        // ClickHouse already persisted the events: retry transient settlement errors and NEVER release
-        // the reservation after a durable write (reserved units remain counted against monthly capacity).
-        let settled = false;
-        for (let attempt = 0; attempt < 3; attempt++) {
+        if (accepted < delta) {
             try {
-                await inTx(tx => settleHostedUsageBucketInTx(tx, { ...settlement, settledDelta: accepted }), usageTx);
-                settled = true;
-                break;
+                await inTx(tx => releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: delta - accepted, now }), usageTx);
             } catch {
-                // Retry transient serialization / DB errors before surfacing 503.
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
             }
-        }
-        if (!settled) {
-            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_settlement_failed' });
-            return refuse(503, 'hosted_analytics_usage_settlement_failed');
         }
         return { status: 200, body: { ok: true, accepted } };
     }

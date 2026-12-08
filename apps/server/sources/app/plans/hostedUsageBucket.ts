@@ -242,3 +242,60 @@ export async function releaseHostedUsageBucketInTx(
 ): Promise<HostedUsageBucketRecord> {
     return await settleHostedUsageBucketInTx(tx, { ...input, settledDelta: 0 });
 }
+
+/**
+ * Refunds previously settled units when downstream durable storage rejects or partially accepts a
+ * single-step (`settleImmediately: true`) batch. Clamps at 0 under `Read Committed` and leaves
+ * erased buckets absent.
+ */
+export async function releaseSettledHostedUsageBucketInTx(
+    tx: Tx,
+    input: Readonly<{
+        ownerKind: 'account' | 'team';
+        ownerId: string;
+        metric: HostedUsageBucketMetric;
+        delta: number;
+        now?: Date;
+        period?: string;
+        accountId?: string;
+    }>,
+): Promise<HostedUsageBucketRecord> {
+    const now = input.now ?? new Date();
+    const period = input.period ?? formatUtcUsagePeriod(now);
+    const delta = Math.max(0, Math.floor(input.delta));
+    const key: HostedUsageBucketKey = {
+        ownerKind: input.ownerKind,
+        ownerId: input.ownerId,
+        period,
+        metric: input.metric,
+    };
+    if (delta === 0) return await readHostedUsageBucketInTx(tx, key);
+
+    const { sql, identifier: id } = storageSql();
+    const updatedCount = await tx.$executeRaw(sql.sql`
+        UPDATE ${id('HostedUsageBucket')}
+        SET ${id('settled')} = CASE WHEN ${id('settled')} > ${delta} THEN ${id('settled')} - ${delta} ELSE 0 END,
+            ${id('updatedAt')} = ${now}
+        WHERE ${id('ownerKind')} = ${key.ownerKind}
+          AND ${id('ownerId')} = ${key.ownerId}
+          AND ${id('period')} = ${key.period}
+          AND ${id('metric')} = ${key.metric}
+          AND ${id('settled')} > 0
+    `);
+
+    if (updatedCount > 0 && input.ownerKind === 'team' && input.accountId) {
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${id('HostedUsageAttribution')}
+            SET ${id('settled')} = CASE WHEN ${id('settled')} > ${delta} THEN ${id('settled')} - ${delta} ELSE 0 END,
+                ${id('updatedAt')} = ${now}
+            WHERE ${id('ownerKind')} = ${key.ownerKind}
+              AND ${id('ownerId')} = ${key.ownerId}
+              AND ${id('period')} = ${key.period}
+              AND ${id('metric')} = ${key.metric}
+              AND ${id('accountId')} = ${input.accountId}
+              AND ${id('settled')} > 0
+        `);
+    }
+
+    return await readHostedUsageBucketInTx(tx, key);
+}

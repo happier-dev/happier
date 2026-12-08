@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import * as artifactStoredContent from '@/app/artifacts/artifactStoredContent';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -241,5 +242,200 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         });
         expect(response.status).toBe(200);
         expect(response.body).toEqual({ ok: true, accepted: 20 });
+    });
+
+    it('verifies non-legacy plain domains without re-opening Artifact blobs and meters ingest in one write transaction', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'Hosted analytics plain domains cost',
+            audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+        const composeDocument = '{"services":{"web":{"image":"nginx:latest"}}}';
+        const envArtifact = await db.artifact.create({
+            data: {
+                id: randomUUID(),
+                accountId: owner.id,
+                kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Prod' }), 'base64'),
+                headerVersion: 1,
+                body: Buffer.from(encodePlainArtifactStoredContent({
+                    body: JSON.stringify(DeploymentEnvironmentContentV1Schema.parse({
+                        name: 'Prod',
+                        retainPreviousDeployments: 1,
+                        bindings: [],
+                        definition: {
+                            kind: 'stored',
+                            contentRevision: 1,
+                            document: composeDocument,
+                            profiles: [],
+                            services: ['web'],
+                            composeDigest: `sha256:${createHash('sha256').update(composeDocument).digest('hex')}`,
+                        },
+                    })),
+                }), 'base64'),
+                bodyVersion: 1,
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+            },
+        });
+        const envRef = { contentArtifactId: envArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const key = `pub_${randomUUID()}`;
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                ...envRef,
+                projectSourceId: source.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                purpose: 'standard',
+                protection: 'nonProduction',
+                deployerMode: 'managers',
+                telemetryEventsEnabled: true,
+                analyticsPublicKeyHash: createHash('sha256').update(key).digest('hex'),
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                ...envRef,
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'plugin',
+                pluginId: 'fixture',
+                contributionLocalId: 'fixture',
+                targetKind: 'service',
+                state: 'configured',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        const hostnames = ['d0.analytics-cost.example.test', 'd1.analytics-cost.example.test', 'd2.analytics-cost.example.test'];
+        const domainRecords: Array<{ domainId: string; artifactId: string }> = [];
+        for (const hostname of hostnames) {
+            const domainArtifact = await db.artifact.create({
+                data: {
+                    id: randomUUID(),
+                    accountId: owner.id,
+                    kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+                    header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'deployment-domain.v1', title: hostname }), 'base64'),
+                    headerVersion: 1,
+                    body: Buffer.from(encodePlainArtifactStoredContent({
+                        body: JSON.stringify({
+                            hostname,
+                            target: { service: 'web', containerPort: 80 },
+                            healthCheck: { path: '/', expectStatus: 200 },
+                        }),
+                    }), 'base64'),
+                    bodyVersion: 1,
+                    dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                },
+            });
+            const domainRef = { contentArtifactId: domainArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const domainId = randomUUID();
+            await db.deploymentDomain.create({
+                data: {
+                    ...domainRef,
+                    id: domainId,
+                    environmentId: environment.id,
+                    targetLinkId: link.id,
+                    state: 'active',
+                    createdByAccountId: owner.id,
+                    capturedPlacements: {
+                        kind: 'provider',
+                        publicHttpsVerified: true,
+                        content: domainRef,
+                        environmentContent: envRef,
+                        targetLinkContent: envRef,
+                        installationPublicKey: 'fixture-key',
+                        placement: {
+                            serverId,
+                            accountId: owner.id,
+                            environmentId: environment.id,
+                            targetLinkId: link.id,
+                            domainId,
+                            controller: { machineId: machine.id, installationId: 'fixture-installation' },
+                            actionOperationId: 'fixture-operation',
+                            requestId: 'fixture-request',
+                        },
+                    },
+                },
+            });
+            domainRecords.push({ domainId, artifactId: domainArtifact.id });
+        }
+
+        const service = createHostedAnalyticsService(process.env);
+        const targetOrigin = `https://${hostnames[1]}`;
+        // Cold preflight initializes the version-keyed plain domain origin cache.
+        const coldPreflight = await service.preflightHostedAnalytics({ key, origin: targetOrigin });
+        expect(coldPreflight.status).toBe(204);
+
+        const openSpy = vi.spyOn(artifactStoredContent, 'openArtifactStoredContentBytes');
+        try {
+            const warmPreflight = await captureSqlTelemetry(() => service.preflightHostedAnalytics({
+                key,
+                origin: targetOrigin,
+            }));
+            expect(warmPreflight.result.status).toBe(204);
+            const preflightBlobOpens = openSpy.mock.calls.length;
+            openSpy.mockClear();
+
+            const events = Array.from({ length: 20 }, (_, i) => ({ id: `plain-evt-${i}`, name: 'pageview', path: `/p/${i}` }));
+            const warmIngest = await captureSqlTelemetry(() => service.ingestHostedAnalyticsEvents({
+                key,
+                origin: targetOrigin,
+                ip: '127.0.0.1',
+                body: { events },
+                privacyOptOut: false,
+            }));
+            expect(warmIngest.result.status).toBe(200);
+            expect(warmIngest.result.body).toEqual({ ok: true, accepted: 20 });
+            const ingestBlobOpens = openSpy.mock.calls.length;
+
+            expect({
+                preflightBlobOpens,
+                preflightTxCount: warmPreflight.summary?.txCount,
+                preflightOrmCount: warmPreflight.summary?.ormCount,
+                ingestBlobOpens,
+                ingestTxCount: warmIngest.summary?.txCount,
+            }).toEqual({
+                preflightBlobOpens: 0,
+                preflightTxCount: 1,
+                preflightOrmCount: 2,
+                ingestBlobOpens: 0,
+                ingestTxCount: 2,
+            });
+        } finally {
+            openSpy.mockRestore();
+        }
+
+        // Cache invalidation: incrementing artifact bodyVersion reflects updated hostname immediately.
+        const updatedHostname = 'd1-updated.analytics-cost.example.test';
+        await db.artifact.update({
+            where: { id: domainRecords[1]!.artifactId },
+            data: {
+                bodyVersion: 2,
+                body: Buffer.from(encodePlainArtifactStoredContent({
+                    body: JSON.stringify({
+                        hostname: updatedHostname,
+                        target: { service: 'web', containerPort: 80 },
+                        healthCheck: { path: '/', expectStatus: 200 },
+                    }),
+                }), 'base64'),
+            },
+        });
+        await db.deploymentDomain.update({
+            where: { id: domainRecords[1]!.domainId },
+            data: { contentBodyVersion: 2 },
+        });
+        expect((await service.preflightHostedAnalytics({ key, origin: targetOrigin })).status).toBe(403);
+        expect((await service.preflightHostedAnalytics({ key, origin: `https://${updatedHostname}` })).status).toBe(204);
+
+        // Live DB state: deactivating the domain immediately revokes the origin.
+        await db.deploymentDomain.update({
+            where: { id: domainRecords[1]!.domainId },
+            data: { state: 'warning' },
+        });
+        expect((await service.preflightHostedAnalytics({ key, origin: `https://${updatedHostname}` })).status).toBe(403);
     });
 });

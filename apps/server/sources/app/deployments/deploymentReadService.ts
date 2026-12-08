@@ -205,6 +205,19 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
         nextCursor: rows.length > limit ? references.at(-1)?.id ?? null : null };
 }
 
+const PLAIN_DOMAIN_ORIGIN_CACHE_MAX_ENTRIES = 4_096;
+const plainDomainOriginCache = new Map<string, string | null>();
+
+function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
+    if (plainDomainOriginCache.has(cacheKey)) {
+        plainDomainOriginCache.delete(cacheKey);
+    } else if (plainDomainOriginCache.size >= PLAIN_DOMAIN_ORIGIN_CACHE_MAX_ENTRIES) {
+        const oldest = plainDomainOriginCache.keys().next().value;
+        if (oldest !== undefined) plainDomainOriginCache.delete(oldest);
+    }
+    plainDomainOriginCache.set(cacheKey, origin);
+}
+
 /** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */
 export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[]) {
     const origins = new Map<string, Set<string>>();
@@ -220,10 +233,10 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                 contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
             select: { id: true, environmentId: true, capturedPlacements: true,
                 contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
-                contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
-                    body: true, bodyVersion: true, dataEncryptionKey: true,
+                contentArtifact: { select: { id: true, headerVersion: true, bodyVersion: true,
                     account: { select: { encryptionMode: true } } } } },
         });
+        const uncachedPlainDomains: Array<{ domain: typeof active[number]; cacheKey: string }> = [];
         for (const domain of active) {
             if (domain.contentArtifact.account.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
@@ -231,19 +244,47 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                     addOrigins(domain.environmentId, legacy);
                 } else {
                     const artifact = domain.contentArtifact;
-                    const mode = 'plain' as const;
-                    const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
-                    const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
-                    const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
-                    if (!header || !body) continue;
-                    const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
-                    const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
-                    if (hostname) addOrigins(domain.environmentId, [`https://${hostname}`]);
+                    if (domain.contentHeaderVersion !== artifact.headerVersion
+                        || domain.contentBodyVersion !== artifact.bodyVersion) continue;
+                    const cacheKey = `${artifact.id}:${artifact.headerVersion}:${artifact.bodyVersion}`;
+                    if (plainDomainOriginCache.has(cacheKey)) {
+                        const cached = plainDomainOriginCache.get(cacheKey);
+                        if (cached) addOrigins(domain.environmentId, [cached]);
+                    } else {
+                        uncachedPlainDomains.push({ domain, cacheKey });
+                    }
                 }
             } else if (domain.contentArtifact.account.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
                 const refs = encryptedDomains.get(domain.environmentId) ?? [];
                 refs.push(deploymentContentReference(domain));
                 encryptedDomains.set(domain.environmentId, refs);
+            }
+        }
+        if (uncachedPlainDomains.length > 0) {
+            const artifactIds = [...new Set(uncachedPlainDomains.map(item => item.domain.contentArtifact.id))];
+            const artifacts = await tx.artifact.findMany({
+                where: { id: { in: artifactIds } },
+                select: { id: true, accountId: true, header: true, headerVersion: true,
+                    body: true, bodyVersion: true, dataEncryptionKey: true },
+            });
+            const artifactsById = new Map(artifacts.map(artifact => [artifact.id, artifact]));
+            for (const { domain, cacheKey } of uncachedPlainDomains) {
+                const artifact = artifactsById.get(domain.contentArtifact.id);
+                if (!artifact || artifact.headerVersion !== domain.contentHeaderVersion
+                    || artifact.bodyVersion !== domain.contentBodyVersion) continue;
+                const mode = 'plain' as const;
+                const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
+                const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
+                const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
+                if (!header || !body) {
+                    rememberPlainDomainOrigin(cacheKey, null);
+                    continue;
+                }
+                const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
+                const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
+                const origin = hostname ? `https://${hostname}` : null;
+                rememberPlainDomainOrigin(cacheKey, origin);
+                if (origin) addOrigins(domain.environmentId, [origin]);
             }
         }
     }

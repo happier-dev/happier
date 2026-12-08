@@ -243,18 +243,18 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(limited.json()).toMatchObject({ code: 'rate_limited' });
     });
 
-    it('commits reservations before ClickHouse, refuses at cap and releases on store failure', async () => {
+    it('commits single-step usage before ClickHouse, refuses at cap and releases on store failure', async () => {
         await start();
         const f = await fixture();
         failInsert = true;
-        onInsert = async () => { expect(await usage(f)).toMatchObject({ reserved: 2, settled: 0 }); };
+        onInsert = async () => { expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 }); };
         const two = [{ name: 'one', actorId }, { name: 'two', actorId }];
         const failed = await ingest(f, { origin }, two);
         expect(failed.statusCode).toBe(503);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
         failInsert = false;
         onInsert = async () => {
-            expect(await usage(f)).toMatchObject({ reserved: 2, settled: 0 });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
             const concurrent = await ingest(f, { origin }, two);
             expect(concurrent.statusCode).toBe(429);
             expect(concurrent.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 2 });
@@ -290,34 +290,23 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 2 } });
     });
 
-    it('retries transient settlement errors and never leaves persisted events unmetered on persistent failure', async () => {
+    it('meters events in a single settle-immediately step without a follow-up settlement transaction', async () => {
         await start();
         const f = await fixture();
         const bucketMod = await import('@/app/plans/hostedUsageBucket');
-        // 1. Transient settlement failure recovers automatically on retry -> 200 and settled: 1.
-        const transientSpy = vi.spyOn(bucketMod, 'settleHostedUsageBucketInTx')
-            .mockRejectedValueOnce(new Error('transient_settlement_db_error'));
+        const settleSpy = vi.spyOn(bucketMod, 'settleHostedUsageBucketInTx');
         try {
-            const recovered = await ingest(f, { origin, 'idempotency-key': 'settle-transient-batch' });
-            expect(recovered.statusCode).toBe(200);
+            const first = await ingest(f, { origin, 'idempotency-key': 'single-step-batch' });
+            expect(first.statusCode).toBe(200);
             expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
-        } finally {
-            transientSpy.mockRestore();
-        }
-        // 2. Persistent settlement failure after ClickHouse write keeps reserved counted (never unmetered cap bypass).
-        const persistentSpy = vi.spyOn(bucketMod, 'settleHostedUsageBucketInTx')
-            .mockRejectedValue(new Error('persistent_settlement_db_error'));
-        try {
-            const failed = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
-            expect(failed.statusCode).toBe(503);
-            expect(failed.json()).toMatchObject({ code: 'hosted_analytics_usage_settlement_failed' });
-            expect(await usage(f)).toMatchObject({ reserved: 1, settled: 1 });
+            expect(settleSpy).not.toHaveBeenCalled();
             // Retry sees the persisted event in ClickHouse and does not double-charge.
-            const retry = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
+            const retry = await ingest(f, { origin, 'idempotency-key': 'single-step-batch' });
             expect(retry.statusCode).toBe(200);
-            expect(await usage(f)).toMatchObject({ reserved: 1, settled: 1 });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+            expect(settleSpy).not.toHaveBeenCalled();
         } finally {
-            persistentSpy.mockRestore();
+            settleSpy.mockRestore();
         }
     });
 
