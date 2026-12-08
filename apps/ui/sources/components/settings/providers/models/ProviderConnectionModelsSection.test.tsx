@@ -342,6 +342,57 @@ describe('ProviderConnectionModelsSection', () => {
             .toBe('Boundary model');
     });
 
+    it('finds a Machine catalog model by a description-only term regardless of case', async () => {
+        const matchingModelId = `model-${MODEL_ROWS_PER_SEGMENT}`;
+        state.models = Array.from({ length: MODEL_ROWS_PER_SEGMENT + 1 }, (_, index): DaemonProviderModelRowV1 => {
+            const id = `model-${index}`;
+            const name = `Model ${index}`;
+            return {
+                id, name, source: 'probe', stale: false, loadState: 'unknown', visibility: 'visible',
+                ...(id === matchingModelId ? { descriptor: { id, name, description: 'Handles multilingual prompts' } } : {}),
+            };
+        });
+        const screen = await renderScreen(<ModelsSectionHost connectionId={connectionId} />);
+
+        await act(async () => {
+            screen.findByTestId('provider-model-manager.filter')!.props.onChangeText('mUlTiLiNgUaL');
+        });
+
+        expect(renderedModelRowCount(screen)).toBe(1);
+        expect(screen.findByTestId(`provider-model-manager.row:${providerModelRowKey(connectionId, matchingModelId)}`)).not.toBeNull();
+    });
+
+    it('finds an Account catalog model with a description and no editor options without a Machine', async () => {
+        await account.reset();
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_anthropic_description',
+            source: { kind: 'contribution', contributionKey: 'happier.agent.claude/anthropic' },
+            role: 'default', displayName: 'Anthropic', displayNameMode: 'automatic',
+            revision: 1, createdAt: 1, updatedAt: 1,
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [saved],
+            manualModelsByConnectionId: { [saved.id]: Array.from({ length: MODEL_ROWS_PER_SEGMENT }, (_, index) => ({
+                id: `manual-${index}`, addedAt: 1,
+            })) },
+        });
+        await account.restore({ accountId: 'account-model-description', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+        const { ProviderConnectionModelsScreen } = await import('./ProviderConnectionModelsScreen');
+        const screen = await renderBaseScreen(<ProviderConnectionModelsScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(renderedModelRowCount(screen)).toBeGreaterThan(MODEL_ROWS_PER_SEGMENT));
+
+        await act(async () => {
+            screen.findByTestId('provider-model-manager.filter')!.props.onChangeText('fAsTeSt');
+        });
+
+        expect(renderedModelRowCount(screen)).toBe(1);
+        expect(screen.findByTestId(`provider-model-manager.row:${providerModelRowKey(saved.id, 'claude-haiku-4-5')}`)).not.toBeNull();
+        expect(providerHarness.state.requests).toEqual([]);
+    });
+
     it('keeps the model rows of a large catalog mounted as they are while an unrelated draft changes', async () => {
         await withPopoverWebGlobals(async () => {
             state.models = Array.from({ length: 500 }, (_, index): DaemonProviderModelRowV1 => ({

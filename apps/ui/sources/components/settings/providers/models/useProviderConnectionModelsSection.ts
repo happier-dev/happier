@@ -160,6 +160,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             descriptor: {
                 id: model.id,
                 name: model.name ?? model.id,
+                ...(model.descriptor?.description ? { description: model.descriptor.description } : {}),
                 // The tiers a model declares: the manager names them from the shared descriptor.
                 ...(model.descriptor?.capabilities ? { capabilities: model.descriptor.capabilities } : {}),
                 ...(model.descriptor?.modelOptions ? { modelOptions: model.descriptor.modelOptions } : {}),

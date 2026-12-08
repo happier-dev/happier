@@ -81,8 +81,8 @@ export function projectAccountProviderConnectionModelsV1(input: AccountConnectio
   const { catalog, connection, source } = input;
   return mergeAccountConnectionCatalog(source, readOwnRecordValue(catalog.manualModelsByConnectionId, connection.id)).rows.map(row => ({
     id: row.descriptor.id, name: row.descriptor.name, source: row.sources.manual ? 'manual' : 'static',
-    // Editor operations and reasoning options need exact model facts on Account-only reads too.
-    ...(row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
+    // Account-only reads also carry searchable descriptions and exact model facts for editors.
+    ...(row.descriptor.description || row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
       descriptor: ProviderModelDescriptorV1Schema.parse(projectProviderModelGenerationSettings(
         row.descriptor, connection.modelSettings?.[row.descriptor.id],
       )),
