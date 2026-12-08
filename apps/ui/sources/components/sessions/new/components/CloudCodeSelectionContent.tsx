@@ -219,7 +219,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                     ...matches.map((match, index) => ({ id: `project-source:${choice.id}:${index}`,
                         label: match.label, subtitle: match.value.source.repository.nameWithOwner,
                         onSelect: () => chooseRepository(match.value) })),
-                    { id: `project-public:${choice.id}`, label: t('projects.sources.useWithoutGitHubAccount'),
+                    { id: `project-public:${choice.id}`, label: t('localServices.row.useWithoutGitHubAccount'),
                         onSelect: () => chooseRepository(choice) },
                 ] };
             },
@@ -272,7 +272,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             const parsed = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(result.result);
             if (!parsed.success || parsed.data.kind !== 'installations') throw new Error('github_app_installation_directory_invalid');
             return { options: parsed.data.installations.map(installation => ({ id: `app-installation:${installation.id}`,
-                label: `${installation.githubOrganizationLogin} · ${installation.owner.kind === 'home' ? t('common.home') : t('agentTeamView.team')}`,
+                label: `${installation.githubOrganizationLogin} · ${installation.owner.kind === 'home' ? t('common.home') : t('tools.agentTeamView.team')}`,
                 openStep: { id: `app-installation:${installation.id}`, title: installation.githubOrganizationLogin,
                     sections: [appRepositoriesSection(installation)] } })) };
         },
