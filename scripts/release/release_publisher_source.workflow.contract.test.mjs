@@ -88,6 +88,6 @@ test('release publishers consume the admitted plan source instead of re-deciding
     assert.equal(publisher.on.workflow_dispatch?.inputs?.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
     assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');
     assert.ok(jobs[name].needs.includes('plan'), `${name} needs its authority producer`);
-    assert.equal(jobs[name].with.promotion_source_ref, '${{ needs.plan.outputs.source_ref }}');
+    assert.equal(jobs[name].with.promotion_source_ref, "${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}");
   }
 });

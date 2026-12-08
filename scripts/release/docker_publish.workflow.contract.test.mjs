@@ -1,3 +1,6 @@
+import { readFileSync as readChannelPlanFile } from 'node:fs';
+import { parse as parseChannelPlan } from 'yaml';
+const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -90,18 +93,18 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   const releaseWorkflow = YAML.parse(release);
   assert.match(release, /publish_docker:/);
   assert.match(release, /publish_cli_binaries:/);
-  assert.match(releaseWorkflow.jobs.plan.outputs.publish_server_runtime_needed, /steps\.bump_plan\.outputs\.publish_server_runtime == 'true'/);
-  assert.match(releaseWorkflow.jobs.publish_server_runtime.if, /needs\.plan\.outputs\.publish_server_runtime_needed == 'true'/);
-  assert.match(releaseWorkflow.jobs.plan.outputs.publish_ui_web_needed, /steps\.bump_plan\.outputs\.publish_ui_web == 'true'/);
-  assert.match(releaseWorkflow.jobs.publish_ui_web.if, /needs\.plan\.outputs\.publish_ui_web_needed == 'true'/);
+  assert.match(channelPlan.outputs.publish_server_runtime_needed, /steps\.bump_plan\.outputs\.publish_server_runtime == 'true'/);
+  assert.match(releaseWorkflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
+  assert.match(channelPlan.outputs.publish_ui_web_needed, /steps\.bump_plan\.outputs\.publish_ui_web == 'true'/);
+  assert.match(releaseWorkflow.jobs.publish_ui_web.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_ui_web_needed == 'true'/);
   assert.match(release, /uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/);
   assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']);
-  assert.match(release, /authorized_sha:\s*\${{\s*needs\.plan\.outputs\.source_sha\s*}}/);
+  assert.match(release, /authorized_sha:\s*\${{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*}}/);
   assert.match(release, /server_version:\s*\${{\s*needs\.publish_server_runtime\.outputs\.version\s*}}/);
   assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
   assert.match(
     releaseWorkflow.jobs.publish_docker.if,
-    /\(needs\.plan\.outputs\.publish_cli_binaries_needed != 'true' \|\| needs\.verify_candidates\.outputs\.cli_verified == 'true'\) && \(needs\.plan\.outputs\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
+    /\(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed != 'true' \|\| needs\.verify_candidates\.outputs\.cli_verified == 'true'\) && \(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
   );
   assert.match(release, /build_relay:/);
   assert.match(release, /build_dev_box:/);

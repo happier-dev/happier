@@ -1,10 +1,11 @@
+import { evaluate as evaluateCondition } from './releaseConditionsTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 
 const { jobs } = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-const evaluate = (expression, needs, environment) => Function('needs', 'inputs', 'always', 'contains', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.*.result', 'Object.values(needs).map(job => job.result)')});`)(needs, { dry_run: false, environment }, () => true, (items, value) => items.includes(value));
+const evaluate = (expression, needs, environment = 'preview') => evaluateCondition(expression, { dry_run: false, resume_run_id: '', environment }, needs);
 function ancestors(id, seen = new Set(), visiting = new Set()) {
   assert.ok(jobs[id], `unknown dependency ${id}`);
   assert.ok(!visiting.has(id), `dependency cycle at ${id}`);

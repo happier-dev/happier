@@ -285,7 +285,7 @@ export async function publishBinaryReleaseMain(options = {}) {
   if (phase !== 'build-candidate' && phase !== 'promote-rolling') await preflightMinisignKey(productSpec, opts);
 
   // Trusted local/reusable caller projects source admission; this is not a proof token.
-  if (phase !== 'promote-rolling' && (runContracts || process.env.HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT !== 'success')) {
+  if (phase !== 'build-candidate' && phase !== 'promote-rolling' && (runContracts || process.env.HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT !== 'success')) {
     run(opts, 'yarn', ['-s', 'test:release:contracts'], {
       cwd: repoRoot,
       env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: embeddedPolicy },

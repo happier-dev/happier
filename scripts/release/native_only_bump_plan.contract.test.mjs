@@ -32,10 +32,10 @@ test('explicit web exclusion is respected for all UI modes', () => {
 });
 
 test('native-only planning output suppresses web publication and deployment; resume consumes admitted web', () => {
-  const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
+  const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8'));
   const inputs = { deploy_targets: 'ui', ui_expo_action: 'native_submit', desktop_mode: 'none', publish_ui_web: true, environment: 'production' };
   const needs = {};
-  const steps = { resolve_resume: { outputs: {} }, bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
+  const steps = { request: { outputs: { request_json: JSON.stringify(inputs) } }, resolve_resume: { outputs: {} }, bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
   const expression = workflow.jobs.plan.outputs.publish_ui_web_needed.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   const selected = Function('needs', 'steps', `return (${expression})`)(needs, steps);
   assert.equal(selected, false);

@@ -185,7 +185,7 @@ test('publisher trust-root admission follows the exact admitted source through r
   for (const job of Object.values(channel.jobs)) {
     if (!publisher.test((job.uses ?? '').split('/').at(-1))) continue;
     assert.equal(job.with.trust_roots_result, '${{ inputs.shared_trust_roots_result }}');
-    assert.equal(job.with.authorized_sha, '${{ needs.plan.outputs.source_sha }}');
+    assert.equal(job.with.authorized_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
   }
   for (const name of readdirSync(workflows).filter(name => publisher.test(name))) {
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));

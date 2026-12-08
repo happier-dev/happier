@@ -50,6 +50,16 @@ on:
       version:
         value: ${{ jobs.prepare.outputs.version }}
     inputs:
+      preparation_only:
+        description: Build unsigned candidates without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of same-run unsigned candidates to finalize
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -141,23 +151,12 @@ jobs:
       - name: Validate publisher inputs
         env:
           CHANNEL: ${{ inputs.channel }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           case "$CHANNEL" in
             stable|preview|dev) ;;
             *) echo "Noncanonical server-runtime workflow channel: $CHANNEL" >&2; exit 1 ;;
           esac
-          if [ -n "$RETRY_VERSION" ] && [ -n "$RESUME_VERSION" ]; then
-            echo "retry_version and resume_version are mutually exclusive." >&2
-            exit 1
-          fi
-          if [[ -n "$RETRY_VERSION" || -n "$RESUME_VERSION" ]] && [[ ! "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "authorized_sha must be a full lowercase 40-character commit SHA for retry or resume." >&2
-            exit 1
-          fi
       - name: Checkout called workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -169,6 +168,14 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Validate same-run unsigned phase inputs
+        env:
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Enforce stable publishing gate
         if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
         run: exit 1
@@ -219,6 +226,7 @@ jobs:
       - name: Resolve authorized release version
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_REPO: ${{ job.workflow_repository }}
@@ -241,6 +249,7 @@ jobs:
           fi
           PHASE=build-candidate
           VERSION_ARGS=()
+          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION"); fi
           if [[ -n "$RETRY_VERSION" ]]; then
             PHASE=promote-rolling
             VERSION_ARGS=(--version "$RETRY_VERSION" --authorized-sha "$AUTHORIZED_SHA")
@@ -256,7 +265,7 @@ jobs:
     needs:
       - trusted_ref_guard
       - prepare
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -311,7 +320,7 @@ jobs:
       - trusted_ref_guard
       - prepare
       - build_candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build_candidate.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (needs.build_candidate.result == 'success' || (inputs.prepared_version != '' && needs.build_candidate.result == 'skipped')) && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     runs-on: macos-15
     timeout-minutes: 240
     environment: release-shared
@@ -445,7 +454,7 @@ jobs:
       - prepare
       - build_candidate
       - finalize_darwin
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build_candidate.result == 'success' && needs.finalize_darwin.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (needs.build_candidate.result == 'success' || (inputs.prepared_version != '' && needs.build_candidate.result == 'skipped')) && needs.finalize_darwin.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release-shared

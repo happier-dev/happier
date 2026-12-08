@@ -1,3 +1,6 @@
+import { readFileSync as readChannelPlanFile } from 'node:fs';
+import { parse as parseChannelPlan } from 'yaml';
+const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -42,7 +45,7 @@ function renderConcurrencyGroup(template, { repository, channel, ref }) {
 
 test('the full hosted release binds one exact candidate SHA and publishes runtime before deploying that exact SHA', () => {
   const release = workflow('release-channel.yml');
-  const candidate = release.jobs.plan;
+  const candidate = channelPlan;
   assert.ok(candidate, 'release workflow must bind the post-promotion candidate source once');
   assert.ok(candidate.outputs.source_sha);
 
@@ -53,11 +56,11 @@ test('the full hosted release binds one exact candidate SHA and publishes runtim
   assert.ok(needs(deploy).includes('promote_server_runtime'));
   assert.equal(
     publisher.with.authorized_sha,
-    '${{ needs.plan.outputs.source_sha }}',
+    "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}",
   );
   assert.equal(
     deploy.with.source_ref,
-    '${{ needs.plan.outputs.source_sha }}',
+    "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}",
   );
 });
 
@@ -269,7 +272,7 @@ for (const [workflowName, leafScript] of [
     const needs = Object.fromEntries(Object.keys(parsed.jobs).map(id => [id, { result: 'success', outputs: {} }]));
     for (const jobName of buildJobs) {
       for (const [retry_version, resume_version, expected] of [['', '', true], ['1.2.3', '', false], ['', '1.2.3', false]]) {
-        assert.equal(Boolean(evaluate(parsed.jobs[jobName].if, { retry_version, resume_version }, needs)), expected,
+        assert.equal(Boolean(evaluate(parsed.jobs[jobName].if, { retry_version, resume_version, preparation_only: false, prepared_version: '' }, needs)), expected,
           `${workflowName} ${jobName} builds only fresh releases`);
       }
     }
@@ -324,7 +327,7 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
   ]) {
     assert.equal(
       release.jobs[jobName].with.authorized_sha,
-      '${{ needs.plan.outputs.source_sha }}',
+      "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}",
       `${jobName} must retain the full release's exact candidate SHA`,
     );
   }
@@ -336,9 +339,9 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
     ['publish-ui-web.yml', 'ui-web-v'],
   ]) {
     const parsed = workflow(workflowName);
-    const firstGuard = parsed.jobs.prepare.steps.find((step) => step.name === 'Validate publisher inputs');
+    const firstGuard = parsed.jobs.prepare.steps.find((step) => step.name === 'Validate same-run unsigned phase inputs');
     assert.equal(firstGuard.env.AUTHORIZED_SHA, '${{ inputs.authorized_sha }}');
-    assert.match(firstGuard.run, /\[\[\s*!\s+"\$AUTHORIZED_SHA"\s+=~\s+\^\[0-9a-f\]\{40\}\$\s*\]\]/);
+    assert.match(firstGuard.run, /node scripts\/pipeline\/release\/lib\/release-arguments\.mjs/);
     const guardEnv = {
       ...process.env,
       CHANNEL: 'dev',
