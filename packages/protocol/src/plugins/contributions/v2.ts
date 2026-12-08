@@ -158,6 +158,7 @@ import {
   PluginSearchProviderContributionV1Schema,
   validatePluginSearchProviderContributionsV1,
 } from './searchProviders.js';
+import { PluginMediaSourceContributionV1Schema, validatePluginMediaSourceContributionsV1 } from './mediaSource.js';
 import {
   PluginComposerAttachmentContributionV1Schema,
 } from './composerAttachments.js';
@@ -429,6 +430,7 @@ export type PluginCoreContributionFamiliesV2 = readonly [
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.daemonDatabases, typeof PluginDaemonDatabaseContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.composerReferences, typeof PluginComposerReferenceProviderContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.searchProviders, typeof PluginSearchProviderContributionV1Schema>,
+  import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.mediaSource, typeof PluginMediaSourceContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.composerAttachments, typeof PluginComposerAttachmentContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.composerControls, typeof PluginComposerControlContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.composerRegions, typeof PluginComposerRegionContributionV1Schema>,
@@ -498,6 +500,7 @@ export const PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2: PluginCoreContributionFamilie
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.daemonDatabases, schema: PluginDaemonDatabaseContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.composerReferences, schema: PluginComposerReferenceProviderContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.searchProviders, schema: PluginSearchProviderContributionV1Schema }),
+  definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.mediaSource, schema: PluginMediaSourceContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.composerAttachments, schema: PluginComposerAttachmentContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.composerControls, schema: PluginComposerControlContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.composerRegions, schema: PluginComposerRegionContributionV1Schema }),
@@ -589,6 +592,7 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
   });
   validatePluginSubjectKindContributionsV1(value, ctx);
   validatePluginSearchProviderContributionsV1(value, ctx);
+  validatePluginMediaSourceContributionsV1(value, ctx);
   validateMachineProvisionerContributionsV1(value, ctx);
   validateAccessProviderContributionsV1(value, ctx);
   validateHealthCheckKindContributionsV1(value, ctx);

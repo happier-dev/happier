@@ -1932,6 +1932,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/contributions/composer-attachments': () => import('../../plugins/contributions/composerAttachments.js'),
     '@happier-dev/protocol/plugins/contributions/composer-reference-candidate-id': () => import('../../plugins/contributions/composerReferenceCandidateIdV1.js'),
     '@happier-dev/protocol/plugins/contributions/composer-reference-providers': () => import('../../plugins/contributions/composerReferenceProviders.js'),
+    '@happier-dev/protocol/plugins/contributions/media-source': () => import('../../plugins/contributions/composerReferenceProviders.js'),
     '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1': () => import('../../plugins/contributions/composerAttachmentRuntimeV1.js'),
     '@happier-dev/protocol/plugins/contributions/composerAttachments': () => import('../../plugins/contributions/composerAttachments.js'),
     '@happier-dev/protocol/plugins/contributions/composerControls': () => import('../../plugins/contributions/composerControls.js'),

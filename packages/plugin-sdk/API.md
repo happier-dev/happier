@@ -245,6 +245,16 @@
 | `.` | `PluginLanguageServerContributionV1` | type | any |
 | `.` | `PluginLocalizedStringV2` | type | any |
 | `.` | `PluginMachineMaterializationRefV1` | type | daemon |
+| `.` | `PluginMediaKindV1` | type | any |
+| `.` | `PluginMediaSourceAcquireInputV1` | type | any |
+| `.` | `PluginMediaSourceAcquireInputV1Schema` | value | any |
+| `.` | `PluginMediaSourceAcquireResultV1` | type | any |
+| `.` | `PluginMediaSourceAcquireResultV1Schema` | value | any |
+| `.` | `PluginMediaSourceContributionV1` | type | any |
+| `.` | `PluginMediaSourceSearchInputV1` | type | any |
+| `.` | `PluginMediaSourceSearchInputV1Schema` | value | any |
+| `.` | `PluginMediaSourceSearchResultV1` | type | any |
+| `.` | `PluginMediaSourceSearchResultV1Schema` | value | any |
 | `.` | `PluginOperationAvailability` | type | any |
 | `.` | `PluginPath` | type | daemon |
 | `.` | `PluginProjectNativeAdapterContributionV1` | type | any |

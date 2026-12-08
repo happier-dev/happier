@@ -915,6 +915,11 @@ export type DefinePluginInput<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['searchProviders']>[number], 'id'>
         >>;
+        /** Search and acquire Actions for the host's media pickers. */
+        mediaSource?: Readonly<Record<
+            PluginContributionLocalId,
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['mediaSource']>[number], 'id'>
+        >>;
         browserTargets?: Readonly<Record<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['browserTargets']>[number], 'id'>
@@ -2396,6 +2401,7 @@ const SESSION_INFO_SECTIONS_ADAPTER = descriptorFamilyAdapter('sessionInfoSectio
 const SESSION_HEADER_ACTIONS_ADAPTER = descriptorFamilyAdapter('sessionHeaderActions');
 const SUBJECT_KINDS_ADAPTER = descriptorFamilyAdapter('subjectKinds');
 const SEARCH_PROVIDERS_ADAPTER = descriptorFamilyAdapter('searchProviders');
+const MEDIA_SOURCE_ADAPTER = descriptorFamilyAdapter('mediaSource');
 const BROWSER_TARGETS_ADAPTER = descriptorFamilyAdapter('browserTargets');
 const BROWSER_ACTIONS_ADAPTER = descriptorFamilyAdapter('browserActions');
 const SETTINGS_ADAPTER = descriptorFamilyAdapter('settings');
@@ -2638,6 +2644,7 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     sessionInfoSections: { classification: 'descriptor-only', authorKey: 'sessionInfoSections', inputShape: 'descriptor', adapter: SESSION_INFO_SECTIONS_ADAPTER },
     sessionHeaderActions: { classification: 'descriptor-only', authorKey: 'sessionHeaderActions', inputShape: 'descriptor', adapter: SESSION_HEADER_ACTIONS_ADAPTER },
     searchProviders: { classification: 'descriptor-only', authorKey: 'searchProviders', inputShape: 'descriptor', adapter: SEARCH_PROVIDERS_ADAPTER },
+    mediaSource: { classification: 'descriptor-only', authorKey: 'mediaSource', inputShape: 'descriptor', adapter: MEDIA_SOURCE_ADAPTER },
     browserTargets: { classification: 'descriptor-only', authorKey: 'browserTargets', inputShape: 'descriptor', adapter: BROWSER_TARGETS_ADAPTER },
     browserActions: { classification: 'descriptor-only', authorKey: 'browserActions', inputShape: 'descriptor', adapter: BROWSER_ACTIONS_ADAPTER },
     settings: { classification: 'descriptor-only', authorKey: 'settings', inputShape: 'descriptor', adapter: SETTINGS_ADAPTER },

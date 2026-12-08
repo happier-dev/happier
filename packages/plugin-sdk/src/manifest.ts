@@ -1,4 +1,5 @@
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
+import type { PluginMediaSourceContributionV1 } from './mediaSource.js';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import type { PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 import type { PluginServiceLaunchEnvironmentContributionV1 } from '@happier-dev/protocol/plugins/contributions/serviceLaunchEnvironments';
@@ -667,6 +668,7 @@ export interface PluginManifest {
     sounds?: readonly PluginSoundContributionV1[];
     themes?: readonly PluginThemeContributionV1[];
     registrySources?: readonly PluginRegistrySourceContributionV1[];
+    mediaSource?: readonly PluginMediaSourceContributionV1[];
     languageServers?: readonly PluginLanguageServerContributionV1[];
     skills?: readonly PluginSkillContributionV1[];
     botTemplates?: readonly PluginBotTemplateContributionV1[];
@@ -809,6 +811,7 @@ export type PluginContributes = Readonly<{
   atmospherePictures: NonNullable<NonNullable<PluginManifest['contributes']>['atmospherePictures']>;
   themes: NonNullable<NonNullable<PluginManifest['contributes']>['themes']>;
   registrySources: NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>;
+  mediaSource: NonNullable<NonNullable<PluginManifest['contributes']>['mediaSource']>;
   languageServers: NonNullable<NonNullable<PluginManifest['contributes']>['languageServers']>;
   skills: NonNullable<NonNullable<PluginManifest['contributes']>['skills']>;
   botTemplates: NonNullable<NonNullable<PluginManifest['contributes']>['botTemplates']>;

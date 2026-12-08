@@ -3,7 +3,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { defineActionSpecs } from './definition.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 } from '../../discussions/actions.js';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
+import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
@@ -18,7 +19,42 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
   } : {}) };
 }
 
-function createDiscussionActionSpecsV1() {
+type DiscussionActionSpecV1<TId extends DiscussionActionIdV1> = PreNormalizedActionSpec & Readonly<{
+  id: TId;
+  inputSchema: DiscussionActionInputSchemasV1[TId];
+  outputSchema: DiscussionActionOutputSchemasV1[TId];
+}>;
+
+export type DiscussionActionSpecsV1 = readonly [
+  DiscussionActionSpecV1<'discussion.second_opinion.start'>,
+  DiscussionActionSpecV1<'discussion.reaction.mutate'>,
+  DiscussionActionSpecV1<'discussion.list'>,
+  DiscussionActionSpecV1<'discussion.get'>,
+  DiscussionActionSpecV1<'discussion.read'>,
+  DiscussionActionSpecV1<'discussion.attachment.read'>,
+  DiscussionActionSpecV1<'discussion.attachment.remove'>,
+  DiscussionActionSpecV1<'discussion.create'>,
+  DiscussionActionSpecV1<'discussion.post'>,
+  DiscussionActionSpecV1<'discussion.rename'>,
+  DiscussionActionSpecV1<'discussion.archive'>,
+  DiscussionActionSpecV1<'discussion.restore'>,
+  DiscussionActionSpecV1<'discussion.read_state.set'>,
+  DiscussionActionSpecV1<'discussion.reply'>,
+  DiscussionActionSpecV1<'discussion.participants.list'>,
+  DiscussionActionSpecV1<'discussion.candidates.list'>,
+  DiscussionActionSpecV1<'discussion.settings.get'>,
+  DiscussionActionSpecV1<'discussion.settings.set'>,
+  DiscussionActionSpecV1<'discussion.invite'>,
+  DiscussionActionSpecV1<'discussion.participant.policy.set'>,
+  DiscussionActionSpecV1<'discussion.participant.remove'>,
+  DiscussionActionSpecV1<'discussion.leave'>,
+  DiscussionActionSpecV1<'discussion.owner.transfer'>,
+  DiscussionActionSpecV1<'discussion.access.grants.list'>,
+  DiscussionActionSpecV1<'discussion.access.grants.set'>,
+  DiscussionActionSpecV1<'discussion.access.grants.remove'>,
+];
+
+function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   const fromChannel = { op: 'eq', path: 'content.externalSource.kind', value: 'channel' } as const;
   // A message reads as its words; only a document proposal keeps the structured value row (audit F11).
   const contentIsDocProposal = { op: 'eq', path: 'content.kind', value: 'doc_edit_proposal' } as const;
@@ -57,6 +93,19 @@ function createDiscussionActionSpecsV1() {
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'second-opinion', 'start'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'discussion.reaction.mutate',
+    title: 'React to a Discussion message',
+    description: 'Add, remove or replace your own reaction on an exact Discussion message.',
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', requiredAuthority: 'present_user',
+    approval: { result: 'none' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reaction.mutate'],
+    outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.reaction.mutate'],
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'errorCode' }],
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.list', executionPlacement: 'account', approval: {result: 'required'},
@@ -558,4 +607,4 @@ function createDiscussionActionSpecsV1() {
 ] as const));
 }
 
-export const DISCUSSION_ACTION_SPECS_V1: ReturnType<typeof createDiscussionActionSpecsV1> = lazyActionSpecArray(createDiscussionActionSpecsV1);
+export const DISCUSSION_ACTION_SPECS_V1: DiscussionActionSpecsV1 = lazyActionSpecArray(createDiscussionActionSpecsV1);

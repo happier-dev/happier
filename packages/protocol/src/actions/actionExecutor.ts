@@ -503,7 +503,7 @@ import {
   AutomationEventActionInputSchemasV1,
 } from '../automations/automationActionSpecsV1.js';
 import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
-import { DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
+import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, DiscussionReplyInputV1Schema,
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
@@ -1353,6 +1353,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     ctx: ActionExecutorContext,
     input: unknown,
   ): Extract<ActionExecuteResult, Readonly<{ ok: false }>> | null {
+    if (spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1) {
+      return isPresentUserHostInvocation(ctx) ? null
+        : { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+    }
     const admission = resolveCredentialActionAdmissionV1({
       spec, authority: resolveHostStampedAuthority(ctx), grant: ctx.externalActionCredential?.grant ?? null,
       surface: ctx.surface, hasExternalCredential: ctx.externalActionCredential !== undefined,

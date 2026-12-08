@@ -19,11 +19,13 @@ import {
   isActionEnabledByActionsSettings,
   setActionApprovalOverride,
 } from './actionSettings.js';
-import { DISCUSSION_ACTION_IDS_V1 } from '../discussions/actionIds.js';
+import { SCOPE_ACTION_IDS } from './scopeActionIdsV1.js';
+import { DISCUSSION_ACTION_IDS_V1, DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/actionIds.js';
 import {
   DISCUSSION_ACTION_INPUT_SCHEMAS_V1,
   DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1,
 } from '../discussions/actions.js';
+import { MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from '../discussions/errors.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../discussions/api.js';
 import { canRequestPresentUserApprovalForActionInputV1, resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 
@@ -50,9 +52,46 @@ const MANAGEMENT_ACTION_IDS = [
 ] as const;
 
 describe('Home Discussion Action catalog rows', () => {
+  it('admits present-user reaction changes and keeps the write out of automation surfaces', () => {
+    const spec = getActionSpec(ActionIdSchema.parse(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1));
+    const target = { discussionId: 'discussion-a', messageId: 'message-a' };
+    const reaction = { kind: 'unicode', emoji: '👍' };
+    const token = 'A'.repeat(43);
+    for (const change of [{ operation: 'add', reaction }, { operation: 'remove', equalityToken: token },
+      { operation: 'replace', reaction, replacesEqualityToken: token }]) {
+      expect(spec.inputSchema.safeParse({ ...target, change }).success).toBe(true);
+    }
+    expect(spec.inputSchema.safeParse({ ...target, change: { operation: 'replace', reaction } }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...target, actorId: 'other', change: { operation: 'add', reaction } }).success).toBe(false);
+    expect(spec.requiredAuthority).toBe('present_user');
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: false, mcp: false, plugin: false, api: false });
+    expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation', grant: null,
+      surface: 'api', hasExternalCredential: true })).toEqual({ ok: false, errorCode: 'present_user_required' });
+    for (const errorCode of MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) {
+      expect(spec.outputSchema?.safeParse({ ok: false, errorCode }).success).toBe(true);
+    }
+  });
+
   it('admits a mounted Discussion host read through the canonical plugin caller policy', () => {
     expect(getActionSpec('discussion.get').pluginCallerPolicy).toEqual({ kind: 'caller' });
   });
+
+  it('refuses a Discussion reaction from an automation caller on the UI surface', async () => {
+    const { createActionExecutor } = await import('./actionExecutor.js');
+    const executor = createActionExecutor({
+      discussionAction: async () => ({ ok: true, reactions: [] }),
+    });
+    const input = {
+      discussionId: 'discussion-a', messageId: 'message-a',
+      change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } },
+    };
+    const context = { surface: 'ui', serverId: 'home', actionCaller: { kind: 'host' } } as const;
+    await expect(executor.execute(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, input, { ...context, authority: 'account_automation' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    await expect(executor.execute(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, input, { ...context, authority: 'present_user' }))
+      .resolves.toMatchObject({ ok: true, result: { ok: true, reactions: [] } });
+  });
+
   it('publishes resource settings through the same family with strict override and inherited reset semantics', () => {
     const get = getActionSpec(ActionIdSchema.parse('discussion.settings.get'));
     const set = getActionSpec(ActionIdSchema.parse('discussion.settings.set'));
@@ -176,6 +215,7 @@ describe('Home Discussion Action catalog rows', () => {
       const spec = getActionSpec(actionId);
       expect(spec.inputSchema, actionId).toBe(DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId]);
       expect(spec.outputSchema, actionId).toBe(DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1[actionId]);
+      if (actionId === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1) continue;
       expect(spec.requiredAuthority, actionId).toBe(
         MANAGEMENT_ACTION_IDS.some(id => id === actionId) ? 'present_user' : 'account_automation',
       );

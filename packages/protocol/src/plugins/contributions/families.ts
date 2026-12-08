@@ -59,6 +59,7 @@ export const PluginContributionFamilyV2Schema = z.enum([
   'daemonDatabases',
   'composerReferences',
   'searchProviders',
+  'mediaSource',
   'composerAttachments',
   'composerControls',
   'composerRegions',

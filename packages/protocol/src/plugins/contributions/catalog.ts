@@ -1,4 +1,5 @@
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from './mediaSource.js';
 import type { z } from '../../zodRuntimePolicy.js';
 export { AccessProviderRefV1Schema, type AccessProviderRefV1 } from './accessProviders.js';
 
@@ -201,6 +202,7 @@ const REFERENCE_RULES: Readonly<Record<string, readonly PluginContributionRefere
   ],
   subjectKinds: [{ field: 'listAction', targetFamily: 'actions' }],
   searchProviders: [{ field: 'action', targetFamily: 'actions' }],
+  mediaSource: PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1.map(field => ({ field, targetFamily: 'actions' })),
   openableContentViewers: [{ field: 'destination', targetFamily: 'ui.views' }],
   webhooks: [{ field: 'handlerAction', targetFamily: 'actions' }],
 });
@@ -268,6 +270,7 @@ const FAMILY_POLICIES = {
   daemonDatabases: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'daemon-database-service', platforms: CLI_PLATFORMS },
   composerReferences: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'composerReferences', registrationHost: 'daemon', consumer: 'composer-reference-host', platforms: ALL_PLATFORMS },
   searchProviders: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, consumer: 'universal-search-host', platforms: ALL_PLATFORMS },
+  mediaSource: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, consumer: 'media-source-host', platforms: ALL_PLATFORMS },
   composerAttachments: { identityField: 'id', disposition: 'reshaped', activationDemand: 'conditional', projectionFamily: 'composerAttachments', allowedRuntimeRegistration: 'composerAttachments', registrationHost: 'daemon', consumer: 'composer-attachment-host', platforms: ALL_PLATFORMS },
   composerControls: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'composerControls', allowedRuntimeRegistration: null, consumer: 'composer-control-host', platforms: ALL_PLATFORMS },
   composerRegions: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'composerRegions', allowedRuntimeRegistration: null, consumer: 'composer-region-host', platforms: ALL_PLATFORMS },

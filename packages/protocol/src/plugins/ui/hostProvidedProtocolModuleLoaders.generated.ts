@@ -1931,6 +1931,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/plugins/contributions/composer-attachments': () => require('@happier-dev/protocol/plugins/contributions/composer-attachments'),
     '@happier-dev/protocol/plugins/contributions/composer-reference-candidate-id': () => require('@happier-dev/protocol/plugins/contributions/composer-reference-candidate-id'),
     '@happier-dev/protocol/plugins/contributions/composer-reference-providers': () => require('@happier-dev/protocol/plugins/contributions/composer-reference-providers'),
+    '@happier-dev/protocol/plugins/contributions/media-source': () => require('@happier-dev/protocol/plugins/contributions/media-source'),
     '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1': () => require('@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1'),
     '@happier-dev/protocol/plugins/contributions/composerAttachments': () => require('@happier-dev/protocol/plugins/contributions/composerAttachments'),
     '@happier-dev/protocol/plugins/contributions/composerControls': () => require('@happier-dev/protocol/plugins/contributions/composerControls'),

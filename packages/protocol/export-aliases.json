@@ -115,6 +115,7 @@
   "./plugins/contributions/composer-attachments": "./src/plugins/contributions/composerAttachments.ts",
   "./plugins/contributions/composer-reference-candidate-id": "./src/plugins/contributions/composerReferenceCandidateIdV1.ts",
   "./plugins/contributions/composer-reference-providers": "./src/plugins/contributions/composerReferenceProviders.ts",
+  "./plugins/contributions/media-source": "./src/plugins/contributions/mediaSource.ts",
   "./plugins/contributions/search-providers": "./src/plugins/contributions/searchProviders.ts",
   "./plugins/contributions/voice": "./src/plugins/contributions/voiceProviders.ts",
   "./plugins/contributions/ui": "./src/plugins/contributions/ui/index.ts",

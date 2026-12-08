@@ -8,6 +8,7 @@ import { PluginUiResourceContentV1Schema } from '../plugins/ui/resourceContent.j
 import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { PluginActionFailureResponseV1Schema } from '../plugins/actions/failureResponse.js';
+import { PluginMediaSourceContributionV1Schema, pluginMediaSourcePresentationId } from '../plugins/contributions/mediaSource.js';
 import { PluginUiResourceLinkV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { PluginUiAppPageRouteAliasesV1Schema } from '../plugins/contributions/ui/routeAliases.js';
 import { PluginUiFailureActionsBindingV1Schema } from '../plugins/contributions/ui/failureActions.js';
@@ -2038,6 +2039,28 @@ const PROJECTED_OPENABLE_CONTENT_VIEWER_FIELDS = new Set([
   'executionOrigin',
 ]);
 
+const PluginMediaSourceEntryShapeV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string(),
+  pluginId: PluginIdSchema,
+  contributionKind: z.literal('mediaSource'),
+  mediaSource: PluginMediaSourceContributionV1Schema,
+}));
+
+function refineMediaSourceEntry(
+  value: z.infer<typeof PluginMediaSourceEntryShapeV1Schema>,
+  context: z.core.$RefinementCtx,
+): void {
+  if (value.id !== pluginMediaSourcePresentationId(value.pluginId, value.mediaSource.id)) {
+    context.addIssue({ code: 'custom', path: ['id'], message: 'Projected media-source id must match its declaration' });
+  }
+}
+
+const PluginDeclaredMediaSourceEntryV1Schema = lazyZodSchema(() =>
+  PluginMediaSourceEntryShapeV1Schema.check(z.superRefine(refineMediaSourceEntry)));
+const PluginProjectedMediaSourceEntryV1Schema = lazyZodSchema(() =>
+  z.extend(PluginMediaSourceEntryShapeV1Schema, { occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema })
+    .check(z.superRefine(refineMediaSourceEntry)));
+
 const PluginSearchProviderEntryShapeV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
   pluginId: PluginIdSchema,
@@ -2257,11 +2280,11 @@ function refineProjectedUiEntry(
     && (value.inputs === undefined || value.inputSchema === undefined || value.sessionInputPath === undefined)) {
     context.addIssue({ code: "custom", path: ['sessionInputPath'], message: 'Session widgets require an exact typed Session input.' });
   }
-  if (value.contributionKind === 'searchProvider') {
+  if (value.contributionKind === 'searchProvider' || value.contributionKind === 'mediaSource') {
     context.addIssue({
       code: "custom",
       path: ['contributionKind'],
-      message: 'Projected search providers must use the closed typed search-provider arm.',
+      message: 'Projected Action-backed providers must use their closed typed arm.',
     });
     return;
   }
@@ -2340,13 +2363,19 @@ export type PluginDeclaredUiEntryV1 = z.infer<typeof PluginDeclaredUiGenericEntr
 // Preserve the descriptive record API; each family still parses through its closed arm.
 export const PluginDeclaredUiEntryV1Schema: z.ZodMiniType<PluginDeclaredUiEntryV1> = lazyZodSchema(() => z.union([
   PluginDeclaredSearchProviderEntryV1Schema,
+  PluginDeclaredMediaSourceEntryV1Schema,
   PluginDeclaredUiGenericEntryV1Schema,
 ]));
 export const PluginDeclaredUiEntriesV1Schema = lazyZodSchema(() => z.record(z.string(), PluginDeclaredUiEntryV1Schema));
 export type PluginDeclaredUiEntriesV1 = z.infer<typeof PluginDeclaredUiEntriesV1Schema>;
 
-const PluginProjectedUiEntryV2Schema = lazyZodSchema(() => z.union([
+const PluginProjectedUiEntryV2Schema: z.ZodMiniUnion<readonly [
+    typeof PluginProjectedSearchProviderEntryV1Schema,
+    typeof PluginProjectedMediaSourceEntryV1Schema,
+    typeof PluginProjectedUiGenericEntryV2Schema,
+]> = lazyZodSchema(() => z.union([
   PluginProjectedSearchProviderEntryV1Schema,
+  PluginProjectedMediaSourceEntryV1Schema,
   PluginProjectedUiGenericEntryV2Schema,
 ]));
 

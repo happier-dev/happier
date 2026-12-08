@@ -23,6 +23,7 @@ import {
 } from './actionIds.js';
 import {
   DiscussionIdSchema,
+  DiscussionMessageIdSchema,
   DiscussionLocalIdSchema,
   DiscussionMessageContentV1Schema,
   DiscussionTitleV1Schema,
@@ -52,12 +53,14 @@ import {
 import { SessionSpawnNewResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
+import { MessageReactionChangeV1Schema, OpenedMessageReactionV1Schema } from '../expressions/reactionsV1.js';
 import { DiscussionAccountParticipantRefV1Schema } from './references.js';
 import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema } from './api.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
 import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
 import { DiscussionMessageRefV1Schema } from './messageRefs.js';
 import {
   DiscussionAccessGrantSetRequestV1Schema,
@@ -275,7 +278,7 @@ export type DiscussionAccessGrantRemoveInputV1 = z.infer<typeof DiscussionAccess
  * the executor reports the row and marks the page `incomplete` rather than
  * interpreting ciphertext as plaintext or silently dropping the discussion.
  */
-export const DiscussionOpenedSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+const createDiscussionOpenedSummaryV1Schema = () => z.strictObject({
   ...z.omit(DiscussionSummaryV1Schema, { titleContent: true, taskKey: true }).shape,
   title: z.nullable(z.string()),
   firstMessage: z.optional(z.nullable(DiscussionOpenedMessageV1Schema)),
@@ -284,22 +287,27 @@ export const DiscussionOpenedSummaryV1Schema = lazyZodSchema(() => z.strictObjec
     /** Null when the original content cannot be opened; absent on older summary responses. */
     content: z.optional(z.nullable(DiscussionMessageContentV1Schema)),
   }).check(z.superRefine(refineDiscussionAccountActor)),
-}));
-export type DiscussionOpenedSummaryV1 = z.infer<typeof DiscussionOpenedSummaryV1Schema>;
+});
+export type DiscussionOpenedSummaryV1 = z.infer<ReturnType<typeof createDiscussionOpenedSummaryV1Schema>>;
+export const DiscussionOpenedSummaryV1Schema: z.ZodMiniType<DiscussionOpenedSummaryV1> =
+  lazyZodSchema(createDiscussionOpenedSummaryV1Schema);
 
-export const DiscussionOpenedMessageV1Schema = lazyZodSchema(() => z.strictObject({
+const createDiscussionOpenedMessageV1Schema = () => z.strictObject({
   ...DiscussionMessageV1Schema.shape,
   messageRef: DiscussionMessageRefV1Schema,
   /** `null` when this viewer could not open the row; never a plaintext guess. */
   content: z.nullable(DiscussionMessageContentV1Schema),
+  reactions: z.optional(z.array(OpenedMessageReactionV1Schema)),
 }).check(
   z.superRefine(refineDiscussionAccountActor),
   z.refine(message => message.messageRef.messageId === message.id
     && message.messageRef.discussion.discussionId === message.discussionId, {
     path: ['messageRef'], message: 'Committed reference must identify this Discussion message',
   }),
-));
-export type DiscussionOpenedMessageV1 = z.infer<typeof DiscussionOpenedMessageV1Schema>;
+);
+export type DiscussionOpenedMessageV1 = z.infer<ReturnType<typeof createDiscussionOpenedMessageV1Schema>>;
+export const DiscussionOpenedMessageV1Schema: z.ZodMiniType<DiscussionOpenedMessageV1> =
+  lazyZodSchema(createDiscussionOpenedMessageV1Schema);
 
 // ---------------------------------------------------------------------------
 // Results
@@ -378,19 +386,68 @@ export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(Discu
 })));
 export type DiscussionInviteResultV1 = z.infer<typeof DiscussionInviteResultV1Schema>;
 
-export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
+export const DiscussionPostActionInputV1Schema = lazyZodSchema(() => z.union([
+  DiscussionPostInputV1Schema,
+  DiscussionTargetedPostInputV1Schema,
+]));
+export const DiscussionReplyActionInputV1Schema = lazyZodSchema(() => z.union([
+  DiscussionReplyInputV1Schema,
+  z.safeExtend(DiscussionTargetedPostInputV1Schema, { replyTarget: DiscussionReplyTargetV1Schema }),
+]));
+
+export const DiscussionReactionMutationInputV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionId: DiscussionIdSchema,
+  messageId: DiscussionMessageIdSchema,
+  change: MessageReactionChangeV1Schema,
+}));
+export const DiscussionReactionMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), reactions: z.array(OpenedMessageReactionV1Schema) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum(MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) }),
+]));
+
+export interface DiscussionActionInputSchemasV1 {
+  readonly 'discussion.list': typeof DiscussionListInputV1Schema;
+  readonly 'discussion.get': typeof DiscussionTargetedGetInputV1Schema;
+  readonly 'discussion.settings.get': typeof DiscussionGetInputV1Schema;
+  readonly 'discussion.settings.set': typeof DiscussionSettingsSetInputV1Schema;
+  readonly 'discussion.read': typeof DiscussionTargetedReadInputV1Schema;
+  readonly 'discussion.attachment.read': typeof DiscussionAttachmentReadInputV1Schema;
+  readonly 'discussion.reaction.mutate': typeof DiscussionReactionMutationInputV1Schema;
+  readonly 'discussion.attachment.remove': typeof DiscussionAttachmentReadRequestV1Schema;
+  readonly 'discussion.create': typeof DiscussionCreateInputV1Schema;
+  readonly 'discussion.second_opinion.start': typeof DiscussionSecondOpinionStartInputV1Schema;
+  readonly 'discussion.post': typeof DiscussionPostActionInputV1Schema;
+  readonly 'discussion.reply': typeof DiscussionReplyActionInputV1Schema;
+  readonly 'discussion.pass': typeof DiscussionPassInputV1Schema;
+  readonly 'discussion.rename': typeof DiscussionRenameInputV1Schema;
+  readonly 'discussion.archive': typeof DiscussionLifecycleInputV1Schema;
+  readonly 'discussion.restore': typeof DiscussionLifecycleInputV1Schema;
+  readonly 'discussion.read_state.set': typeof DiscussionReadStateSetInputV1Schema;
+  readonly 'discussion.participants.list': typeof DiscussionGetInputV1Schema;
+  readonly 'discussion.candidates.list': typeof DiscussionCandidatesListInputV1Schema;
+  readonly 'discussion.invite': typeof DiscussionInviteInputV1Schema;
+  readonly 'discussion.participant.remove': typeof DiscussionParticipantRemoveInputV1Schema;
+  readonly 'discussion.participant.policy.set': typeof DiscussionParticipantPolicySetInputV1Schema;
+  readonly 'discussion.leave': typeof DiscussionLeaveInputV1Schema;
+  readonly 'discussion.owner.transfer': typeof DiscussionOwnerTransferInputV1Schema;
+  readonly 'discussion.access.grants.list': typeof DiscussionGetInputV1Schema;
+  readonly 'discussion.access.grants.set': typeof DiscussionAccessGrantSetInputV1Schema;
+  readonly 'discussion.access.grants.remove': typeof DiscussionAccessGrantRemoveInputV1Schema;
+}
+
+export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1: DiscussionActionInputSchemasV1 = Object.freeze({
   'discussion.list': DiscussionListInputV1Schema,
   'discussion.get': DiscussionTargetedGetInputV1Schema,
   'discussion.settings.get': DiscussionGetInputV1Schema,
   'discussion.settings.set': DiscussionSettingsSetInputV1Schema,
   'discussion.read': DiscussionTargetedReadInputV1Schema,
   'discussion.attachment.read': DiscussionAttachmentReadInputV1Schema,
+  'discussion.reaction.mutate': DiscussionReactionMutationInputV1Schema,
   'discussion.attachment.remove': DiscussionAttachmentReadRequestV1Schema,
   'discussion.create': DiscussionCreateInputV1Schema,
   'discussion.second_opinion.start': DiscussionSecondOpinionStartInputV1Schema,
-  'discussion.post': lazyZodSchema(() => z.union([DiscussionPostInputV1Schema, DiscussionTargetedPostInputV1Schema])),
-  'discussion.reply': lazyZodSchema(() => z.union([DiscussionReplyInputV1Schema,
-    z.safeExtend(DiscussionTargetedPostInputV1Schema, { replyTarget: DiscussionReplyTargetV1Schema })])),
+  'discussion.post': DiscussionPostActionInputV1Schema,
+  'discussion.reply': DiscussionReplyActionInputV1Schema,
   'discussion.pass': DiscussionPassInputV1Schema,
   'discussion.rename': DiscussionRenameInputV1Schema,
   'discussion.archive': DiscussionLifecycleInputV1Schema,
@@ -406,15 +463,46 @@ export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
   'discussion.access.grants.list': DiscussionGetInputV1Schema,
   'discussion.access.grants.set': DiscussionAccessGrantSetInputV1Schema,
   'discussion.access.grants.remove': DiscussionAccessGrantRemoveInputV1Schema,
-} as const satisfies Readonly<Record<DiscussionActionIdV1, z.ZodMiniType>>);
+});
 
-export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
+export interface DiscussionActionOutputSchemasV1 {
+  readonly 'discussion.list': typeof DiscussionListResultV1Schema;
+  readonly 'discussion.get': typeof DiscussionDetailsResultV1Schema;
+  readonly 'discussion.settings.get': typeof DiscussionSettingsResponseV1Schema;
+  readonly 'discussion.settings.set': typeof DiscussionSettingsResponseV1Schema;
+  readonly 'discussion.read': typeof DiscussionReadResultV1Schema;
+  readonly 'discussion.attachment.read': typeof DiscussionAttachmentReadResultV1Schema;
+  readonly 'discussion.reaction.mutate': typeof DiscussionReactionMutationResultV1Schema;
+  readonly 'discussion.attachment.remove': typeof DiscussionAttachmentRemovedV1Schema;
+  readonly 'discussion.create': typeof DiscussionCreateResultV1Schema;
+  readonly 'discussion.second_opinion.start': typeof DiscussionSecondOpinionStartResultV1Schema;
+  readonly 'discussion.post': typeof DiscussionPostResultV1Schema;
+  readonly 'discussion.reply': typeof DiscussionPostResultV1Schema;
+  readonly 'discussion.pass': z.ZodMiniType<z.infer<typeof SessionMessageReplyMutationResultV1Schema>>;
+  readonly 'discussion.rename': typeof DiscussionDetailsResultV1Schema;
+  readonly 'discussion.archive': typeof DiscussionDetailsResultV1Schema;
+  readonly 'discussion.restore': typeof DiscussionDetailsResultV1Schema;
+  readonly 'discussion.read_state.set': typeof DiscussionReadStateResultV1Schema;
+  readonly 'discussion.participants.list': typeof DiscussionParticipantsListResponseV1Schema;
+  readonly 'discussion.candidates.list': typeof DiscussionCandidatesListResultV1Schema;
+  readonly 'discussion.invite': typeof DiscussionInviteResultV1Schema;
+  readonly 'discussion.participant.remove': typeof DiscussionRemoveParticipantResponseV1Schema;
+  readonly 'discussion.participant.policy.set': typeof DiscussionAccessGrantMutationResponseV1Schema;
+  readonly 'discussion.leave': typeof DiscussionLeaveResponseV1Schema;
+  readonly 'discussion.owner.transfer': typeof DiscussionAccessGrantMutationResponseV1Schema;
+  readonly 'discussion.access.grants.list': typeof DiscussionAccessGrantsListResponseV1Schema;
+  readonly 'discussion.access.grants.set': typeof DiscussionAccessGrantMutationResponseV1Schema;
+  readonly 'discussion.access.grants.remove': typeof DiscussionAccessGrantMutationResponseV1Schema;
+}
+
+export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1: DiscussionActionOutputSchemasV1 = Object.freeze({
   'discussion.list': DiscussionListResultV1Schema,
   'discussion.get': DiscussionDetailsResultV1Schema,
   'discussion.settings.get': DiscussionSettingsResponseV1Schema,
   'discussion.settings.set': DiscussionSettingsResponseV1Schema,
   'discussion.read': DiscussionReadResultV1Schema,
   'discussion.attachment.read': DiscussionAttachmentReadResultV1Schema,
+  'discussion.reaction.mutate': DiscussionReactionMutationResultV1Schema,
   'discussion.attachment.remove': DiscussionAttachmentRemovedV1Schema,
   'discussion.create': DiscussionCreateResultV1Schema,
   'discussion.second_opinion.start': DiscussionSecondOpinionStartResultV1Schema,
@@ -435,7 +523,7 @@ export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'discussion.access.grants.list': DiscussionAccessGrantsListResponseV1Schema,
   'discussion.access.grants.set': DiscussionAccessGrantMutationResponseV1Schema,
   'discussion.access.grants.remove': DiscussionAccessGrantMutationResponseV1Schema,
-} as const satisfies Readonly<Record<DiscussionActionIdV1, z.ZodMiniType>>);
+});
 
 export type DiscussionActionInputV1ById = Readonly<{
   [TActionId in DiscussionActionIdV1]:

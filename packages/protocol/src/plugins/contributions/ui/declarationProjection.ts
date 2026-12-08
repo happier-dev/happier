@@ -23,6 +23,7 @@ import type {
 import type { PluginContributionIdentityV1 } from '../../contributionIdentity.js';
 import type { PluginOpenableContentViewerContributionV1 } from '../../openableContentViewerV1.js';
 import type { PluginSearchProviderContributionV1 } from '../searchProviders.js';
+import { pluginMediaSourcePresentationId, type PluginMediaSourceContributionV1 } from '../mediaSource.js';
 import type { PluginUiResourceBindingCapabilityV1 } from '../../../daemon/contributionRegistryProjection.js';
 import type { StablePluginDeclarativeModel } from './declarativeModel.js';
 import { createStablePluginDeclarativeModel } from './declarativeModel.js';
@@ -55,6 +56,7 @@ export type PluginUiPresentationRegistryV1 = Readonly<{
     uiTranslationsV2?: readonly ResolvedUiTranslationBundleV2Contribution[];
     openableContentViewers?: readonly DescriptiveContribution<PluginOpenableContentViewerContributionV1>[];
     searchProviders?: readonly DescriptiveContribution<PluginSearchProviderContributionV1>[];
+    mediaSource?: readonly DescriptiveContribution<PluginMediaSourceContributionV1>[];
 }>;
 export type PluginUiProjectedEntryCandidate = Readonly<Record<string, unknown> & {
     id: string;
@@ -886,6 +888,14 @@ export function projectPluginUiPresentationEntriesV1(params: Readonly<{
         });
     }
     const { registry, entriesById } = params;
+    for (const { pluginId, definition } of registry.mediaSource ?? []) {
+        addEntry(entriesById, {
+            id: pluginMediaSourcePresentationId(pluginId, definition.id),
+            pluginId,
+            contributionKind: 'mediaSource',
+            mediaSource: definition,
+        });
+    }
     const declarative = { modelsByRendererKey: params.modelsByRendererKey };
     for (const extension of registry.uiListExtensionsV1 ?? []) {
         const { pluginId, definition } = extension;
@@ -961,6 +971,7 @@ export function projectPluginPortableUiDeclarationsV1(
         uiTranslationsV2: ui.translations.map(definition => ({ pluginId, pluginVersion: manifest.version, definition })),
         openableContentViewers: contributions(manifest.contributes.openableContentViewers ?? []),
         searchProviders: contributions(manifest.contributes.searchProviders ?? []),
+        mediaSource: contributions(manifest.contributes.mediaSource ?? []),
     } satisfies PluginUiPresentationRegistryV1;
     const actions = contributions(manifest.contributes.actions ?? []);
     const destinations = [...registry.uiViewsV2, ...registry.uiSettingsPagesV2].map(entry => entry.identity);

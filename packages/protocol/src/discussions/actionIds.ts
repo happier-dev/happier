@@ -1,5 +1,5 @@
 import { DISCUSSION_ACTION_IDS_V1 } from './idsV1.js';
-export { DISCUSSION_ACTION_IDS_V1 } from './idsV1.js';
+export { DISCUSSION_ACTION_IDS_V1, DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from './idsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 

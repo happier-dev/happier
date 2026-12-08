@@ -99,6 +99,18 @@ export type { PluginSearchItemV1 } from './searchProviders.js';
 export type { PluginSearchProviderContributionV1 } from './searchProviders.js';
 export type { PluginSearchQueryV1 } from './searchProviders.js';
 export type { PluginSearchResultV1 } from './searchProviders.js';
+export {
+    PluginMediaSourceSearchInputV1Schema,
+    PluginMediaSourceSearchResultV1Schema,
+    PluginMediaSourceAcquireInputV1Schema,
+    PluginMediaSourceAcquireResultV1Schema,
+    type PluginMediaKindV1,
+    type PluginMediaSourceContributionV1,
+    type PluginMediaSourceSearchInputV1,
+    type PluginMediaSourceSearchResultV1,
+    type PluginMediaSourceAcquireInputV1,
+    type PluginMediaSourceAcquireResultV1,
+} from './mediaSource.js';
 export type { ComposerReferencesRegistrationApi } from './activation.js';
 export type { ComposerAttachmentRuntime } from './activation.js';
 export type { ComposerAttachmentsRegistrationApi } from './activation.js';
