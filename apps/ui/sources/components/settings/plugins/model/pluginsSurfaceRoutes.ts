@@ -49,7 +49,7 @@ const DETAIL_PATHNAMES = {
 } as const;
 
 export type PluginsHomeView = 'installed' | 'browse';
-export type StoreHomeView = 'discover' | 'installed' | 'updates' | 'kind' | 'search' | 'jobs' | 'job' | 'category';
+export type StoreHomeView = 'discover' | 'installed' | 'updates' | 'mine' | 'kind' | 'search' | 'jobs' | 'job' | 'category';
 
 /** Explicit view context only. Ambiguous or malformed identity never selects an ambient Project. */
 export function readStoreProjectRoute(params: Readonly<Record<string, unknown>>): QualifiedProjectKeyV1 | null {
@@ -195,6 +195,8 @@ export function buildPluginsHomeRoute(host: PluginsSurfaceHost, options?: Readon
     job?: string;
     category?: string;
     catalogSourceId?: string;
+    /** A Community listing's slug in My listings (`view=mine`). */
+    listing?: string;
     project?: QualifiedProjectKeyV1 | null;
     machine?: QualifiedMachineV1 | null;
     browserProfile?: string | null;
@@ -212,6 +214,7 @@ export function buildPluginsHomeRoute(host: PluginsSurfaceHost, options?: Readon
         options?.job ? `job=${encodeURIComponent(options.job)}` : null,
         options?.category ? `category=${encodeURIComponent(options.category)}` : null,
         options?.catalogSourceId ? `catalogSource=${encodeURIComponent(options.catalogSourceId)}` : null,
+        options?.listing ? `listing=${encodeURIComponent(options.listing)}` : null,
         options?.project ? `project=${encodeURIComponent(storeProjectRouteParams(options.project).project!)}` : null,
         options?.machine ? `machine=${encodeURIComponent(storeMachineRouteParams(options.machine).machine!)}` : null,
         options?.browserProfile ? `browserProfile=${encodeURIComponent(options.browserProfile)}` : null,

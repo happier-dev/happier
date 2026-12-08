@@ -28,6 +28,7 @@ const LazyStoreSearchPage = retryableLazy(() => import('./StoreSearchPage').then
 const LazyStoreSoftwarePage = retryableLazy(() => import('./StoreSoftwarePage').then((m) => ({ default: m.StoreSoftwarePage })));
 const LazyInstalledPage = retryableLazy(() => import('./inventory/InstalledPage').then((m) => ({ default: m.InstalledPage })));
 const LazyStoreUpdatesScreen = retryableLazy(() => import('./updates/StoreUpdatesScreen').then((m) => ({ default: m.StoreUpdatesScreen })));
+const LazyStoreMyListingsScreen = retryableLazy(() => import('./community/StoreMyListingsScreen').then((m) => ({ default: m.StoreMyListingsScreen })));
 
 const DIRECTORY_KINDS = STORE_KIND_ORDER.filter(kind => kind !== 'software' && kind !== 'plugin');
 function isDirectoryKind(kind: unknown): kind is StoreDirectoryKind {
@@ -51,6 +52,7 @@ export const StoreScreen = React.memo(function StoreScreen() {
     catalogSource?: string;
     kind?: string;
     plugin?: string;
+    listing?: string;
   }>();
   const { project } = useStoreProjectScope();
   const view = typeof params.view === 'string' ? params.view : undefined;
@@ -75,6 +77,7 @@ export const StoreScreen = React.memo(function StoreScreen() {
   // Installed is every kind Happier manages (S50-UI); Settings → Plugins keeps the plugin-only list.
   } else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
   else if (view === 'updates') page = <LazyStoreUpdatesScreen />;
+  else if (view === 'mine') page = <LazyStoreMyListingsScreen slug={typeof params.listing === 'string' && params.listing ? params.listing : null} />;
   else if (view === 'jobs') {
     page = <StoreJobsPage />;
     hasOwnProjectionDemand = true;

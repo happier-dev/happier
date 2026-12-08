@@ -37,104 +37,13 @@ const { presentInventoryRow } = await import('./inventory/inventoryRows');
 const { readStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { applyPromptLibraryCatalogAcknowledgedRecord, getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { useStoreThemeCardAnatomy } = await import('./storeThemeCardAnatomy');
 const { projectStoreThemeCard } = await import('./catalog/storeThemes');
 const { ThemeMiniaturePreview } = await import('@/components/settings/appearance/ThemeModePreview');
 const { Item } = await import('@/components/ui/lists/Item');
 const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text/i18n');
 await initializeArtifactInventoryDemandHarness();
-
-async function createRegistryThemeListingFixture(options: Readonly<{ failAcquisition?: boolean;
-    beforeDelete?: (signal: AbortSignal | null | undefined) => Promise<void>;
-    licence?: Pick<RegistryThemeListingV1, 'license' | 'licenseKind' | 'licenseUrl'> }> = {}) {
-    const indexUrl = 'https://theme-listing.example.test/index.json';
-    const contentUrl = 'https://theme-listing.example.test/palette.json';
-    const sourceId = deriveMarketplaceSourceId(indexUrl);
-    const includes = (['dark', 'light'] as const).map(mode => ({ key: mode, label: mode, mode }));
-    const preview = includes.map(({ mode }) => ({ mode, canvas: mode === 'dark' ? '#112233' : '#eefaff',
-        raised: '#334455', text: '#ffffff', mutedText: '#aabbcc', accent: '#9988ff', border: '#556677', radius: 'soft' as const }));
-    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
-        disabledSourceIds: [], sources: [{ id: sourceId, title: 'Themes catalog', url: indexUrl,
-            format: 'happier-catalog', kinds: ['theme'], enabled: true, addedAt: 1 }] } }] });
-    const state = { acquisitions: 0, sourceReads: 0, catalogReads: 0, failLight: true,
-        failAcquisition: options.failAcquisition ?? false, catalogVersion: '1.0.0' };
-    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
-        if (url.pathname.startsWith('/v1/artifacts/') && init?.method === 'DELETE') {
-            await options.beforeDelete?.(init.signal);
-        }
-        if (url.pathname.startsWith('/v1/account/entity-rows/prompt-library') && (init?.method ?? 'GET') === 'GET') state.sourceReads++;
-        const config = await catalog.handle(`${url.pathname}${url.search}`, init);
-        if (config) return config;
-        if (url.href === indexUrl) { state.catalogReads++;
-            return Response.json({ source: { id: sourceId, title: 'Themes catalog', sourceUrl: indexUrl, kind: 'user' },
-            freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], picks: [], diagnostics: [], themes: [{ itemId: 'palette',
-                title: 'Palette', version: state.catalogVersion, listing: { includes, preview, license: 'Custom', ...options.licence }, contentUrl }] }); }
-        if (url.href === contentUrl) {
-            state.acquisitions += 1;
-            if (state.failAcquisition) return Response.json({ error: 'unavailable' }, { status: 503 });
-            return Response.json({ themes: includes.map(face => ({ ...face, document: { schemaVersion: 1,
-                id: `palette-${face.key}`, name: face.label, createdAt: '2026-11-16', updatedAt: '2026-11-16',
-                base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} }, assetAppearance: face.mode,
-                css: '[data-surface="sidebar"] { padding: 12px; }' } })) });
-        }
-        if (url.pathname === '/v1/artifacts' && init?.method === 'POST') {
-            const input: unknown = JSON.parse(String(init.body));
-            const encoded = input && typeof input === 'object' ? Reflect.get(input, 'header') : undefined;
-            if (typeof encoded === 'string') {
-                const header = ThemeProfileArtifactHeaderSchema.parse(decodePlainArtifactStoredContent(encoded));
-                if (header.themeSource.kind === 'store' && header.themeSource.contributionId === 'light' && state.failLight) {
-                    return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
-                }
-            }
-        }
-        return null;
-    } });
-    fixture.inventory = [];
-    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
-    fixture.artifactStore = artifacts;
-    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
-    return { sourceId, preview, artifacts, state };
-}
-
-it('ends a Library Try and completes uninstall without an alert when the detail closes mid-request', async () => {
-    const { Modal } = await import('@/modal');
-    const { useThemeActionExecution } = await import('@/components/settings/appearance/themeProfiles/useThemeActionExecution');
-    const deleting = createDeferred<AbortSignal | null | undefined>();
-    const release = createDeferred<void>();
-    onTestFinished(() => { release.resolve(); });
-    const { sourceId, artifacts, state } = await createRegistryThemeListingFixture({ beforeDelete: async signal => {
-        deleting.resolve(signal);
-        await release.promise;
-        signal?.throwIfAborted();
-    } });
-    state.failLight = false;
-    const alert = vi.spyOn(Modal, 'alert');
-    onTestFinished(() => { alert.mockRestore(); });
-    const reference = { type: 'registryItem' as const, kind: 'theme' as const, sourceId, itemId: 'palette' };
-    const listing = <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />;
-    const screen = await renderScreen(<>{listing}<ThemeTryBarHost /></>);
-    const view = () => screen.findAllByType(StoreThemeListing)[0]!.props;
-    await vi.waitFor(() => expect(view().facesState).toBe('ready'));
-    await act(async () => { await view().onTryFace('dark'); });
-    await act(async () => { await view().onInstall(); });
-    await vi.waitFor(() => expect(view().installed).toBe(true));
-    const installed = readThemeLibrarySnapshot(storage.getState().settingsScope!)!.entries.find(entry => entry.mode === 'dark')!;
-    const library = await renderHook(useThemeActionExecution);
-    await act(async () => {
-        const { document } = await library.getCurrent()(THEME_ACTION_IDS.get, { ref: installed.reference, include: ['document'] });
-        await library.getCurrent()(THEME_ACTION_IDS.tryOn, { mode: 'dark', document: document!, origin: { kind: 'editor' } });
-    });
-    expect(screen.findAllByType(ThemeTryBar)[0]?.props.visible).toBe(true);
-    let uninstalling: unknown;
-    await act(async () => { uninstalling = view().onUninstall!(); });
-    const signal = await deleting.promise;
-    await screen.update(<ThemeTryBarHost />);
-    await act(async () => { release.resolve(); await uninstalling; });
-    expect.soft(screen.findAllByType(ThemeTryBar)[0]?.props.visible).toBe(false);
-    expect.soft(artifacts.list()).toHaveLength(0);
-    expect.soft(alert).not.toHaveBeenCalled();
-    expect.soft(signal?.aborted).toBe(false);
-});
 
 it('browses an admitted plugin theme and keeps its reference from the shared Store listing', async () => {
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
@@ -282,6 +191,98 @@ it('keeps Installed themes stable across plugin theme arrivals', async () => {
     expect(installed.getCurrent().rows).toBe(originalRows);
 });
 
+async function createRegistryThemeListingFixture(options: Readonly<{ failAcquisition?: boolean;
+    beforeDelete?: (signal: AbortSignal | null | undefined) => Promise<void>;
+    licence?: Pick<RegistryThemeListingV1, 'license' | 'licenseKind' | 'licenseUrl'> }> = {}) {
+    const indexUrl = 'https://theme-listing.example.test/index.json';
+    const contentUrl = 'https://theme-listing.example.test/palette.json';
+    const sourceId = deriveMarketplaceSourceId(indexUrl);
+    const includes = (['dark', 'light'] as const).map(mode => ({ key: mode, label: mode, mode }));
+    const preview = includes.map(({ mode }) => ({ mode, canvas: mode === 'dark' ? '#112233' : '#eefaff',
+        raised: '#334455', text: '#ffffff', mutedText: '#aabbcc', accent: '#9988ff', border: '#556677', radius: 'soft' as const }));
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
+        disabledSourceIds: [], sources: [{ id: sourceId, title: 'Themes catalog', url: indexUrl,
+            format: 'happier-catalog', kinds: ['theme'], enabled: true, addedAt: 1 }] } }] });
+    const state = { acquisitions: 0, sourceReads: 0, catalogReads: 0, failLight: true,
+        failAcquisition: options.failAcquisition ?? false, catalogVersion: '1.0.0' };
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname.startsWith('/v1/artifacts/') && init?.method === 'DELETE') {
+            await options.beforeDelete?.(init.signal);
+        }
+        if (url.pathname.startsWith('/v1/account/entity-rows/prompt-library') && (init?.method ?? 'GET') === 'GET') state.sourceReads++;
+        const config = await catalog.handle(`${url.pathname}${url.search}`, init);
+        if (config) return config;
+        if (url.href === indexUrl) { state.catalogReads++;
+            return Response.json({ source: { id: sourceId, title: 'Themes catalog', sourceUrl: indexUrl, kind: 'user' },
+            freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], picks: [], diagnostics: [], themes: [{ itemId: 'palette',
+                title: 'Palette', version: state.catalogVersion, listing: { includes, preview, license: 'Custom', ...options.licence }, contentUrl }] }); }
+        if (url.href === contentUrl) {
+            state.acquisitions += 1;
+            if (state.failAcquisition) return Response.json({ error: 'unavailable' }, { status: 503 });
+            return Response.json({ themes: includes.map(face => ({ ...face, document: { schemaVersion: 1,
+                id: `palette-${face.key}`, name: face.label, createdAt: '2026-11-16', updatedAt: '2026-11-16',
+                base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} }, assetAppearance: face.mode,
+                css: '[data-surface="sidebar"] { padding: 12px; }' } })) });
+        }
+        if (url.pathname === '/v1/artifacts' && init?.method === 'POST') {
+            const input: unknown = JSON.parse(String(init.body));
+            const encoded = input && typeof input === 'object' ? Reflect.get(input, 'header') : undefined;
+            if (typeof encoded === 'string') {
+                const header = ThemeProfileArtifactHeaderSchema.parse(decodePlainArtifactStoredContent(encoded));
+                if (header.themeSource.kind === 'store' && header.themeSource.contributionId === 'light' && state.failLight) {
+                    return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                }
+            }
+        }
+        return null;
+    } });
+    fixture.inventory = [];
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = artifacts;
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    return { sourceId, preview, artifacts, state };
+}
+
+it('ends a Library Try and completes uninstall without an alert when the detail closes mid-request', async () => {
+    const { Modal } = await import('@/modal');
+    const { useThemeActionExecution } = await import('@/components/settings/appearance/themeProfiles/useThemeActionExecution');
+    const deleting = createDeferred<AbortSignal | null | undefined>();
+    const release = createDeferred<void>();
+    onTestFinished(() => { release.resolve(); });
+    const { sourceId, artifacts, state } = await createRegistryThemeListingFixture({ beforeDelete: async signal => {
+        deleting.resolve(signal);
+        await release.promise;
+        signal?.throwIfAborted();
+    } });
+    state.failLight = false;
+    const alert = vi.spyOn(Modal, 'alert');
+    onTestFinished(() => { alert.mockRestore(); });
+    const reference = { type: 'registryItem' as const, kind: 'theme' as const, sourceId, itemId: 'palette' };
+    const listing = <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />;
+    const screen = await renderScreen(<>{listing}<ThemeTryBarHost /></>);
+    const view = () => screen.findAllByType(StoreThemeListing)[0]!.props;
+    await vi.waitFor(() => expect(view().facesState).toBe('ready'));
+    await act(async () => { await view().onTryFace('dark'); });
+    await act(async () => { await view().onInstall(); });
+    await vi.waitFor(() => expect(view().installed).toBe(true));
+    const installed = readThemeLibrarySnapshot(storage.getState().settingsScope!)!.entries.find(entry => entry.mode === 'dark')!;
+    const library = await renderHook(useThemeActionExecution);
+    await act(async () => {
+        const { document } = await library.getCurrent()(THEME_ACTION_IDS.get, { ref: installed.reference, include: ['document'] });
+        await library.getCurrent()(THEME_ACTION_IDS.tryOn, { mode: 'dark', document: document!, origin: { kind: 'editor' } });
+    });
+    expect(screen.findAllByType(ThemeTryBar)[0]?.props.visible).toBe(true);
+    let uninstalling: unknown;
+    await act(async () => { uninstalling = view().onUninstall!(); });
+    const signal = await deleting.promise;
+    await screen.update(<ThemeTryBarHost />);
+    await act(async () => { release.resolve(); await uninstalling; });
+    expect.soft(screen.findAllByType(ThemeTryBar)[0]?.props.visible).toBe(false);
+    expect.soft(artifacts.list()).toHaveLength(0);
+    expect.soft(alert).not.toHaveBeenCalled();
+    expect.soft(signal?.aborted).toBe(false);
+});
+
 it.each([
     { name: 'custom licence with its advertised link', licence: { license: 'Custom licence', licenseKind: 'custom' as const,
         licenseUrl: 'https://open-vsx.org/api/monokai/theme-monokai-pro-vscode/2.0.17/file/LICENSE.txt' }, expected: 'Licence personnalisée' },
@@ -344,7 +345,7 @@ it('opens one theme acquisition through the shared listing body and retries Keep
     const view = () => screen.findAllByType<typeof StoreThemeListing>(StoreThemeListing)[0]?.props;
     await vi.waitFor(() => expect(view()?.facesState, view()?.facesError ?? undefined).toBe('ready'));
     expect(state.acquisitions).toBe(1);
-    await vi.waitFor(() => expect(view()?.meta).toContain('Themes catalog'));
+    await waitForHomeGovernance(() => expect(view()?.meta).toContain('Themes catalog'));
     const sourceScope = storage.getState().settingsScope!;
     const sourceSnapshot = getPromptLibraryCatalogValue(sourceScope, 'registry-sources');
     if (!sourceSnapshot.value || typeof sourceSnapshot.revision !== 'number') throw new Error('Expected admitted registry source configuration');

@@ -149,11 +149,11 @@ function dashboardDocument(bindings: WidgetInputBindingsV1 = {}, authored?: Widg
 let servedHome: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 let widgetHomeActive = false;
 function binaryBlobId() { return `00000000-0000-4000-8000-${host.documentVersion.toString(16).padStart(12, '0')}`; }
-function storedArtifact(artifactId: string) {
-    const bytes = new TextEncoder().encode(host.document.body);
+function storedArtifact(artifactId: string, document = host.document) {
+    const bytes = new TextEncoder().encode(document.body);
     const body = host.binaryHtml ? { blobId: binaryBlobId(), mime: ARTIFACT_HTML_BUNDLE_MIME_V1,
-        sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : host.document.body;
-    return { id: artifactId, header: encodePlainArtifactStoredContent(host.document.header),
+        sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : document.body;
+    return { id: artifactId, header: encodePlainArtifactStoredContent(document.header),
         body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: host.documentVersion, bodyVersion: host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: host.ownerAccountId, access: host.access, encryptionMode: 'plain' as const,
@@ -181,6 +181,9 @@ async function serveHome(): Promise<void> {
             if (request.home !== 'home') return undefined;
             if (request.path === '/v3/automations/query' && request.method === 'POST') {
                 host.automationQueries.push(request.body);
+                if (request.body && typeof request.body === 'object' && 'details' in request.body && request.body.details === true) {
+                    return Response.json({ automations: [], nextCursor: null });
+                }
                 const page = host.attachedWorkflowPages.shift();
                 if (page) return Response.json({ automations: [], ...page });
                 return Response.json({ automations: [], attached: host.attachedWorkflows,
@@ -1369,6 +1372,48 @@ describe('DocumentShareSheet', () => {
         expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toBe(`${expected} · v1.2`);
     });
 
+    it('freezes the saved Workflow into Store review only when Community Index is enabled', async () => {
+        vi.useRealTimers();
+        const memberId = 'c0c74514-493d-43e9-9b9d-9f247468a2cb';
+        host.approvalArtifacts.set(memberId, storedArtifact(memberId, {
+            header: { ...WORKFLOW_DOCUMENT.header, definitionId: memberId, metadata: { title: 'Linked steps' } },
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {},
+                blocks: [{ kind: 'step', id: 'linked', document: { text: 'Write linked steps', references: [], attachments: [] } }] } }),
+        }));
+        host.document = { header: { ...WORKFLOW_DOCUMENT.header, definitionId: LINKED_WORKFLOW_ID }, body: JSON.stringify({
+            kind: 'workflow-definition.v1', definition: { version: 1, defaults: { roleId: 'publisher-role' },
+                blocks: [{ kind: 'step', id: 'summarize', document: { text: 'Write a summary', references: [], attachments: [] } },
+                    { kind: 'workflow', id: 'linked', workflowRef: memberId }] },
+        }) };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        const screen = await renderScreen(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="workflow-definition.v1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+        await screen.pressByTestIdAsync('document-share-publish-to-store');
+        await waitForHomeGovernance(() => {
+            expect(modal.alert.mock.lastCall).toBeUndefined();
+            expect(vi.mocked(renderedModalHost.show).mock.lastCall?.[0].props).toMatchObject({
+                scope: { serverId: host.serverId, accountId: 'owner' },
+                publication: { registryKind: 'workflow', payload: { format: 'store-workflow.v1',
+                    definition: { defaults: {}, blocks: [{ document: { text: 'Write a summary' } }, { kind: 'workflow' }] },
+                    members: [{ title: 'Linked steps', definition: { blocks: [{ document: { text: 'Write linked steps' } }] } }] } },
+            });
+        });
+        const published = JSON.stringify(vi.mocked(renderedModalHost.show).mock.lastCall?.[0].props);
+        expect(published).not.toContain('publisher-role');
+        expect(published).not.toContain(memberId);
+        const disabled = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(disabled, 'communityIndex', false)).toBe(true);
+        await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: disabled } }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).toBeNull());
+        await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        await screen.update(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="prompt_doc.v2" />);
+        await flushHookEffects();
+        expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
+    });
+
     it('stages a signed-in template link until the reviewed Share is submitted', async () => {
         const submit = vi.fn(async () => {});
         const screen = await renderScreen(<DocumentShareSheet artifactId="released-template" kind="bot_template.v1"
@@ -1427,6 +1472,23 @@ describe('DocumentShareSheet', () => {
         await answerNativeReview();
         await settle();
         expect(host.publicShare).toBeNull();
+    });
+
+    it.each(['design_work.v1', 'design_system.v1'])('creates a signed-in link for %s and explains that joined people keep access', async kind => {
+        host.document = { header: { kind, title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        expect(screen.getTextContent()).toContain(t('botTemplates.signedInLinkKeepsAccess'));
+        const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
+        await act(async () => { await toggle.props.onValueChange(true); });
+        await settle();
+        expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
+            { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
+        ]);
+        expect(host.publicShare?.audience).toBe('signed_in');
+        expect(screen.getTextContent()).toContain('/share/artifact/');
     });
 
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {
@@ -1608,6 +1670,19 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('session-public-link-retry-action');
         await settle();
         expect(screen.findByTestId('session-public-link-retry')).toBeNull();
+    });
+
+    it('offers to update an active Design preview publication without recreating its link', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-update-preview')).not.toBeNull();
+        expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 
     it('presents a refused access-log read through its closed cause while retaining the public link', async () => {

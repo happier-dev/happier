@@ -6,7 +6,7 @@ import { useRegistrySources } from '@/registries/useRegistrySources';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignSystemKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind,
+import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignSystemKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind,
     type StoreKindList } from './StoreKindScreen';
 import { storeKinds, STORE_KIND_ORDER, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
 import { storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
@@ -113,7 +113,9 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
         ? <StoreThemeKind input={input} demand={props.demand}>{list => pet({ ...lists, theme: list })}</StoreThemeKind> : pet(lists);
     const designSystem = (lists: StoreSearchLists) => kinds.includes('designSystem')
         ? <StoreDesignSystemKind input={input} demand={props.demand}>{list => starter({ ...lists, designSystem: list })}</StoreDesignSystemKind> : starter(lists);
-    return designSystem({});
+    return kinds.includes('asset')
+        ? <StoreAssetKind input={input} demand={props.demand}>{list => designSystem({ asset: list })}</StoreAssetKind>
+        : designSystem({});
 }
 
 function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
@@ -125,6 +127,7 @@ function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
 }>): React.ReactNode {
     const { lists } = props;
     const rows = React.useMemo<readonly StoreSearchRow[]>(() => [
+        ...(lists.asset?.items.map(item => ({ kind: 'asset' as const, summary: storeKinds.asset.summary(item) })) ?? []),
         ...(lists.designSystem?.items.map(item => ({ kind: 'designSystem' as const, summary: storeKinds.designSystem.summary(item) })) ?? []),
         ...(lists.starter?.items.map(item => ({ kind: 'starter' as const, summary: storeKinds.starter.summary(item) })) ?? []),
         ...(lists.app?.items.map(item => ({ kind: 'app' as const, summary: storeKinds.app.summary(item) })) ?? []),
@@ -138,7 +141,7 @@ function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
         ...(lists.plugin?.items.map(item => ({ kind: 'plugin' as const, summary: storeKinds.plugin.summary(item) })) ?? []),
         ...(lists.software?.items.map(item => ({ kind: 'software' as const, summary: storeKinds.software.summary(item) })) ?? []),
     ].map(row => ({ ...row, key: JSON.stringify([row.kind, row.summary.key]) })),
-    [lists.designSystem?.items, lists.starter?.items, lists.app?.items, lists.theme?.items, lists.pet?.items, lists.browserExtension?.items, lists.mcpServer?.items, lists.skill?.items, lists.agent?.items, lists.provider?.items, lists.plugin?.items, lists.software?.items]);
+    [lists.asset?.items, lists.designSystem?.items, lists.starter?.items, lists.app?.items, lists.theme?.items, lists.pet?.items, lists.browserExtension?.items, lists.mcpServer?.items, lists.skill?.items, lists.agent?.items, lists.provider?.items, lists.plugin?.items, lists.software?.items]);
     const curation = props.curation ?? EMPTY_CURATION;
     const facts = React.useMemo(() => storeRowFacts(rows, curation, props.curationComplete === true),
         [rows, curation, props.curationComplete]);

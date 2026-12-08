@@ -35,13 +35,14 @@ type NavigationHref = Parameters<ReturnType<typeof useRouter>['replace']>[0];
 
 const STORE_KINDS = STORE_KIND_ORDER;
 type ComposedKind = typeof STORE_KINDS[number];
-type StoreColumnView = 'discover' | 'installed' | 'updates' | ComposedKind;
+type StoreColumnView = 'discover' | 'installed' | 'updates' | 'mine' | ComposedKind;
 
 /** The Store page a column row opens. The Plugins kind keeps the existing Plugins browse page. */
 function storeColumnRoute(entry: StoreColumnView, project: QualifiedProjectKeyV1 | null, machine: QualifiedMachineV1 | null) {
     if (entry === 'discover') return buildPluginsHomeRoute('app', { view: 'discover', project, machine });
     if (entry === 'installed') return buildPluginsHomeRoute('app', { view: 'installed', project, machine });
     if (entry === 'updates') return buildPluginsHomeRoute('app', { view: 'updates', project, machine });
+    if (entry === 'mine') return buildPluginsHomeRoute('app', { view: 'mine' });
     if (entry === 'plugin') return buildPluginsHomeRoute('app', { view: 'browse', project, machine });
     return buildPluginsHomeRoute('app', { view: 'kind', kind: entry, project, machine });
 }
@@ -51,6 +52,7 @@ function currentStoreColumnView(params: Readonly<{ view?: string; kind?: string;
     switch (params.view) {
         case 'installed': return 'installed';
         case 'updates': return 'updates';
+        case 'mine': return 'mine';
         case 'browse': return 'plugin';
         case 'kind': return STORE_KINDS.find(kind => kind === params.kind) ?? null;
         case 'discover': case 'jobs': case 'job': case 'category': case 'search': return 'discover';
@@ -103,7 +105,10 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
     // Entries other destinations placed in this column, under its header (design §3.1).
     const placed = useColumnDestinationEntries('plugins');
     // The last complete Updates check, only once there is one; unknown (null) and nothing waiting (0) draw no badge.
-    const waiting = useStoreUpdatesCount(useAccountSettingsScope());
+    const accountScope = useAccountSettingsScope();
+    const waiting = useStoreUpdatesCount(accountScope);
+    // My listings exists only where this Home runs a Community Index (the canonical feature decision).
+    const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: accountScope?.serverId });
     const row = (entry: StoreColumnView, title: string, icon: IconName, count?: number | null) => (
         <CollectionNavigationRow
             rowRole="item"
@@ -128,6 +133,7 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
                 {row('discover', t('capabilities.store.discover.title'), 'globe')}
                 {row('installed', t('settingsPlugins.surfaces.installed'), 'check')}
                 {row('updates', t('capabilities.store.updates.title'), 'arrow-up', waiting)}
+                {communityIndex ? row('mine', t('capabilities.store.community.mine.title'), 'upload') : null}
                 <CollectionListGroupLabel testID="plugins-column:group:browse" title={t('capabilities.store.discover.browseGroup')} />
                 {STORE_KINDS.map(kind => row(kind, kindCopy(kind).title, STORE_KIND_GLYPHS[kind]))}
                 {placed.destinations.map((destination) => (

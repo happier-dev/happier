@@ -107,7 +107,7 @@ function StoreAppPreparationModal(
     {listing.kind === 'ready'
       ? <StoreAppPreparationReview {...props} ready={listing} reviewState={reviewState} />
       : listing.kind === 'loading'
-        ? <SurfaceStateCard testID="store.app.prepare.listing-state" size="line" kind="loading" title={t('status.loading')} />
+        ? <SurfaceStateCard testID="store.app.prepare.listing-state" size="line" kind="loading" title={t('common.loading')} />
         : <SurfaceStateCard testID="store.app.prepare.listing-state" size="line" kind="unavailable" title={t('common.unavailable')}
           reason={listing.status ? describeRegistrySourceFailure(listing.status) : undefined}
           diagnosticCode={listing.status?.state} />}

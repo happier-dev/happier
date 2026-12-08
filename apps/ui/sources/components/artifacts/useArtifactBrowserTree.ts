@@ -4,6 +4,8 @@ import type { ArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/lib
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifacts } from '@/sync/domains/state/storage';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { findPromptFolderByName, normalizePromptFolderName } from '@/sync/ops/promptLibrary/promptFolders';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { getAcknowledgedPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -38,23 +40,43 @@ export function useArtifactFolderActions() {
     const catalog = usePromptLibraryCatalogValue('folders');
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
     const canWrite = Boolean(scope) && catalog.status === 'ready' && !catalog.stale && catalog.value !== null;
-    const execute = React.useCallback(async (actionId: ArtifactFolderActionIdV1, input: Readonly<Record<string, unknown>>) => {
-        const current = getAcknowledgedPromptLibraryCatalogValue(scope, 'folders');
-        if (!scope || current.status !== 'ready' || current.stale || current.value === null)
-            throw new HappyError('Artifact folder catalog is unavailable', false, { code: 'catalog-unavailable' });
-        const receipt = await executor.execute(actionId, { ...input, expectedRevision: current.revision },
-            { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }).catch((error: unknown) => {
-                if (error instanceof Error && !(error instanceof HappyError) && 'code' in error && typeof error.code === 'string')
-                    throw new HappyError(error.message, false, { code: error.code });
-                throw error;
-            });
-        requireActionSuccess(receipt);
-        // An approval-request receipt is not a durable folder mutation.
-        const mutation = ArtifactFolderMutationResultV1Schema.parse(receipt.result);
-        if (mutation.status !== 'updated') throw new HappyError(mutation.status, false, {
-            code: mutation.status === 'conflict' ? 'revision-conflict' : mutation.reason, details: mutation,
+    const execute = React.useCallback((actionId: ArtifactFolderActionIdV1, input: Readonly<Record<string, unknown>>) =>
+        executeArtifactFolderAction(scope, executor, actionId, input), [scope, executor]);
+    return { catalog, canWrite, execute, executor };
+}
+
+type FolderActionExecutor = ReturnType<typeof createDefaultActionExecutor>;
+
+/** One `artifact.folders.*` Action at the acknowledged folders revision of the given Home. */
+export async function executeArtifactFolderAction(scope: AccountSettingsScope | null, executor: FolderActionExecutor,
+    actionId: ArtifactFolderActionIdV1, input: Readonly<Record<string, unknown>>) {
+    const current = getAcknowledgedPromptLibraryCatalogValue(scope, 'folders');
+    if (!scope || current.status !== 'ready' || current.stale || current.value === null)
+        throw new HappyError('Artifact folder catalog is unavailable', false, { code: 'catalog-unavailable' });
+    const receipt = await executor.execute(actionId, { ...input, expectedRevision: current.revision },
+        { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }).catch((error: unknown) => {
+            if (error instanceof Error && !(error instanceof HappyError) && 'code' in error && typeof error.code === 'string')
+                throw new HappyError(error.message, false, { code: error.code });
+            throw error;
         });
-        return mutation;
-    }, [scope, executor]);
-    return { catalog, canWrite, execute };
+    requireActionSuccess(receipt);
+    // An approval-request receipt is not a durable folder mutation.
+    const mutation = ArtifactFolderMutationResultV1Schema.parse(receipt.result);
+    if (mutation.status !== 'updated') throw new HappyError(mutation.status, false, {
+        code: mutation.status === 'conflict' ? 'revision-conflict' : mutation.reason, details: mutation,
+    });
+    return mutation;
+}
+
+/**
+ * Makes the named folder and returns its id. A name that already exists is that folder; asking twice never makes a
+ * second one.
+ */
+export async function createArtifactFolder(scope: AccountSettingsScope | null, executor: FolderActionExecutor,
+    input: Readonly<{ id: string; parentId: string | null; name: string }>): Promise<string> {
+    const name = normalizePromptFolderName(input.name);
+    const existing = findPromptFolderByName(getAcknowledgedPromptLibraryCatalogValue(scope, 'folders').value, name);
+    if (existing) return existing.id;
+    await executeArtifactFolderAction(scope, executor, 'artifact.folders.create', { ...input, name });
+    return input.id;
 }

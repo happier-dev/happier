@@ -1,0 +1,101 @@
+import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
+  type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+import { WorkflowDefinitionArtifactBodyV1ReadSchema,
+  WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
+  type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+
+import { randomUUID } from '@/platform/randomUUID';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { StorePublication } from './storePublication';
+
+function readOwnedWorkflow(artifact: DecryptedArtifact | null | undefined) {
+  if (artifact?.access !== 'owner' || typeof artifact.body !== 'string') return null;
+  const header = WorkflowDefinitionArtifactHeaderV1ReadSchema.parse(artifact.rawHeader);
+  const { definition } = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(artifact.body));
+  return { definition, metadata: header.metadata };
+}
+
+async function freezeWorkflow(account: LazyActionAccountContext, artifact: DecryptedArtifact, version: string, signal: AbortSignal) {
+  const root = readOwnedWorkflow(artifact);
+  if (!root) return null;
+  const members: { sourceRef: string; key: string; title: string; definition: WorkflowDefinitionV1 }[] = [];
+  const automations: StoreWorkflowAutomationV1[] = [];
+  const visited = new Map<string, 'visiting' | 'included'>();
+
+  async function visit(artifactId: string, workflow: NonNullable<ReturnType<typeof readOwnedWorkflow>>, memberKey?: string) {
+    visited.set(artifactId, 'visiting');
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(workflow.definition))) {
+      if (block.kind !== 'workflow') continue;
+      const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
+      if (ref?.kind === 'plugin' || ref?.kind === 'builtin') continue;
+      if (ref?.kind !== 'artifact' || visited.get(ref.artifactId) === 'visiting') return false;
+      if (visited.has(ref.artifactId)) continue;
+      const child = readOwnedWorkflow(await account.readArtifact(ref.artifactId, { fresh: true, ownerOnly: true, signal }));
+      if (!child) return false;
+      const key = randomUUID();
+      if (!await visit(ref.artifactId, child, key)) return false;
+      members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
+    }
+
+    const sets = await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal });
+    const existing = workflow.metadata.storeCopy?.automations ?? [];
+    if (sets.length === 0) {
+      automations.push(...existing.map(recipe => ({ ...recipe, ...(memberKey ? { memberKey } : {}) })));
+    }
+    for (const set of sets) {
+      const recipe = freezeStoreWorkflowAutomationV1({ name: set.name || workflow.metadata.title, memberKey, triggers: set.triggers });
+      if (recipe) automations.push(recipe);
+    }
+    visited.set(artifactId, 'included');
+    return true;
+  }
+
+  if (!await visit(artifact.id, root)) return null;
+  return freezeRegistryWorkflowV1({ version, definition: root.definition, members, automations });
+}
+
+/** Freeze exactly the saved revision in the Account that opened Share. */
+export async function freezeArtifactForStore(
+  scope: ServerAccountScope, artifactId: string, signal: AbortSignal,
+): Promise<Readonly<{ name: string; publication: StorePublication }> | null> {
+  const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+  try {
+    const artifact = await account.readArtifact(artifactId, { fresh: true, ownerOnly: true, signal });
+    const header = artifact?.rawHeader;
+    if (!artifact || artifact.access !== 'owner' || !header || artifact.bodyVersion === undefined) return null;
+    const policy = getArtifactKindPolicyV1(typeof header.kind === 'string' ? header.kind : null);
+    if (!policy.storePublishAllowed) return null;
+    const { registryKind } = policy;
+    const body = artifact.body;
+    const version = String(artifact.bodyVersion);
+    let payload: StorePublication['payload'] | null;
+    if (registryKind === 'workflow') {
+      payload = await freezeWorkflow(account, artifact, version, signal);
+    } else if (registryKind === 'designTemplate' || registryKind === 'designSystem' || registryKind === 'asset') {
+      const bytes = body && typeof body === 'object'
+        ? await account.readArtifactBinary(artifactId, body, signal, artifact) : undefined;
+      if (registryKind === 'asset') {
+        payload = decodeRegistryAssetPackBodyV1(bytes ?? new TextEncoder().encode(typeof body === 'string' ? body : ''));
+      } else {
+        const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
+        const contentBase64 = encodeBase64(freezePublishedDesignArtifactV1(registryKind, { header, body }, bytes));
+        payload = registryKind === 'designTemplate' ? { kind: registryKind, version, contentBase64 }
+          : { kind: registryKind, state: 'published', version, contentBase64 };
+      }
+    } else {
+      return null;
+    }
+    account.assertCurrent();
+    return payload ? {
+      name: artifact.title ?? '',
+      publication: { registryKind, payload, ...(registryKind === 'asset' ? { removed: [] } : {}) },
+    } : null;
+  } finally { account.dispose(); }
+}

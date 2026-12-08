@@ -57,17 +57,14 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifacts } from '@/sync/domains/state/storage';
 import { invalidatePromptLibraryCatalogProjection } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import {
-  findPromptFolderByName,
-  normalizePromptFolderName,
-} from '@/sync/ops/promptLibrary/promptFolders';
+import { normalizePromptFolderName } from '@/sync/ops/promptLibrary/promptFolders';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HappyError } from '@/utils/errors/errors';
-import { alertActionFailure, formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { readArtifactActionFailure } from './artifactActionsClient';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 
@@ -87,9 +84,11 @@ import {
   useArtifactBrowserDropTarget,
 } from './useArtifactBrowserDragDrop';
 import {
+  createArtifactFolder,
   useArtifactBrowserTree,
   useArtifactFolderActions,
 } from './useArtifactBrowserTree';
+import { presentArtifactFolderActionFailure } from './artifactFolderChoiceCreation';
 import { useArtifactOperations } from './useArtifactOperations';
 
 type Node = ArtifactBrowserTreeNode<DecryptedArtifact>;
@@ -132,7 +131,7 @@ export function useArtifactFolderCommands(): Readonly<{
   execute: FolderActions['execute'];
   catalog: FolderActions['catalog'];
 }> {
-  const { catalog, canWrite, execute } = useArtifactFolderActions();
+  const { catalog, canWrite, execute, executor } = useArtifactFolderActions();
   const scope = useAccountSettingsScope();
   const router = useRouter();
   const settle = React.useCallback(
@@ -141,34 +140,16 @@ export function useArtifactFolderCommands(): Readonly<{
         await run();
         return true;
       } catch (error) {
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(error instanceof HappyError ? error.details : null);
-        if (pending.success) {
-          Modal.alert(t('connect.waitingForApproval'), undefined, [
-            { text: t('common.cancel'), style: 'cancel' },
-            { text: t('common.open'), onPress: () => {
-              if (scope) router.push(`/inbox/approvals/${encodeURIComponent(pending.data.artifactId)}?serverId=${encodeURIComponent(scope.serverId)}` as never);
-            } },
-          ]);
-          return false;
-        }
-        alertActionFailure(presentArtifactActionFailure(
-          readArtifactActionFailure(error), t('artifacts.browser.folders.saveFailed'),
-        ));
+        await presentArtifactFolderActionFailure(error, scope, href => router.push(href as never));
         return false;
       }
     },
     [router, scope],
   );
   const create = React.useCallback(
-    async (input: Readonly<{ id: string; parentId: string | null; name: string }>) => {
-      const name = normalizePromptFolderName(input.name);
-      // A name that already exists is that folder; asking twice never makes a second one.
-      const existing = findPromptFolderByName(catalog.value, name);
-      if (existing) return existing.id;
-      await execute('artifact.folders.create', { ...input, name });
-      return input.id;
-    },
-    [catalog.value, execute],
+    (input: Readonly<{ id: string; parentId: string | null; name: string }>) =>
+      createArtifactFolder(scope, executor, input),
+    [executor, scope],
   );
   const rename = React.useCallback(
     async (folder: PromptFolderEntryV1, rawName: string) => {

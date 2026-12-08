@@ -20,12 +20,14 @@ import { useInstalledSoftware } from './storeSoftwareInstalled';
 import { useInstalledApps } from './storeApps';
 import { useInstalledBrowserExtensions } from './storeBrowserExtensions';
 import { useInstalledThemes } from './storeThemesInstalled';
+import { useInstalledAssets } from './storeAssetsInstalled';
 import { APP_STORE_KIND } from './storeKindContributions';
 import { projectPluginThemeLibraryEntry } from '@/theme/profiles/themeProfilePresentation';
 import { usePluginThemeList } from '@/theme/profiles/usePluginThemeList';
 import { storeThemeSummary, type StoreThemeItem } from './storeThemes';
 import { storeBuiltInPets, storePetSummary, type StorePetItem } from './storePets';
 export type { InstalledAppRow } from './storeApps';
+export type { InstalledAssetRow } from './storeAssetsInstalled';
 export type { InstalledBrowserExtensionRow } from './storeBrowserExtensions';
 export type { InstalledRow, InstalledMcpServerRow, InstalledSkillRow, InstalledAgentRow, InstalledProviderRow, InstalledPluginRow } from './storeInstalled';
 
@@ -88,6 +90,9 @@ function useMcpList(input: StoreListInput, demand: StoreDemand): RegistryList {
 }
 function useDesignSystemList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'designSystem', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+}
+function useAssetList(input: StoreListInput, demand: StoreDemand): RegistryList {
+    return useRegistryItems({ kind: 'asset', query: input.query, sourceIds: input.sourceIds }, demand.presented);
 }
 function useSkillList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'skill', query: input.query, sourceIds: input.sourceIds }, demand.presented);
@@ -181,6 +186,7 @@ export const storeKinds = {
     // Software second: what a Machine runs sits beside the Apps it hosts (S40-R02).
     software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware },
     designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined },
+    asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets },
     starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined },
     browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions },
     mcpServer: { summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers },

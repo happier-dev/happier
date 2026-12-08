@@ -5,6 +5,7 @@ import { storeAppTranslations } from './storeAppTranslations';
 import { storeBrowserExtensionTranslations, storeBrowserExtensionInstallTranslations, storeBrowserExtensionProfileTranslations,
     type StoreBrowserExtensionInstallTranslation, type StoreBrowserExtensionProfileTranslation } from './storeBrowserExtensionTranslations';
 import { storeAppPageTranslations, type StoreAppPageTranslation } from './storeAppPageTranslations';
+import { storeCommunityTranslations, type StoreCommunityTranslation } from './storeCommunityTranslations';
 
 type Source = Readonly<{ source: string }>;
 type Query = Readonly<{ query: string }>;
@@ -35,9 +36,11 @@ export type StoreTranslation = Readonly<{
     software: Pick<KindCopy, 'title'>;
     starter: KindCopy;
     designSystem: KindCopy;
+    asset: KindCopy;
   }>;
   kindWord: Readonly<{
     designSystem: string;
+    asset: string;
     app: string;
     browserExtension: string;
     mcpServer: string;
@@ -152,6 +155,7 @@ const en: StoreTranslation = {
   becauseRepository: ({ repository }) => `Uses ${repository}`,
   kinds: {
     designSystem: { title: "Design systems", description: "Browse design systems from your registries.", search: "Search design systems" },
+    asset: { title: "Asset packs", description: "Browse reusable artwork from your registries.", search: "Search asset packs" },
     app: storeAppTranslations.en,
     browserExtension: storeBrowserExtensionTranslations.en,
     mcpServer: {
@@ -189,6 +193,7 @@ const en: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Design system',
+    asset: "Asset pack",
     app: storeAppTranslations.en.word,
     browserExtension: storeBrowserExtensionTranslations.en.word,
     mcpServer: 'MCP server',
@@ -299,6 +304,7 @@ const ca: StoreTranslation = {
   becauseRepository: ({ repository }) => `Fa servir ${repository}`,
   kinds: {
     designSystem: { title: "Sistemes de disseny", description: "Explora els sistemes de disseny dels teus registres.", search: "Cerca sistemes de disseny" },
+    asset: { title: "Paquets de recursos gràfics", description: "Explora els recursos gràfics dels teus registres.", search: "Cerca paquets de recursos gràfics" },
     app: storeAppTranslations.ca,
     browserExtension: storeBrowserExtensionTranslations.ca,
     software: { title: 'Programari' },
@@ -336,6 +342,7 @@ const ca: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Sistema de disseny',
+    asset: "Paquet de recursos gràfics",
     app: storeAppTranslations.ca.word,
     browserExtension: storeBrowserExtensionTranslations.ca.word,
     mcpServer: 'Servidor MCP',
@@ -444,6 +451,7 @@ const de: StoreTranslation = {
   becauseRepository: ({ repository }) => `Verwendet ${repository}`,
   kinds: {
     designSystem: { title: "Designsysteme", description: "Durchsuche Designsysteme aus deinen Registrys.", search: "Designsysteme suchen" },
+    asset: { title: "Grafikpakete", description: "Durchsuche wiederverwendbare Grafiken aus deinen Registrys.", search: "Grafikpakete suchen" },
     app: storeAppTranslations.de,
     browserExtension: storeBrowserExtensionTranslations.de,
     software: { title: 'Software' },
@@ -481,6 +489,7 @@ const de: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Designsystem',
+    asset: "Grafikpaket",
     app: storeAppTranslations.de.word,
     browserExtension: storeBrowserExtensionTranslations.de.word,
     mcpServer: 'MCP-Server',
@@ -588,6 +597,7 @@ const es: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemas de diseño", description: "Explora sistemas de diseño de tus registros.", search: "Buscar sistemas de diseño" },
+    asset: { title: "Paquetes de recursos gráficos", description: "Explora recursos gráficos reutilizables de tus registros.", search: "Buscar paquetes de recursos gráficos" },
     app: storeAppTranslations.es,
     browserExtension: storeBrowserExtensionTranslations.es,
     software: { title: 'Software' },
@@ -625,6 +635,7 @@ const es: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Sistema de diseño',
+    asset: "Paquete de recursos gráficos",
     app: storeAppTranslations.es.word,
     browserExtension: storeBrowserExtensionTranslations.es.word,
     mcpServer: 'Servidor MCP',
@@ -732,6 +743,7 @@ const fr: StoreTranslation = {
   becauseRepository: ({ repository }) => `Utilise ${repository}`,
   kinds: {
     designSystem: { title: "Systèmes de design", description: "Parcourez les systèmes de design de vos registres.", search: "Rechercher des systèmes de design" },
+    asset: { title: "Packs de ressources graphiques", description: "Parcourez les ressources graphiques réutilisables de vos registres.", search: "Rechercher des packs de ressources graphiques" },
     app: storeAppTranslations.fr,
     browserExtension: storeBrowserExtensionTranslations.fr,
     software: { title: 'Logiciels' },
@@ -769,6 +781,7 @@ const fr: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Système de design',
+    asset: "Pack de ressources graphiques",
     app: storeAppTranslations.fr.word,
     browserExtension: storeBrowserExtensionTranslations.fr.word,
     mcpServer: 'Serveur MCP',
@@ -877,6 +890,7 @@ const it: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemi di design", description: "Sfoglia i sistemi di design dei tuoi registri.", search: "Cerca sistemi di design" },
+    asset: { title: "Pacchetti di risorse grafiche", description: "Sfoglia le risorse grafiche riutilizzabili dei tuoi registri.", search: "Cerca pacchetti di risorse grafiche" },
     app: storeAppTranslations.it,
     browserExtension: storeBrowserExtensionTranslations.it,
     software: { title: 'Software' },
@@ -914,6 +928,7 @@ const it: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Sistema di design',
+    asset: "Pacchetto di risorse grafiche",
     app: storeAppTranslations.it.word,
     browserExtension: storeBrowserExtensionTranslations.it.word,
     mcpServer: 'Server MCP',
@@ -1021,6 +1036,7 @@ const ja: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用中 ${repository}`,
   kinds: {
     designSystem: { title: "デザインシステム", description: "レジストリのデザインシステムを閲覧できます。", search: "デザインシステムを検索" },
+    asset: { title: "素材パック", description: "レジストリの再利用可能な素材を閲覧できます。", search: "素材パックを検索" },
     app: storeAppTranslations.ja,
     browserExtension: storeBrowserExtensionTranslations.ja,
     software: { title: 'ソフトウェア' },
@@ -1057,6 +1073,7 @@ const ja: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'デザインシステム',
+    asset: "素材パック",
     app: storeAppTranslations.ja.word,
     browserExtension: storeBrowserExtensionTranslations.ja.word,
     mcpServer: 'MCP サーバー',
@@ -1164,6 +1181,7 @@ const pl: StoreTranslation = {
   becauseRepository: ({ repository }) => `Korzysta z ${repository}`,
   kinds: {
     designSystem: { title: "Systemy projektowe", description: "Przeglądaj systemy projektowe ze swoich rejestrów.", search: "Szukaj systemów projektowych" },
+    asset: { title: "Pakiety zasobów graficznych", description: "Przeglądaj zasoby graficzne wielokrotnego użytku ze swoich rejestrów.", search: "Szukaj pakietów zasobów graficznych" },
     app: storeAppTranslations.pl,
     browserExtension: storeBrowserExtensionTranslations.pl,
     software: { title: 'Oprogramowanie' },
@@ -1201,6 +1219,7 @@ const pl: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'System projektowy',
+    asset: "Pakiet zasobów graficznych",
     app: storeAppTranslations.pl.word,
     browserExtension: storeBrowserExtensionTranslations.pl.word,
     mcpServer: 'Serwer MCP',
@@ -1308,6 +1327,7 @@ const pt: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemas de design", description: "Explore sistemas de design dos seus registros.", search: "Buscar sistemas de design" },
+    asset: { title: "Pacotes de recursos gráficos", description: "Explore recursos gráficos reutilizáveis dos seus registros.", search: "Buscar pacotes de recursos gráficos" },
     app: storeAppTranslations.pt,
     browserExtension: storeBrowserExtensionTranslations.pt,
     software: { title: 'Software' },
@@ -1345,6 +1365,7 @@ const pt: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Sistema de design',
+    asset: "Pacote de recursos gráficos",
     app: storeAppTranslations.pt.word,
     browserExtension: storeBrowserExtensionTranslations.pt.word,
     mcpServer: 'Servidor MCP',
@@ -1453,6 +1474,7 @@ const ru: StoreTranslation = {
   becauseRepository: ({ repository }) => `Использует ${repository}`,
   kinds: {
     designSystem: { title: "Дизайн-системы", description: "Просматривайте дизайн-системы из реестров.", search: "Поиск дизайн-систем" },
+    asset: { title: "Наборы графики", description: "Просматривайте графику для повторного использования из своих реестров.", search: "Поиск наборов графики" },
     app: storeAppTranslations.ru,
     browserExtension: storeBrowserExtensionTranslations.ru,
     software: { title: 'Программы' },
@@ -1490,6 +1512,7 @@ const ru: StoreTranslation = {
   },
   kindWord: {
     designSystem: 'Дизайн-система',
+    asset: "Набор графики",
     app: storeAppTranslations.ru.word,
     browserExtension: storeBrowserExtensionTranslations.ru.word,
     mcpServer: 'MCP-сервер',
@@ -1597,6 +1620,7 @@ const zhHans: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
     designSystem: { title: "设计系统", description: "浏览注册表中的设计系统。", search: "搜索设计系统" },
+    asset: { title: "素材包", description: "浏览注册表中可重复使用的素材。", search: "搜索素材包" },
     app: storeAppTranslations.zhHans,
     browserExtension: storeBrowserExtensionTranslations.zhHans,
     software: { title: '软件' },
@@ -1632,6 +1656,7 @@ const zhHans: StoreTranslation = {
   },
   kindWord: {
     designSystem: '设计系统',
+    asset: "素材包",
     app: storeAppTranslations.zhHans.word,
     browserExtension: storeBrowserExtensionTranslations.zhHans.word,
     mcpServer: 'MCP 服务器',
@@ -1739,6 +1764,7 @@ const zhHant: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
     designSystem: { title: "設計系統", description: "瀏覽登錄中的設計系統。", search: "搜尋設計系統" },
+    asset: { title: "素材套件", description: "瀏覽登錄中可重複使用的素材。", search: "搜尋素材套件" },
     app: storeAppTranslations.zhHant,
     browserExtension: storeBrowserExtensionTranslations.zhHant,
     software: { title: '軟體' },
@@ -1774,6 +1800,7 @@ const zhHant: StoreTranslation = {
   },
   kindWord: {
     designSystem: '設計系統',
+    asset: "素材套件",
     app: storeAppTranslations.zhHant.word,
     browserExtension: storeBrowserExtensionTranslations.zhHant.word,
     mcpServer: 'MCP 伺服器',
@@ -1872,21 +1899,21 @@ const zhHant: StoreTranslation = {
 };
 
 const storeByLocale = {
-  en: { ...en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
-  ca: { ...ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
-  de: { ...de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
-  es: { ...es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
-  fr: { ...fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
-  it: { ...it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
-  ja: { ...ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
-  pl: { ...pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
-  pt: { ...pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
-  ru: { ...ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
-  zhHans: { ...zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
-  zhHant: { ...zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
-} satisfies Record<string, StoreTranslation & Readonly<{ softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
+  en: { ...en, community: storeCommunityTranslations.en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
+  ca: { ...ca, community: storeCommunityTranslations.ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
+  de: { ...de, community: storeCommunityTranslations.de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
+  es: { ...es, community: storeCommunityTranslations.es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
+  fr: { ...fr, community: storeCommunityTranslations.fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
+  it: { ...it, community: storeCommunityTranslations.it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
+  ja: { ...ja, community: storeCommunityTranslations.ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
+  pl: { ...pl, community: storeCommunityTranslations.pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
+  pt: { ...pt, community: storeCommunityTranslations.pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
+  ru: { ...ru, community: storeCommunityTranslations.ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
+  zhHans: { ...zhHans, community: storeCommunityTranslations.zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
+  zhHant: { ...zhHant, community: storeCommunityTranslations.zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
+} satisfies Record<string, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
 
 export const storeTranslations: Readonly<
-  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
+  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
     browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>
 > = storeByLocale;

@@ -18,6 +18,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
+import { useArtifactFolderChoiceCreation } from '@/components/artifacts/artifactFolderChoiceCreation';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
@@ -159,6 +160,13 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const offersConnectedAccounts = props.form.presentation.choosesConnectedAccount === true
         || fields.some((field) => field.resolvedEmptyConnectedAccountOptions === true);
 
+    const onPatch = (patch: Record<string, unknown>) => {
+        setError(null);
+        props.form.replaceInput({ ...props.form.getInput(), ...patch });
+    };
+    const createFolderChoice = useArtifactFolderChoiceCreation({
+        fields: shownFields, values: input, onPatch, retry: fieldOptions.resolveOptions.retry,
+    });
     const pickerFields = {
         fields: shownFields,
         input: { ...input },
@@ -167,10 +175,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         resolveFieldOptions: fieldOptions.resolveOptions,
         resolveFieldIssue: (field: (typeof fields)[number]) => field.path === fieldIssuePath ? validation?.message
             : requiredAsked && isMissingRequiredValue(field, input) ? t('pluginRuntime.requiredFieldMissing') : undefined,
-        onPatch: (patch: Record<string, unknown>) => {
-            setError(null);
-            props.form.replaceInput({ ...props.form.getInput(), ...patch });
-        },
+        resolveChoiceAction: createFolderChoice,
+        onPatch,
     };
 
     const close = React.useCallback(() => {
@@ -347,5 +353,5 @@ function ActionFormFieldsWithCreation(props: React.ComponentProps<typeof ActionI
     });
     const resolveOptions = creation.withCreatedChoices(props.resolveFieldOptions);
     return <ActionInputFields {...props} resolveFieldOptions={resolveOptions}
-        resolveChoiceAction={field => creation.choiceAction(field, resolveOptions)} />;
+        resolveChoiceAction={field => creation.choiceAction(field, resolveOptions) ?? props.resolveChoiceAction?.(field)} />;
 }

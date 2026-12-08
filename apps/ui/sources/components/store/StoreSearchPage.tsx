@@ -197,6 +197,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const appItems = React.useMemo(() => pick(lists.app?.items), [lists.app?.items, visible]);
   const themeItems = React.useMemo(() => pick(lists.theme?.items), [lists.theme?.items, visible]);
   const designSystemItems = React.useMemo(() => pick(lists.designSystem?.items), [lists.designSystem?.items, visible]);
+  const assetItems = React.useMemo(() => pick(lists.asset?.items), [lists.asset?.items, visible]);
   const starterItems = React.useMemo(() => pick(lists.starter?.items), [lists.starter?.items, visible]);
   const petItems = React.useMemo(() => pick(lists.pet?.items), [lists.pet?.items, visible]);
   const registryPetItems = React.useMemo(() => petItems.filter((item): item is RegistryCatalogItemSummary => item.kind !== 'builtInPet'), [petItems]);
@@ -245,6 +246,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
     mark: <StoreItemMark facts={{ kind: 'pet', title: item.pet.manifest.displayName }} size={ROW_MARK_PX} />,
   }]), ...registryPets.rows], [petItems, openListing, registryPets.rows]);
   const designSystems = useRegistryRows({ items: designSystemItems, curation: NO_CURATION }, openRegistry, sourceTitle);
+  const assets = useRegistryRows({ items: assetItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const starterRows = useRegistryRows({ items: starterItems, curation: NO_CURATION, sources }, openRegistry, sourceTitle, undefined, addRegistry);
   // A starter's + starts a project from it, as on its kind page.
   const starter = React.useMemo(() => starterRows.rows.map((row): DirectoryRow => ({ ...row, addLabel: t('capabilities.store.startProject') })), [starterRows.rows]);
@@ -307,6 +309,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
         theme: rankByTitleMatch(themes.rows, state.query),
         pet: rankByTitleMatch(pets, state.query),
         designSystem: rankByTitleMatch(designSystems.rows, state.query),
+        asset: rankByTitleMatch(assets.rows, state.query),
         starter: rankByTitleMatch(starter, state.query),
         browserExtension: rankByTitleMatch(browserExtension.rows, state.query),
         mcpServer: rankByTitleMatch(mcp.rows, state.query),
@@ -316,7 +319,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
         plugin: rankByTitleMatch(plugins, state.query),
         software: rankByTitleMatch(software, state.query),
       }),
-      [app.rows, themes.rows, pets, designSystems.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, state.query],
+      [app.rows, themes.rows, pets, designSystems.rows, assets.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, state.query],
     );
   const sections = KIND_ORDER.filter((kind) => byKind[kind].length > 0);
   const selectedKind =

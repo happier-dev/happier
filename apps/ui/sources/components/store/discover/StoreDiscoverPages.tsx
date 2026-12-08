@@ -34,6 +34,7 @@ import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -125,6 +126,7 @@ function useStoreNavigation() {
         go(kind === 'bot' ? '/plugins/bots' : buildPluginsHomeRoute('app', { view: 'kind', kind, project, machine })),
       openInstalled: () => go(buildPluginsHomeRoute('app', { view: 'installed', project, machine })),
       openUpdates: () => go(buildPluginsHomeRoute('app', { view: 'updates', project, machine })),
+      openMine: () => go(buildPluginsHomeRoute('app', { view: 'mine' })),
       openDiscover: () =>
         go(buildPluginsHomeRoute('app', { view: 'discover', project, machine })),
       search: (query: string) =>
@@ -262,13 +264,16 @@ function DiscoverFrame(
  * A phone has no Store column: Installed, Updates and every kind stand under the title as one row of chips, each
  * one press to its page. They are destinations, not filters.
  */
-function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: () => void; onOpenKind: (kind: string) => void }>) {
+function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: () => void; onOpenMine: () => void; onOpenKind: (kind: string) => void }>) {
   const { theme } = useUnistyles();
   const contributedKinds = useContributedStoreKinds();
   const localize = useProjectedPluginLocalizedTextResolver();
   // Last complete check only; unknown (null) and nothing waiting (0) both draw no count.
-  const waiting = useStoreUpdatesCount(useAccountSettingsScope());
-  const { onOpen, onOpenUpdates, onOpenKind } = props;
+  const accountScope = useAccountSettingsScope();
+  const waiting = useStoreUpdatesCount(accountScope);
+  // My listings exists only where this Home runs a Community Index (the canonical feature decision).
+  const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: accountScope?.serverId });
+  const { onOpen, onOpenUpdates, onOpenMine, onOpenKind } = props;
   const filters = React.useMemo((): readonly SelectionListFilter[] => {
     const glyph = (name: IconName) => <Icon name={name} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
     const destination = (id: string, label: string, onPress: () => void, testID: string): SelectionListFilter =>
@@ -277,11 +282,12 @@ function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: ()
       { ...destination('installed', t('settingsPlugins.surfaces.installed'), onOpen, 'store.discover.chips.installed'), icon: glyph('check') },
       { ...destination('updates', t('capabilities.store.updates.title'), onOpenUpdates, 'store.discover.chips.updates'),
         icon: glyph('arrow-up'), ...(waiting ? { count: String(waiting) } : {}) },
+      ...(communityIndex ? [{ ...destination('mine', t('capabilities.store.community.mine.title'), onOpenMine, 'store.discover.chips.mine'), icon: glyph('upload') }] : []),
       ...KINDS.map(kind => destination(`kind:${kind}`, kindPlural(kind), () => onOpenKind(kind), `store.discover.chips.kind.${kind}`)),
       ...contributedKinds.map(kind => destination(`kind:${kind.key}`, localize(kind.pluginId, kind.definition.title),
         () => onOpenKind(kind.key), `store.discover.chips.kind.${kind.key}`)),
     ];
-  }, [theme, contributedKinds, localize, waiting, onOpen, onOpenUpdates, onOpenKind]);
+  }, [theme, contributedKinds, localize, waiting, communityIndex, onOpen, onOpenUpdates, onOpenMine, onOpenKind]);
   return <SelectionListFilterChips placement="row" edge="page" filters={filters} testID="store.discover.chips" />;
 }
 
@@ -429,7 +435,7 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
             onSubmitEditing: submitQuery,
           }}
           {...(columnVisible ? {} : {
-            band: <PhoneStoreChips onOpen={nav.openInstalled} onOpenUpdates={nav.openUpdates} onOpenKind={nav.openKind} />,
+            band: <PhoneStoreChips onOpen={nav.openInstalled} onOpenUpdates={nav.openUpdates} onOpenMine={nav.openMine} onOpenKind={nav.openKind} />,
           })}
         />
         <DiscoverBody curation={props.curation} page={page} nav={nav} presented={props.presented === true} />

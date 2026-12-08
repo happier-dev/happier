@@ -1,0 +1,116 @@
+import type {
+  CommunityIndexPublishInputV1,
+  RegistryItemPayloadV1,
+} from '@happier-dev/protocol/registries';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+
+import type { CommunityIndexPublisherFailure } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+
+/**
+ * The exact public payload from the kind owner, with its inventory of omitted content when available.
+ */
+export type StorePublication = Readonly<{
+  registryKind: 'designTemplate' | 'designSystem' | 'workflow' | 'asset';
+  payload: RegistryItemPayloadV1 & Readonly<{ version: string }>;
+  removed?: readonly Readonly<{ label: string; detail: string }>[];
+}>;
+
+export const STORE_PUBLISH_LICENCES = ['ccBy', 'cc0', 'mit', 'custom'] as const;
+export type StorePublishLicence = (typeof STORE_PUBLISH_LICENCES)[number];
+const LICENCE_NAMES: Readonly<
+  Record<Exclude<StorePublishLicence, 'custom'>, string>
+> = { ccBy: 'CC BY 4.0', cc0: 'CC0', mit: 'MIT' };
+
+export type StorePublishDraft = Readonly<{
+  title: string;
+  summary: string;
+  description: string;
+  tags: string;
+  licence: StorePublishLicence;
+  customLicence: string;
+  byline: string;
+}>;
+
+/** The listing's address follows its title, in the index's slug alphabet. */
+export function deriveStoreListingSlug(title: string): string {
+  return title
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/, '');
+}
+
+export function storePublishLicenceName(
+  draft: Pick<StorePublishDraft, 'licence' | 'customLicence'>,
+): string {
+  return draft.licence === 'custom'
+    ? draft.customLicence.trim()
+    : LICENCE_NAMES[draft.licence];
+}
+
+/** A listing's stored licence name as the licence choice that names it; any other name is a custom licence. */
+export function readStorePublishLicence(
+  name: string,
+): Pick<StorePublishDraft, 'licence' | 'customLicence'> {
+  const known = (Object.keys(LICENCE_NAMES) as Exclude<StorePublishLicence, 'custom'>[]).find(
+    (id) => LICENCE_NAMES[id] === name,
+  );
+  return known ? { licence: known, customLicence: '' } : { licence: 'custom', customLicence: name };
+}
+
+/** The Community Index's typed refusal in the person's words (Publish and My listings share it). */
+export function storePublishFailureMessage(failure: CommunityIndexPublisherFailure): string {
+  if (failure.code === 'action')
+    return resolveActionExecutionErrorMessage(failure.failure, t('capabilities.store.community.publish.errors.failed'));
+  if (failure.code === 'quota_exceeded')
+    return t('capabilities.store.community.publish.errors.quota_exceeded', {
+      used: formatHappierDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
+      limit: formatHappierDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
+    });
+  const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
+  return t(`capabilities.store.community.publish.errors.${code}`);
+}
+
+/** Comma-separated tags, trimmed, lower-cased and once each. */
+export function readStoreListingTags(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(',')
+        .map((tag) => tag.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/** The listing the person confirmed, or null while a required fact is still missing. */
+export function buildStorePublishInput(
+  draft: StorePublishDraft,
+  publication: StorePublication,
+): CommunityIndexPublishInputV1 | null {
+  const title = draft.title.trim();
+  const slug = deriveStoreListingSlug(title);
+  const license = storePublishLicenceName(draft);
+  const publisherByline = draft.byline.trim();
+  if (!title || !slug || !license || !publisherByline) return null;
+  return {
+    slug,
+    kind: publication.registryKind,
+    title,
+    summary: draft.summary.trim(),
+    markdownDescription: draft.description,
+    galleryKeys: [],
+    tags: readStoreListingTags(draft.tags),
+    cover: null,
+    category: null,
+    license,
+    publisherByline,
+    version: publication.payload.version,
+    payload: publication.payload,
+  };
+}

@@ -9,6 +9,8 @@ import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/regis
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
@@ -88,10 +90,10 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
         choices.map(choice => ({ uri: `https://raw.githubusercontent.com/coollabsio/coolify/${commit}/public/${choice.logo}` })));
 });
 
-async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent',
+async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>) {
     const serverUrl = `https://store-parity-${suffix}.test`;
-    const sourceUrl = `${serverUrl}/catalog.json`;
+    const sourceUrl = `${serverUrl}${kind === 'asset' || kind === 'workflow' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
         format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind], enabled: true, addedAt: 1 };
@@ -105,7 +107,13 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     type Route = Answer | { select: (input: unknown) => Answer | Promise<Answer> };
     const routes = new Map<string, Route>();
     let transport: ((path: string, init?: RequestInit) => Promise<Response | null>) | undefined;
+    const serverFeatures = createRootLayoutFeaturesResponse();
+    if (kind === 'workflow') {
+        expect(tryWriteServerEnabledBitInPlace(serverFeatures, 'workflows', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(serverFeatures, 'communityIndex', true)).toBe(true);
+    }
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
+        ...(kind === 'workflow' ? { serverFeatures } : {}),
         handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
@@ -118,10 +126,132 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
         } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
     await fixture.hydrateAccountSettings();
-    return { sourceId, sourceUrl, serverUrl, serverIdentityId,
+    return { sourceId, sourceUrl, serverUrl, serverIdentityId, fixture,
         serve: (handler: NonNullable<typeof transport>) => { transport = handler; },
         answer: (path: string, route: Route) => { routes.set(path, route); } };
 }
+
+it('uses a pinned Store Workflow bundle in the recipient Home without creating an Automation', async () => {
+    const { answer, fixture, sourceId } = await setup('workflow-use', 'workflow');
+    const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1ReadSchema } =
+        await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const source = { sourceId, itemId: 'daily-summary', version: '2' };
+    const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const memberKey = '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f';
+    const payload = freezeRegistryWorkflowV1({ version: source.version, definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'workflow', id: 'review-child', workflowRef: memberRef, input: {} }] },
+        members: [{ sourceRef: memberRef, key: memberKey, title: 'Review', definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } }],
+        automations: [{ name: 'Morning timer', triggers: [{ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } }] }],
+    });
+    expect(payload).not.toBeNull();
+    answer('/v1/community-index/listings/daily-summary/versions/2', { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Summarize' }, payload } });
+    let state: ListingState = { kind: 'unavailable' };
+    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'workflow', ...source }}
+        onClose={() => {}}>{value => { state = value; return null; }}</StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'workflow', item: expect.anything() }));
+    const selected = state as ListingState;
+    if (selected.kind !== 'workflow' || !selected.item || !selected.config.detailFooter) throw new Error('Expected the Workflow Use action');
+    const useWorkflow = selected.config.detailFooter(selected.item).primary.onPress;
+    await act(async () => { await useWorkflow(); });
+    const artifacts = fixture.boundary.list();
+    expect(artifacts).toHaveLength(2);
+    const [child, root] = artifacts;
+    const header = WorkflowDefinitionArtifactHeaderV1ReadSchema.parse(decodePlainArtifactStoredContent(root!.header));
+    expect(header.metadata.storeCopy).toMatchObject({ lineage: { source }, automations: payload?.automations });
+    const rootBody = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(fixture.boundary.readPlainBody(root!.id)!));
+    expect(rootBody.definition.blocks).toMatchObject([{ kind: 'workflow', workflowRef: child!.id }]);
+    const childHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.parse(decodePlainArtifactStoredContent(child!.header));
+    expect(childHeader.metadata.storeCopy).toMatchObject({ lineage: { source, memberKey }, automations: [] });
+    expect(child!.id).not.toBe(memberKey);
+    expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
+});
+
+it('shows only the selected asset pack version and navigates its gallery on the shared listing', async () => {
+    const reads: string[] = [];
+    const { answer, serve, sourceId } = await setup('asset-gallery', 'asset');
+    serve(async path => {
+        if (path.startsWith('/v1/community-index/')) reads.push(path);
+        return null;
+    });
+    const itemId = 'hello';
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=';
+    const packs = [
+        { version: '2', labels: ['Wave', 'Hello again'] },
+        { version: '3', labels: ['New wave'] },
+    ].map(({ version, labels }) => ({
+        summary: { sourceId, kind: 'asset', itemId, title: 'Hello', version,
+            assetPackMetadata: { itemType: 'sticker', itemCount: labels.length } },
+        payload: { kind: 'asset', itemType: 'sticker', version, items: labels.map((label, index) => ({
+            id: `item-${index}`, label, mediaType: 'image/png', contentBase64: png,
+        })) },
+    }));
+    for (const pack of packs) answer(`/v1/community-index/listings/${itemId}/versions/${pack.summary.version}`,
+        { body: { ...pack, fetchedAt: 1 } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId, version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery.picture')?.props.accessibilityLabel).toBe('Wave'));
+    await act(async () => { screen.pressByTestId('store.asset.gallery.next'); });
+    expect(screen.findByTestId('store.asset.gallery.picture')?.props.accessibilityLabel).toBe('Hello again');
+    expect(reads).toEqual(['/v1/community-index/listings/hello/versions/2']);
+});
+
+it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
+    const { serve } = await setup('asset-restricted', 'asset');
+    serve(async path => path.startsWith('/v1/community-index/listings/hello')
+        ? Response.json({ status: 'restricted', reason: 'Under review for impersonation.' }, { status: 403 }) : null);
+    const reference = { type: 'registryItem', kind: 'asset', sourceId: deriveMarketplaceSourceId(
+        'https://store-parity-asset-restricted.test/v1/community-index/catalog.json'), itemId: 'hello', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.restricted')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Under review for impersonation.');
+    expect(screen.findByTestId('store.listing.failed')).toBeNull();
+});
+
+it('reports a live Community listing to its own Home from the listing’s menu', async () => {
+    const { answer, sourceId } = await setup('asset-report', 'asset');
+    answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] } } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.report')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.listing.report');
+        await waitForHomeGovernance(() => expect(dialogs.show).toHaveBeenCalledTimes(1));
+        expect(dialogs.show.mock.calls[0]![0]).toMatchObject({ props: { slug: 'hello', name: 'Hello' } });
+    } finally { restorePopover(); }
+});
+
+it('opens a Community Workflow detail on its frozen copy with the byline and factual counts', async () => {
+    const { answer, sourceId } = await setup('workflow-detail', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '2', definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    answer('/v1/community-index/listings/daily-summary/versions/2', { body: { fetchedAt: 1, payload,
+        summary: { sourceId, kind: 'workflow', itemId: 'daily-summary', title: 'Summarize', version: '2',
+            publisher: { name: 'Ana Ruiz' }, adoption: { uses: 1200, likes: 4, followers: 380 } } } });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId: 'daily-summary', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+    const text = screen.getTextContent();
+    expect(text).toContain('Ana Ruiz');
+    const { t } = await import('@/text');
+    expect(text).toContain(t('capabilities.store.community.listing.uses', { count: 1200, shown: '1.2k' }));
+    expect(text).toContain(t('capabilities.store.community.listing.followers', { count: 380, shown: '380' }));
+});
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {
     dialogs.confirm.mockResolvedValue(accepted);

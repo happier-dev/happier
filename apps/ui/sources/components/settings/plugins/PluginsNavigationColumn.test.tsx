@@ -150,6 +150,31 @@ describe('PluginsNavigationColumn', () => {
             expect([...selected], JSON.stringify(params)).toEqual([`plugins-column:${expected}`]);
         }
     });
+    it('offers My listings only where the Home runs a Community Index, and marks it on its page', async () => {
+        const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const serverId = getStorage().getState().settingsScope?.serverId;
+        if (!serverId) throw new Error('Expected the restored Account scope');
+        const prime = (enabled: boolean) => {
+            const features = createRootLayoutFeaturesResponse();
+            if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', enabled)) throw new Error('Unable to write the Community Index bit');
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        };
+        prime(false);
+        const off = await renderSettingsView(<PluginsNavigationColumn />);
+        expect(off.findByTestId('plugins-column:mine')).toBeNull();
+        standardCleanup();
+        prime(true);
+        route.params = { view: 'mine', listing: 'warm-paper' };
+        const on = await renderSettingsView(<PluginsNavigationColumn />);
+        const mine = on.findAll((node) => node.props?.testID === 'plugins-column:mine' && typeof node.props.selected === 'boolean')[0];
+        expect(mine?.props.selected).toBe(true);
+        on.pressByTestId('plugins-column:mine');
+        expect(route.replace).toHaveBeenCalledWith('/plugins?view=mine');
+    });
     it('shows the Updates count only for a known positive count, never as 0 or for an unchecked Account', async () => {
         const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
