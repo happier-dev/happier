@@ -13,6 +13,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { comparePluginContributionOrder } from '@/sync/domains/plugins/contributionOrder';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { HAPPIER_PAGE_METRICS, useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
 import {
@@ -214,6 +215,8 @@ export function PluginPageHeaderActions(props: Readonly<{
                                 ...(currentUiContextReader
                                     ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
                                     : {}),
+                            }).then(outcome => {
+                                if (!outcome.ok) alertPluginActionFailure(outcome);
                             }), { tag: 'PluginPageHeaderActions.dispatch' });
                         }}
                     />

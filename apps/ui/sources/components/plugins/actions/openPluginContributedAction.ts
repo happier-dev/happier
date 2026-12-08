@@ -4,7 +4,7 @@ import type { PopoverAnchor } from '@/components/ui/popover';
 
 import { t } from '@/text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { projectPluginActionFailure, type PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
 
@@ -15,6 +15,25 @@ import type {
     PluginContributedActionOpenOutcome,
 } from './pluginContributedActionController';
 
+export function alertPluginActionFailure(
+    failure: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>,
+    fallback = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: failure.reason }).body,
+): void {
+    const details = typeof failure.details === 'object' && failure.details !== null
+        ? failure.details as Readonly<Record<string, unknown>> : null;
+    const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, fallback);
+    alertActionFailure({
+        reason: presentation.reason,
+        code: failure.code,
+        requestId: failure.requestId ?? (typeof details?.requestId === 'string' ? details.requestId : undefined),
+        context: {
+            ...(failure.reason === failure.code ? {} : readSafeFailureDetails({ reasonCode: failure.reason })),
+            ...Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
+                .map(line => [line.key, line.value])),
+        },
+    });
+}
+
 function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | 'thrown', reasonCode?: string,
     failure?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>,
     executionTarget?: PluginContributedActionDescriptor['executionTarget']): void {
@@ -24,16 +43,7 @@ function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | '
             : kind === 'unavailable' ? t('pluginRuntime.actionUnavailable')
                 : t('pluginRuntime.actionOpenFailed');
     if (failure) {
-        const details = typeof failure.details === 'object' && failure.details !== null
-            ? failure.details as Readonly<Record<string, unknown>> : null;
-        const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, message);
-        alertActionFailure({
-            reason: presentation.reason,
-            code: failure.code,
-            requestId: failure.requestId ?? (typeof details?.requestId === 'string' ? details.requestId : undefined),
-            context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
-                .map(line => [line.key, line.value])),
-        });
+        alertPluginActionFailure(failure, message);
         return;
     }
     Modal.alert(t('common.error'), message);

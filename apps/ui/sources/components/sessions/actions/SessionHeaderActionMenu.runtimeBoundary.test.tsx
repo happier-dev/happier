@@ -12,6 +12,11 @@ import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Modal } from '@/modal';
+import { t } from '@/text';
+import { PluginPageHeaderActions, resolvePluginPageHeaderActions } from '@/components/plugins/pages/pluginPageHeaderActions';
+import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
+import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { createPluginSurfaceLaunchAuthority } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 
 import { createMachineFixture, createSessionFixture, createSessionAccessFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -762,6 +767,66 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         ]);
         expect(modalAlert).not.toHaveBeenCalled();
         expect(modalShow).not.toHaveBeenCalled();
+    });
+
+    it.each(['overflow', 'direct', 'page'] as const)('presents the typed Action refusal from the %s plugin header', async (placement) => {
+        const home = homes.homes.projection!;
+        const account = await captureLazyActionAccountContext(home.id);
+        const message = 'Choose another credential';
+        const code = 'credential_scope_denied';
+        let issuedRequestId: string | undefined;
+        try {
+            externalAction = await createExternalActionAccountHttpBoundary({
+                serverUrl: account.endpointUrl, serverIdentityId: account.serverIdentityId!,
+                accountId: account.accountId, machineId: MACHINE_ID, installationId: 'preview-installation',
+                actionId: 'action.invoke', tokenEpoch: 0,
+                execute: (_input, { requestId }) => { issuedRequestId = requestId; },
+                failure: () => ({ errorCode: code, error: message, effectAttempted: false }),
+            });
+        } finally { account.dispose(); }
+        const projection = createProjection(SERVER_IDENTITY_ID);
+        if (placement === 'page') {
+            const pagePlacement = createPluginPagePlacementFixture({
+                pluginId: 'acme.preview', localId: 'preview', title: 'Preview', targetKind: 'app',
+            });
+            const [page] = resolvePluginPages({ target: { kind: 'app' }, placements: [{ ...pagePlacement, headerActions: [{
+                id: 'preview', title: 'Preview', command: { kind: 'executeAction', action: { pluginId: 'acme.preview', localId: 'run' } },
+            }] }] });
+            const screen = await renderScreen(<PluginPageHeaderActions
+                actions={resolvePluginPageHeaderActions(page)} page={page!} projection={projection}
+                actionAuthority={createPluginSurfaceLaunchAuthority({
+                    serverId: home.id, machineId: MACHINE_ID, occurrenceId: OCCURRENCE_ID,
+                })}
+                openSurface={async () => ({ ok: true })}
+            />);
+            const button = screen.findHostByTestId('plugin-app-page-header-action:preview');
+            await act(async () => { button!.props.onPress(); });
+        } else {
+            const scopedLaunchFacts = { serverId: home.id, machineId: MACHINE_ID, generation: 7, interactionEnabled: true } as const;
+            const actions = resolvePluginSessionHeaderActionPresentations({
+                projection, locale: 'en', policyContext: { platform: 'web', channel: 'internal' }, scopedLaunchFacts,
+            });
+            const session = storage.getState().sessions.sess_1!;
+            const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session}
+                pluginUiProjection={projection} pluginHeaderActions={actions} pluginHeaderActionPlacement={placement}
+                pluginUiScopedLaunchFacts={scopedLaunchFacts}
+            />);
+            await act(async () => {
+                if (placement === 'overflow') screen.findByType(DropdownMenu).props.onSelect(MENU_ID);
+                else screen.findHostByTestId(`session-header-plugin-action-${MENU_ID}`)!.props.onPress();
+            });
+        }
+
+        await vi.waitFor(() => expect(issuedRequestId).toBeTruthy());
+        await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledWith(t('common.error'), expect.stringContaining(message), expect.any(Array)));
+        expect(modalAlert).toHaveBeenCalledTimes(1);
+        const buttons = vi.mocked(Modal.alert).mock.lastCall?.[2];
+        const technicalDetails = buttons?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(technicalDetails).toBeDefined();
+        technicalDetails?.onPress?.();
+        expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('common.error')}: ${code}`);
+        expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('approvals.failureTechnicalLabels.requestId')}: ${issuedRequestId}`);
+        expect(modalAlert.mock.calls.at(-1)?.[1]).toContain(`${t('approvals.failureTechnicalLabels.effectAttempted')}: false`);
     });
 
     it('keeps the open Stop control available as streaming Session facts advance', async () => {

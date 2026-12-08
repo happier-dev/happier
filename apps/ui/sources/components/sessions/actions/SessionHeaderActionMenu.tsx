@@ -112,6 +112,7 @@ import {
 import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { HappyError } from '@/utils/errors/errors';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import {
@@ -1370,8 +1371,8 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
           : {}),
       });
-      if (outcome && 'ok' in outcome && !outcome.ok) {
-        Modal.alert(t('common.error'), t('pluginRuntime.unavailableGeneric'));
+      if (outcome && !outcome.ok) {
+        alertPluginActionFailure(outcome);
       }
     })(), { tag: 'SessionHeaderActionMenu.execute.pluginHeaderAction' });
   }, [
