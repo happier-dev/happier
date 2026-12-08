@@ -31,6 +31,7 @@ export function catalogWithPublicLimits(raw: unknown) {
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
   const publishedAddOns = {
     extraManagedServer: record(liveAddOns?.extraManagedServer),
+    extraServerMonitors: record(liveAddOns?.extraServerMonitors),
     voicePack: record(liveAddOns?.voicePack),
     backupVaultStorageGb: Array.isArray(liveAddOns?.backupVault)
       ? liveAddOns.backupVault.filter(record).map(tier => tier.storageGb).filter((value): value is number => typeof value === 'number')
@@ -81,7 +82,7 @@ export const CATALOG = catalogWithPublicLimits(
   typeof __HAPPIER_PUBLIC_PLANS__ === 'undefined' ? null : __HAPPIER_PUBLIC_PLANS__,
 );
 export const PUBLISHED_ADD_ONS = 'publishedAddOns' in CATALOG ? CATALOG.publishedAddOns : {
-  extraManagedServer: true, voicePack: true,
+  extraManagedServer: true, extraServerMonitors: true, voicePack: true,
   backupVaultStorageGb: BASE_CATALOG.addOns.backupVault.map(tier => tier.storageGb),
 };
 

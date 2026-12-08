@@ -3,6 +3,7 @@
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { describe, expect, it } from 'vitest';
 
+import { catalogWithPublicLimits } from '../../data/cloudPlans';
 import { HTML, renderPlans } from './plans';
 
 const dollars = (minor: number) =>
@@ -15,6 +16,21 @@ function page(html = HTML): Document {
 }
 
 describe('/plans reads the Happier Cloud catalog', () => {
+  it('shows the monitor pack price and quantity from the catalog', () => {
+    const offer = CATALOG.addOns.extraServerMonitors;
+    const addOn = page().querySelector('[data-addon="extra-monitors"]');
+    expect(addOn?.textContent).toContain(dollars(offer.amountMinor));
+    expect(addOn?.textContent).toContain(`${offer.unitsPerPack} extra monitors`);
+  });
+
+  it('requires a published monitor offer when a live Plans response is available', () => {
+    const publicPlans = { ...CATALOG.config, baseLimits: CATALOG.free.limits };
+    expect(catalogWithPublicLimits(publicPlans))
+      .toMatchObject({ publishedAddOns: { extraServerMonitors: false } });
+    expect(catalogWithPublicLimits({ ...publicPlans, addOns: { extraServerMonitors: CATALOG.addOns.extraServerMonitors } }))
+      .toMatchObject({ publishedAddOns: { extraServerMonitors: true } });
+  });
+
   it('shows every Cloud plan side by side, in catalog order, at its catalog price', () => {
     const doc = page();
     const columns = [...doc.querySelectorAll<HTMLElement>('[data-plan-col]')];

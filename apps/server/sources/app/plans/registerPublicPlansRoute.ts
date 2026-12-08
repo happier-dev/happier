@@ -9,6 +9,10 @@ import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { readPolarConfig } from '@/app/billing/polarClient';
 import { readBackupVaultConfig } from './backupVaultConfig';
 
+const PublicPackOfferSchema = z.object({
+    amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number(),
+});
+
 const PublicPlansResponseSchema = z.object({
     v: z.literal(1),
     baseLimits: AccountLimitsV1Schema,
@@ -20,7 +24,8 @@ const PublicPlansResponseSchema = z.object({
         seatPrices: z.array(PlanPriceV1Schema),
     })),
     addOns: z.nullable(z.object({
-        extraManagedServer: z.nullable(z.object({ amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number() })),
+        extraManagedServer: z.nullable(PublicPackOfferSchema),
+        extraServerMonitors: z.nullable(PublicPackOfferSchema),
         voicePack: z.nullable(z.object({ minutes: z.number(), amountMinor: z.number(), currency: z.string() })),
         backupVault: z.array(z.object({ storageGb: z.number(), amountMinor: z.number(), interval: z.string(), currency: z.string() })),
     })),
@@ -50,7 +55,8 @@ export function registerPublicPlansRoute(app: Fastify): void {
         const voiceConfig = readVoicePacksConfig(env);
         const vaultConfig = readBackupVaultConfig(env);
         const catalogAddOns = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns;
-        const voicePack = readPolarConfig(env)?.webhookSecret && voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
+        const polar = readPolarConfig(env);
+        const voicePack = polar?.webhookSecret && voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
             pack.minutes === catalogAddOns.voicePack.minutes && pack.amountMinor === catalogAddOns.voicePack.amountMinor
             && pack.currency === catalogAddOns.voicePack.currency)
             ? catalogAddOns.voicePack : null;
@@ -58,8 +64,11 @@ export function registerPublicPlansRoute(app: Fastify): void {
             tier.storageBytes === offer.storageGb * 1_000_000_000 && tier.amountMinor === offer.amountMinor
             && tier.currency === offer.currency)) : [];
         const extraManagedServer = limits.config?.alwaysOn ? catalogAddOns.extraManagedServer : null;
-        const addOns = extraManagedServer || voicePack || backupVault.length > 0
-            ? { extraManagedServer, voicePack, backupVault } : null;
+        const extraServerMonitors = polar?.webhookSecret
+            && limits.config?.alwaysOn?.serverMonitors.amountMinor === catalogAddOns.extraServerMonitors.amountMinor
+            ? catalogAddOns.extraServerMonitors : null;
+        const addOns = extraManagedServer || extraServerMonitors || voicePack || backupVault.length > 0
+            ? { extraManagedServer, extraServerMonitors, voicePack, backupVault } : null;
         reply.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=3600');
         return reply.send({ v: 1, baseLimits: limits.base, graceDays: limits.graceDays, plans, teams, addOns });
     });

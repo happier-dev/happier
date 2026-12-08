@@ -51,6 +51,38 @@ it('lists only configured paid plans and does not advertise unconfigured add-ons
     });
 });
 
+it('publishes the canonical monitor pack when the Home can sell it', async () => {
+    harness.resetEnv();
+    const { config } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
+    const configure = (amountMinor: number) => {
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+            ...config,
+            alwaysOn: {
+                planId: 'pro',
+                managedServers: { polarProductId: '00000000-0000-4000-8000-000000000001', amountMinor: 400 },
+                serverMonitors: { polarProductId: '00000000-0000-4000-8000-000000000002', amountMinor },
+            },
+        });
+    };
+    process.env.POLAR_ACCESS_TOKEN = 'test-token';
+    process.env.POLAR_WEBHOOK_SECRET = 'test-secret';
+    configure(500);
+    await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
+        const getPlans = async () => {
+            const response = await app.inject({ method: 'GET', url: '/v1/plans' });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        expect((await getPlans()).addOns.extraServerMonitors)
+            .toEqual({ amountMinor: 500, interval: 'month', currency: 'usd', unitsPerPack: 25 });
+        configure(450);
+        expect((await getPlans()).addOns.extraServerMonitors).toBeNull();
+        configure(500);
+        delete process.env.POLAR_WEBHOOK_SECRET;
+        expect((await getPlans()).addOns.extraServerMonitors).toBeNull();
+    });
+});
+
 it('shows only base limits when no paid plan is configured', async () => {
     harness.resetEnv();
     process.env.HAPPIER_SESSION_PINS__MAX = '40';
