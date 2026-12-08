@@ -203,4 +203,33 @@ describe('cold public-profile document', () => {
         expect(html).not.toContain('<script');
     });
 
+    it('cold-renders store_published widgets with published Store listings and safe escaping, plus a quiet empty state', () => {
+        const result = published(false);
+        const view = PublicProfileViewV1Schema.parse({ ...result.view, layout: { v: 1, items: [
+            { kind: 'widget', id: 'store-items', title: 'Published in Store', size: 'wide', frameStyle: 'card',
+                presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} } },
+        ] } });
+        const html = renderPublicProfileHtml({ kind: 'published', view }, undefined, {
+            storePublished: {
+                items: [{
+                    slug: 'triage-bot',
+                    title: '<Triage> Workflow',
+                    kind: 'workflow',
+                    summary: 'Reviews open issues.',
+                    href: 'https://happier.dev/store/triage-bot',
+                }],
+            },
+        });
+        expect(html).toContain('data-testid="public-profile-store-published-store-items"');
+        expect(html).toContain('&lt;Triage&gt; Workflow');
+        expect(html).toContain('Reviews open issues.');
+        expect(html).toContain('https://happier.dev/store/triage-bot');
+        expect(html).not.toMatch(/<script\b|<Triage>/);
+
+        const emptyHtml = renderPublicProfileHtml({ kind: 'published', view });
+        expect(emptyHtml).toContain('data-testid="public-profile-store-published-store-items"');
+        expect(emptyHtml).toContain('No published Store listings yet.');
+        expect(emptyHtml).not.toContain('<script');
+    });
+
 });

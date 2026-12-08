@@ -4,7 +4,11 @@ import { StyleSheet } from 'react-native-web';
 import { HappierUiEnvironmentProvider, HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
 import { HappierPublicProfile } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, usagePlanetMeridianWeight } from '@happier-dev/plugin-ui/presentation';
-import type { HappierPublicProfileHeroGeometry, UsagePlanetSpec } from '@happier-dev/plugin-ui/presentation';
+import type {
+    HappierPublicProfileHeroGeometry,
+    HappierPublicProfileStorePublishedHost,
+    UsagePlanetSpec,
+} from '@happier-dev/plugin-ui/presentation';
 import { buildHappierSeriesPath, resolveHappierSeriesGeometry } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -26,6 +30,8 @@ export type PublicProfileBodyInput = Readonly<{
     service?: string;
     /** When the page is served, for its synced age; the same instant its validator uses. */
     nowMs?: number;
+    /** Creator's published Store listings for an admitted `store_published` widget. */
+    storePublished?: HappierPublicProfileStorePublishedHost;
 }>;
 
 /** The same portable page as owner preview, rendered before any client effects or measurement. */
@@ -44,6 +50,7 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },
+        ...(input.storePublished ? { storePublished: input.storePublished } : {}),
         ...(hero ? { renderHero: (geometry: HappierPublicProfileHeroGeometry) => {
             const images = hero.editions[input.scheme][geometry.singleColumn ? 'phone' : 'wide'];
             return createElement('img', { src: images.one.src, srcSet: `${images.one.src} 1x, ${images.two.src} 2x`,

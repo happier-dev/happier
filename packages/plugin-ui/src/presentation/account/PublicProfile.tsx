@@ -76,6 +76,20 @@ export type PublicProfileProjection = Readonly<{
   renderDeclarative: (root: unknown, theme: HappierUiTheme, labels: InertDeclarativeLabels) => ReactNode;
 }>;
 
+export type HappierPublicProfileStorePublishedItem = Readonly<{
+  slug: string;
+  title: string;
+  kind: string;
+  summary?: string;
+  href?: string;
+}>;
+
+export type HappierPublicProfileStorePublishedHost = Readonly<{
+  items: readonly HappierPublicProfileStorePublishedItem[];
+  emptyLabel?: string;
+  kindLabel?: (kind: string) => string;
+}>;
+
 export type PublishedPublicProfileProps = Readonly<{
   view: PublicProfileDisplayView;
   projection: PublicProfileProjection;
@@ -89,6 +103,8 @@ export type PublishedPublicProfileProps = Readonly<{
   renderAvatar?: () => ReactNode;
   /** Paint, localization and identity marks for the shared Usage bodies. */
   usage?: HappierPublicProfileUsageHost;
+  /** Creator's published Store listings for the admitted `store_published` widget. */
+  storePublished?: HappierPublicProfileStorePublishedHost;
   /** A visitor's brand bar, laid over the band. */
   brand?: HappierPublicProfileBrand;
   /** One column: a phone host or a narrow window. Wider pages still wrap a pair that cannot fit. */
@@ -276,6 +292,7 @@ function PublishedPublicProfile(props: PublishedPublicProfileProps) {
         usageModels={usageModels}
         usageRecords={usageRecords}
         usage={props.usage}
+        storePublished={props.storePublished}
         owner={props.owner}
         singleColumn={columns === 1}
         coldWidthPx={props.usage?.cold ? publicProfileColdCellWidth(publicProfileColdContentWidth(columns === 1), span) : undefined}
@@ -492,6 +509,7 @@ function PublicProfileItem(
     usageModels: PublicUsageChartModels;
     usageRecords: UsageRecordsModel | null;
     usage?: HappierPublicProfileUsageHost;
+    storePublished?: HappierPublicProfileStorePublishedHost;
     owner?: HappierPublicProfileOwner;
     singleColumn: boolean;
     /** The cell's width in the page column on a host that cannot measure. */
@@ -509,6 +527,7 @@ function PublicProfileItem(
         usageModels={props.usageModels}
         usageRecords={props.usageRecords}
         usage={props.usage}
+        storePublished={props.storePublished}
         owner={props.owner}
         coldWidthPx={props.coldWidthPx === undefined ? undefined : props.coldWidthPx - 2 * resolveHappierWidgetFrameInsetPx(item.frameStyle)}
         testID={props.testID}
@@ -544,6 +563,7 @@ function PublicProfileItem(
                 usageModels={props.usageModels}
                 usageRecords={props.usageRecords}
                 usage={props.usage}
+                storePublished={props.storePublished}
                 owner={props.owner}
                 coldWidthPx={groupInnerPx === undefined ? undefined : publicProfileColdCellWidth(groupInnerPx, span)}
                 testID={props.testID}
@@ -564,6 +584,7 @@ export function HappierPublicProfileWidget(props: Readonly<{
   widgetId: string;
   labels: HappierPublicProfileLabels;
   usage?: HappierPublicProfileUsageHost;
+  storePublished?: HappierPublicProfileStorePublishedHost;
   /** The owner's in-place view of this block, exactly as the page draws it for its owner. */
   owner?: HappierPublicProfileOwner;
   testID: string;
@@ -572,7 +593,7 @@ export function HappierPublicProfileWidget(props: Readonly<{
   const widget = props.view.layout.items.flatMap(item => item.kind === 'widget' ? [item] : item.children)
     .find(item => item.id === props.widgetId);
   return widget && models ? <PublicProfileBlock widget={widget} projection={props.projection} labels={props.labels} usageModels={models} usageRecords={records}
-    usage={props.usage} owner={props.owner} testID={props.testID} bare /> : null;
+    usage={props.usage} storePublished={props.storePublished} owner={props.owner} testID={props.testID} bare /> : null;
 }
 
 function PublicProfileBlock(
@@ -583,6 +604,7 @@ function PublicProfileBlock(
     usageModels: PublicUsageChartModels;
     usageRecords: UsageRecordsModel | null;
     usage?: HappierPublicProfileUsageHost;
+    storePublished?: HappierPublicProfileStorePublishedHost;
     owner?: HappierPublicProfileOwner;
     /** The body's drawing width on a host that cannot measure. */
     coldWidthPx?: number;
@@ -606,7 +628,7 @@ function PublicProfileBlock(
     ? props.usage ? <PublicProfileUsageBody presentation={props.widget.presentation} models={props.usageModels} records={props.usageRecords}
       host={props.usage} width={props.coldWidthPx} figures={figures} testID={`${props.testID}-usage-${props.widget.id}`} /> : null
     : props.widget.presentation.kind === 'store_published'
-      ? null
+      ? <PublicProfileStorePublishedBody host={props.storePublished} testID={`${props.testID}-store-published-${props.widget.id}`} />
       : props.projection.renderDeclarative(props.widget.presentation.document.root, theme, props.labels.inert);
   const shownBody = onlyYou ? <>
     <View style={styles.quieted}>{body}</View>
@@ -633,6 +655,51 @@ function PublicProfileBlock(
     >
       {shownBody}
     </HappierWidgetFrame>
+  );
+}
+
+/** Renders the creator's admitted Published in Store listings, or a quiet empty state when none are present. */
+function PublicProfileStorePublishedBody(props: Readonly<{
+  host?: HappierPublicProfileStorePublishedHost;
+  testID: string;
+}>) {
+  const theme = useHappierUiTheme();
+  const items = props.host?.items ?? [];
+  if (items.length === 0) {
+    return (
+      <View testID={props.testID} style={styles.storePublishedList}>
+        <HappierText variant="meta" tone="secondary">
+          {props.host?.emptyLabel ?? 'No published Store listings yet.'}
+        </HappierText>
+      </View>
+    );
+  }
+  return (
+    <View testID={props.testID} style={styles.storePublishedList}>
+      {items.map((item, index) => (
+        <View
+          key={item.slug}
+          style={[
+            styles.storePublishedRow,
+            index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider, paddingTop: HAPPIER_SPACE_STEPS.s10 } : null,
+          ]}
+        >
+          <View style={styles.storePublishedHeader}>
+            {item.href ? (
+              <PublicLink href={item.href} label={item.title} rel="noopener" variant="body" />
+            ) : (
+              <HappierText variant="body" tone="neutral" emphasis="medium">{item.title}</HappierText>
+            )}
+            <HappierText variant="micro" tone="secondary">
+              {props.host?.kindLabel ? props.host.kindLabel(item.kind) : item.kind}
+            </HappierText>
+          </View>
+          {item.summary ? (
+            <HappierText variant="meta" tone="secondary">{item.summary}</HappierText>
+          ) : null}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -817,5 +884,18 @@ const styles = StyleSheet.create({
   footerLinks: {
     flexDirection: 'row',
     gap: HAPPIER_PAGE_METRICS.cardPaddingPx,
+  },
+  storePublishedList: {
+    gap: HAPPIER_SPACE_STEPS.s10,
+  },
+  storePublishedRow: {
+    gap: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx,
+  },
+  storePublishedHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: HAPPIER_SPACE_STEPS.s8,
   },
 });

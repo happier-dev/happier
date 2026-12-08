@@ -7,7 +7,7 @@ import { HAPPIER_PUBLIC_PROFILE_HERO_METRICS } from '@happier-dev/plugin-ui/pres
 
 /** Trusted document shell only: the entire visible page is the portable shared component. */
 export function renderPublicProfileHtml(result: PublicProfileReadResultV1, hero?: PublicProfileBodyInput['hero'],
-    options: Readonly<{ service?: string; nowMs?: number }> = {}): string {
+    options: Readonly<{ service?: string; nowMs?: number; storePublished?: PublicProfileBodyInput['storePublished'] }> = {}): string {
     const view = result.kind === 'published' ? result.view : null;
     // A paused or unavailable page has no view to theme it; it follows the visitor's own appearance.
     const theme = view?.appearance.theme ?? 'auto';
@@ -15,7 +15,8 @@ export function renderPublicProfileHtml(result: PublicProfileReadResultV1, hero?
     // Every page has a phone edition: its brand bar keeps only the brand, and its band and blocks recompose.
     const renderEdition = (selected: 'light' | 'dark') => {
         const body = { result, scheme: selected, ...(hero ? { hero } : {}), ...(options.service ? { service: options.service } : {}),
-            ...(options.nowMs === undefined ? {} : { nowMs: options.nowMs }) };
+            ...(options.nowMs === undefined ? {} : { nowMs: options.nowMs }),
+            ...(options.storePublished ? { storePublished: options.storePublished } : {}) };
         const wide = renderPublicProfileBody(body);
         const phone = renderPublicProfileBody({ ...body, singleColumn: true });
         return { css: phone.css, markup: `<div class="public-profile-wide">${wide.markup}</div><div class="public-profile-phone">${phone.markup}</div>` };

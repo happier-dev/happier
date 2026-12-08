@@ -591,6 +591,8 @@ export {
   type HappierPublicProfileLabels,
   type HappierPublicProfileOwner,
   type HappierPublicProfileProps,
+  type HappierPublicProfileStorePublishedHost,
+  type HappierPublicProfileStorePublishedItem,
 } from './account/PublicProfile.js';
 export type {
   HappierPublicProfileUsageHost,

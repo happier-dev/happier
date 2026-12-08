@@ -11,7 +11,14 @@ import { renderInertDeclarativeView } from '../declarative/inertDeclarativeView.
 import { projectPublicUsageChartModels, projectPublicUsageRecords } from '../data/publicUsageChartModels.js';
 import { resolveWidgetGroupCells } from '../data/widgetGroupLayout.js';
 export { HAPPIER_PUBLIC_PROFILE_HERO_METRICS } from '../presentation/layout/pageMetrics.js';
-export type { HappierPublicProfileBrand, HappierPublicProfileHeroGeometry, HappierPublicProfileLabels, HappierPublicProfileOwner } from '../presentation/account/PublicProfile.js';
+export type {
+  HappierPublicProfileBrand,
+  HappierPublicProfileHeroGeometry,
+  HappierPublicProfileLabels,
+  HappierPublicProfileOwner,
+  HappierPublicProfileStorePublishedHost,
+  HappierPublicProfileStorePublishedItem,
+} from '../presentation/account/PublicProfile.js';
 export type { HappierPublicProfileUsageHost, HappierPublicProfileUsageLabels } from '../presentation/account/PublicProfileUsage.js';
 
 type PublishedProps = Omit<Extract<PresentationProps, { view: unknown }>, 'view' | 'projection'> & Readonly<{ view: PublicProfileInputView }>;

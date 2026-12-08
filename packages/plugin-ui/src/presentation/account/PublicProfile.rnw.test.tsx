@@ -1606,4 +1606,75 @@ describe('HappierPublicProfile', () => {
       mounted.unmount();
     }
   });
+
+  it('renders store_published widgets with creator Store listings and a quiet empty state', () => {
+    const view = projectPublicProfile({
+      context,
+      policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+      metadata: {},
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+      layout: PublicProfileLayoutV1Schema.parse({
+        v: 1,
+        items: [{
+          kind: 'widget',
+          id: 'published',
+          title: 'Published in Store',
+          size: 'wide',
+          frameStyle: 'card',
+          presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} },
+        }],
+      }),
+      snapshot,
+    })!;
+    const populated = mountThroughReactNativeWeb(
+      createElement(HappierUiEnvironmentProvider, {
+        environment: projectHappierUiEnvironment(createSurfaceContext()),
+        children: createElement(HappierPublicProfile, {
+          view,
+          labels,
+          storePublished: {
+            items: [
+              {
+                slug: 'nightly-triage',
+                title: 'Nightly Triage',
+                kind: 'workflow',
+                summary: 'Summarizes open PRs every morning.',
+                href: 'https://happier.dev/store/nightly-triage',
+              },
+            ],
+            kindLabel: (kind: string) => kind === 'workflow' ? 'Workflow' : kind,
+          },
+        }),
+      }),
+    );
+    try {
+      const body = populated.container.querySelector('[data-testid="public-profile-store-published-published"]');
+      expect(body).not.toBeNull();
+      expect(body?.textContent).toContain('Nightly Triage');
+      expect(body?.textContent).toContain('Workflow');
+      expect(body?.textContent).toContain('Summarizes open PRs every morning.');
+      const link = body?.querySelector('a[href="https://happier.dev/store/nightly-triage"]');
+      expect(link).not.toBeNull();
+    } finally {
+      populated.unmount();
+    }
+
+    const empty = mountThroughReactNativeWeb(
+      createElement(HappierUiEnvironmentProvider, {
+        environment: projectHappierUiEnvironment(createSurfaceContext()),
+        children: createElement(HappierPublicProfile, {
+          view,
+          labels,
+          storePublished: { items: [], emptyLabel: 'No published Store listings yet.' },
+        }),
+      }),
+    );
+    try {
+      const body = empty.container.querySelector('[data-testid="public-profile-store-published-published"]');
+      expect(body).not.toBeNull();
+      expect(body?.textContent).toContain('No published Store listings yet.');
+    } finally {
+      empty.unmount();
+    }
+  });
 });
