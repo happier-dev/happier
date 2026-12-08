@@ -1022,6 +1022,8 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir,
+                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir),
+                pluginIds: [PLUGIN_ID],
                 accountStorageDependencies: {
                     readCredentials: async () => ({ token: 'resource-account-token', encryption: null }),
                     isCurrentAccount: (credentials) => {
