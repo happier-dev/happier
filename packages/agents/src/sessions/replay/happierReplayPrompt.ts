@@ -607,6 +607,20 @@ const SESSION_TITLE_BUDGET_SHARE = 16;
  * on the way out. Reserving the block's own hard bound up front makes that
  * refit a no-op in the normal case instead of a third, unplanned truncation.
  */
+/**
+ * Keeps slash commands quoted in replayed history from reading as commands to an agent that runs a
+ * known command found anywhere in a prompt: a word joiner (U+2060) after the slash leaves the text
+ * readable but no longer a command token. Only the agent's own `commands` change, when they open the
+ * text or follow whitespace or an escaped newline; paths and other `/word` text keep their exact bytes.
+ * Applied to Happier-authored prompt text only (through the CLI's one prompt-text owner), never to the user's message.
+ */
+export function makeHappierReplaySlashCommandsInert(seedText: string, commands: ReadonlyArray<string>): string {
+  if (commands.length === 0) return seedText;
+  const names = [...commands].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const command = new RegExp(`(?<=^|\\s|\\\\n)\\/(?=(?:${names.join('|')})(?:\\s|\\\\n|$))`, 'gu');
+  return seedText.replace(command, '/\u2060');
+}
+
 export const HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS = MENTION_BOUNDS.maxReferenceBlockChars + 2;
 
 /**

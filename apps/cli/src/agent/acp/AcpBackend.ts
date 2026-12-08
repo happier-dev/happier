@@ -58,6 +58,7 @@ import {
   readSessionControlValueId,
 } from '@/agent/runtime/sessionControlIdentifiers';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
+import { normalizePathForComparison } from '@/utils/path/normalizePathForComparison';
 import packageJson from '../../../package.json';
 import {
   type TransportHandler,
@@ -112,7 +113,7 @@ import { type AcpToolCallTracker } from './updates/toolCalls/AcpToolCallTracker'
 import { createAcpToolCallLifecycle } from './updates/toolCalls/createAcpToolCallLifecycle';
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
-import type { AcpTurnOutcome } from './backend/turn/_types';
+import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './backend/turn/_types';
 import type { AcpProviderTurnSource, AcpProviderTurnSourceFactory, AcpProviderTurnSink } from './backend/turn/providerTurns';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason } from './backend/turn/acpTurnCompletion';
 import { abortPendingAcpPermissionRequests, type AcpPendingPermissionAbortOptions } from './backend/permissions/acpPermissionFinalization';
@@ -141,6 +142,7 @@ import {
 import type { PermissionResult } from '@/agent/permissions/permissionResult';
 import type { PermissionMode } from '@/api/types';
 import { ProviderProcessExitError } from '@/agent/runtime/session/errors/ProviderProcessExitError';
+import { markAgentNativeSessionMissing } from '@/session/agentTransition/agentNativeSessionMissing';
 import { AcpPlanProjection, type NormalizedAcpPlanSnapshot } from './plans';
 
 function makeAbortError(message: string): Error {
@@ -931,12 +933,16 @@ export type NegotiatedAcpSessionCapabilities = Readonly<{
   list: boolean;
   close: boolean;
   delete: boolean;
+  fork: boolean;
+  resume: boolean;
 }>;
 
 const NO_NEGOTIATED_ACP_SESSION_CAPABILITIES: NegotiatedAcpSessionCapabilities = Object.freeze({
   list: false,
   close: false,
   delete: false,
+  fork: false,
+  resume: false,
 });
 
 /** A session method the agent's own handshake did not advertise; never retried against the agent. */
@@ -972,6 +978,8 @@ function readAcpNegotiatedSessionCapabilities(agentCapabilities: unknown): Negot
     list: advertises('list'),
     close: advertises('close'),
     delete: advertises('delete'),
+    fork: advertises('fork'),
+    resume: advertises('resume'),
   });
 }
 
@@ -984,6 +992,9 @@ function readAcpListedSessionUpdatedAtMs(value: unknown): number | null {
 /**
  * ACP backend using the official @agentclientprotocol/sdk
  */
+/** ACP's JSON-RPC "Resource not found"; on `session/load` it means the native conversation is gone. */
+const ACP_RESOURCE_NOT_FOUND_ERROR_CODE = -32002;
+
 export class AcpBackend implements AgentBackend {
   private listeners: AgentMessageHandler[] = [];
   private readonly providerTurnEventListeners = new Set<() => void>();
@@ -991,6 +1002,8 @@ export class AcpBackend implements AgentBackend {
   private spawnedProcessEnv: NodeJS.ProcessEnv = {};
   private spawnedProviderTurnSource?: AcpProviderTurnSourceFactory;
   private requireListedSessionOnLoad = false;
+  /** A caller is capturing the replayed history, so the session must be reopened with `session/load`. */
+  private historyReplayRequested = false;
   private admitInitializedAgent: ((agent: Readonly<{ version: string | null }>) => void) | null = null;
   private processLaunchCleanup: (() => void | Promise<void>) | null = null;
   private stderrAppender: BoundedTextFileAppender | null = null;
@@ -1012,6 +1025,7 @@ export class AcpBackend implements AgentBackend {
   /** Sole standard/proprietary plan replace/merge/fingerprint owner. */
   private readonly plans: AcpPlanProjection;
   private planStatePublisher: ((snapshot: NormalizedAcpPlanSnapshot) => Promise<void>) | null = null;
+  private failedTurnContinuation: AcpFailedTurnContinuationDecider | null = null;
   /** Pending permission requests that need response */
   private pendingPermissions = new Map<string, (response: RequestPermissionResponse) => void>();
 
@@ -1382,6 +1396,16 @@ export class AcpBackend implements AgentBackend {
     this.providerSource = source;
   }
 
+  /** The provider source's own record of the model that ran; a failed read leaves usage without a model. */
+  private readProviderExecutedModelId(): string | null {
+    try {
+      return readNonBlankOpaqueIdentifier(this.providerSource?.readExecutedModelId?.()) ?? null;
+    } catch (error) {
+      logger.debug('[AcpBackend] Provider could not name the executed model', error);
+      return null;
+    }
+  }
+
   /** Start a new response generation with its admitted policy, retiring timers and settlement state from the prior turn. */
   private beginResponseTurn(permissionContext?: AcpPermissionCallContext): void {
     this.turnGeneration++;
@@ -1411,6 +1435,16 @@ export class AcpBackend implements AgentBackend {
       clearTimeout(this.postIdleWithoutAssistantMessageTimeout);
       this.postIdleWithoutAssistantMessageTimeout = null;
     }
+  }
+
+  /**
+   * The runtime decides whether a turn the provider answered continues with one more prompt to the
+   * same session (a transient provider failure after the model had already answered). The turn stays
+   * open while the decision runs and while the continuation is answered, like an outstanding steer;
+   * the continuation's own answer is decided again, so the decider owns the budget.
+   */
+  setFailedTurnContinuation(decide: AcpFailedTurnContinuationDecider): void {
+    this.failedTurnContinuation = decide;
   }
 
   setPlanStatePublisher(
@@ -2104,12 +2138,16 @@ export class AcpBackend implements AgentBackend {
             && !shouldReplaceCachedPermissionToolName(existingToolCall.toolName, toolName)
             ? existingToolCall.toolName
             : toolName;
+          // The agent may attach its auto-review verdict to the request itself (params `_meta`).
+          const requestMeta = asRecord((params as { _meta?: unknown })._meta);
+          const autoReview = requestMeta ? this.transport.readToolCallAutoReview?.(requestMeta) ?? null : null;
           this.toolCalls.observe({
             toolCallId,
             kind: seededToolName,
             status: 'pending',
             ...(typeof toolCall?.title === 'string' ? { title: toolCall.title } : {}),
             ...(Object.keys(input).length > 0 ? { rawInput: input } : {}),
+            ...(autoReview ? { autoReview } : {}),
           });
           markToolCallWaitingForPermission(toolCallId, this.createHandlerContext());
           this.captureProviderToolContext(toolCallId);
@@ -2586,7 +2624,7 @@ export class AcpBackend implements AgentBackend {
       logger.debug(`[AcpBackend] Loading session: ${normalized}`);
 
       const sessionResponse = await this.requestSessionWithMcpRecovery(loadSessionRequest, (request, maxAttempts) => withRetry(
-        () => this.loadSessionOnCurrentConnection(request, initTimeout),
+        () => this.reopenSessionOnCurrentConnection(request, initTimeout),
         {
           operationName: 'LoadSession',
           maxAttempts,
@@ -2605,6 +2643,7 @@ export class AcpBackend implements AgentBackend {
       this.emitIdleStatus();
       return { sessionId: normalized };
     } catch (error) {
+      if (isAcpRequestError(error) && error.code === ACP_RESOURCE_NOT_FOUND_ERROR_CODE) markAgentNativeSessionMissing(error);
       logger.debug(
         '[AcpBackend] Error loading session:',
         createAcpRequestFailureLogRecord({ operation: 'LoadSession', error }),
@@ -2635,7 +2674,7 @@ export class AcpBackend implements AgentBackend {
         if (visitedCursors.has(cursor)) throw new Error('ACP session/list returned a repeated cursor');
         visitedCursors.add(cursor);
       }
-      throw new Error(`Could not find the requested session in the ${this.options.agentName} runtime`);
+      throw markAgentNativeSessionMissing(new Error(`Could not find the requested session in the ${this.options.agentName} runtime`));
     };
     let timeoutHandle: NodeJS.Timeout | undefined;
     try {
@@ -2650,14 +2689,20 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  /** Reuse the provider's startup deadline for both initial load and post-cancellation reload. */
-  private async loadSessionOnCurrentConnection(request: LoadSessionRequest, timeoutMs: number) {
+  /**
+   * Reopen an existing native session on the current connection, within the provider's startup
+   * deadline (initial open and post-cancellation reopen). Happier keeps its own transcript, so
+   * `session/resume` (no history replay) is preferred when the agent advertises it; `session/load`
+   * is used otherwise and whenever a caller is capturing the replayed history.
+   */
+  private async reopenSessionOnCurrentConnection(request: LoadSessionRequest, timeoutMs: number) {
     const connection = this.connection;
     if (!connection) throw new Error('ACP session/load requires an initialized provider connection');
+    const resume = this.negotiatedSessionCapabilities.resume && !this.historyReplayRequested;
     let timeoutHandle: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        connection.peer.loadSession(request),
+        resume ? connection.peer.resumeSession(request) : connection.peer.loadSession(request),
         new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => reject(this.createStartupTimeoutError('Load session', timeoutMs)), timeoutMs);
         }),
@@ -2667,22 +2712,33 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  async loadSessionWithReplayCapture(sessionId: SessionId): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
+  /**
+   * Open an existing session while capturing and suppressing whatever history the agent replays.
+   * `historyRequired: false` lets an agent that advertises `session/resume` skip the replay entirely.
+   */
+  async loadSessionWithReplayCapture(
+    sessionId: SessionId,
+    options?: Readonly<{ historyRequired?: boolean }>,
+  ): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
     this.replayCapture = new AcpReplayCapture();
+    this.historyReplayRequested = options?.historyRequired !== false;
     try {
       const result = await this.loadSession(sessionId);
       const replay = this.replayCapture.finalize();
       return { ...result, replay };
     } finally {
       this.replayCapture = null;
+      this.historyReplayRequested = false;
     }
   }
 
   /**
-   * Fork an existing session using ACP session/fork (UNSTABLE).
+   * Fork an existing session using ACP `session/fork`.
    *
-   * This is only available when the agent advertises session.fork; callers should
-   * treat failures as "not supported" and fall back to other mechanisms.
+   * The live handshake is the authority: an agent that did not advertise `sessionCapabilities.fork`
+   * (for example a release older than the one that added it) fails with
+   * `AcpSessionCapabilityNotNegotiatedError` before anything is dispatched, so callers may still
+   * choose another fork route without having mutated provider state.
    */
   async forkSession(params: Readonly<{ sessionId: SessionId; cwd?: string }>): Promise<StartSessionResult> {
     if (this.disposed) {
@@ -2703,6 +2759,9 @@ export class AcpBackend implements AgentBackend {
       const connection = this.connection;
       if (!connection) {
         throw new Error(`${this.transport.agentName} does not support ACP session/fork`);
+      }
+      if (!this.negotiatedSessionCapabilities.fork) {
+        throw new AcpSessionCapabilityNotNegotiatedError(this.transport.agentName, 'session/fork');
       }
 
       const request: ForkSessionRequest = {
@@ -2772,6 +2831,9 @@ export class AcpBackend implements AgentBackend {
 
     const response = await this.connection!.peer.listSessions(request);
     const listed = Array.isArray(response?.sessions) ? response.sessions : [];
+    // `cwd` is a filter the agent may ignore (agy 1.5.25 answers every session of every folder), so
+    // a session that reports another folder is dropped here. One without a folder is kept.
+    const requestedFolder = cwd ? normalizePathForComparison(cwd) : null;
     const sessions: AcpListedSession[] = [];
     for (const entry of listed) {
       const record = asRecord(entry);
@@ -2780,6 +2842,7 @@ export class AcpBackend implements AgentBackend {
       if (!sessionId) continue;
       const title = typeof record?.title === 'string' && record.title.trim().length > 0 ? record.title : null;
       const listedCwd = typeof record?.cwd === 'string' && record.cwd.trim().length > 0 ? record.cwd : null;
+      if (requestedFolder && listedCwd && normalizePathForComparison(listedCwd) !== requestedFolder) continue;
       sessions.push({
         sessionId,
         cwd: listedCwd,
@@ -3148,6 +3211,7 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'usage_update') {
         // Explicit keys identify independent usage snapshots; unkeyed providers retain their session snapshot.
         const usageKey = readNonBlankOpaqueIdentifier(update.key) ?? 'acp-usage-update';
+        const usageModelId = this.readProviderExecutedModelId();
         const usedRaw = (update as any).used;
         const sizeRaw = (update as any).size;
         const usageCost = readAcpUsageCost(update as Record<string, unknown>);
@@ -3163,6 +3227,7 @@ export class AcpBackend implements AgentBackend {
             tokens,
             source: 'acp-usage-update',
             ...(usageCost ? { cost: usageCost } : {}),
+            ...(usageModelId ? { modelId: usageModelId } : {}),
           });
         }
         // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
@@ -3176,6 +3241,7 @@ export class AcpBackend implements AgentBackend {
               tokens,
               source: 'acp-usage-update',
               ...(usageCost ? { cost: usageCost } : {}),
+              ...(usageModelId ? { modelId: usageModelId } : {}),
             });
           }
         }
@@ -3700,8 +3766,56 @@ export class AcpBackend implements AgentBackend {
       return false;
     }
 
-    this.finalizeTurnOutcome(mapStopReasonToAcpTurnOutcome(stopReason));
+    const outcome = mapStopReasonToAcpTurnOutcome(stopReason);
+    if (this.failedTurnContinuation && outcome.kind !== 'aborted' && !this.providerTurn && !this.options.inFlightSteer) {
+      void this.continueAnsweredTurn(outcome, turnGeneration, this.failedTurnContinuation);
+      return true;
+    }
+    this.finalizeTurnOutcome(outcome);
     return true;
+  }
+
+  /** Whether this turn generation still waits on its answer, with nothing else having settled it. */
+  private isTurnGenerationAwaitingAnswer(turnGeneration: number): boolean {
+    return !this.disposed
+      && turnGeneration === this.turnGeneration
+      && !this.isTurnGenerationClosed(turnGeneration)
+      && this.waitingForResponse;
+  }
+
+  /**
+   * Ask the runtime whether an answered turn continues; send its continuation within the same turn
+   * generation (the in-flight steer path) or settle the turn on the answer it already has. A
+   * continuation the provider refuses settles the turn on that answer, so the failure still surfaces.
+   */
+  private async continueAnsweredTurn(
+    outcome: AcpTurnOutcome,
+    turnGeneration: number,
+    decide: AcpFailedTurnContinuationDecider,
+  ): Promise<void> {
+    let prompt: string | null = null;
+    try {
+      prompt = await decide({ outcome });
+    } catch (error) {
+      logger.warn('[AcpBackend] Failed-turn continuation decision failed; settling the turn', error);
+    }
+    if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
+    if (!prompt || !this.acpSessionId) {
+      this.finalizeTurnOutcome(outcome);
+      return;
+    }
+    try {
+      const evidence = await this.sendSteerPromptWithEvidence(this.acpSessionId, prompt);
+      if (evidence.kind === 'effect_may_have_occurred') await evidence.finalResponseEvidence;
+    } catch (error) {
+      // A continuation the provider may have run already failed the response wait on the steer path.
+      // While a user steer is still outstanding, its answer settles the turn instead.
+      if (error instanceof AcpPromptSubmissionPhaseError && error.phase === 'rejected_before_effect'
+        && this.countOutstandingSteerPrompts(turnGeneration) === 0 && this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+        logger.warn('[AcpBackend] Provider refused the failed-turn continuation; settling the turn', error);
+        this.finalizeTurnOutcome(outcome);
+      }
+    }
   }
 
   /** A running prompt waiting on a permission or question answer cannot take a steer; hold steering until it moves on. */
@@ -4025,7 +4139,7 @@ export class AcpBackend implements AgentBackend {
             ? promptResponseRecord.modelId
             : typeof promptResponseRecord.model === 'string'
               ? promptResponseRecord.model
-              : undefined;
+              : this.readProviderExecutedModelId() ?? undefined;
 
         this.emit({
           type: 'token-count',
@@ -4757,7 +4871,7 @@ export class AcpBackend implements AgentBackend {
         }
         await sourceStopped;
         this.replayCapture = new AcpReplayCapture();
-        const response = await this.loadSessionOnCurrentConnection({
+        const response = await this.reopenSessionOnCurrentConnection({
           sessionId, cwd: this.options.cwd, mcpServers: this.buildAcpMcpServersForSessionRequest(),
         }, this.transport.getInitTimeout());
         this.lastSelectedPermissionOptionIdByToolCallId.clear();

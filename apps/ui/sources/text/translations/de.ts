@@ -7200,6 +7200,9 @@ export const de: TranslationStructure = {
             more: ({ count }: { count: number }) => `+${count} weitere`,
             elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
             unknownToolTitle: 'Tool',
+            autoApproved: "automatisch genehmigt",
+            autoReviewAsked: "Auto-Prüfung fragt nach",
+            autoReviewAskedNoRule: "nachgefragt: keine Auto-Prüfungsregel passt",
         },
         taskOutputView: {
             waitingForTask: 'Wartet, bis die Hintergrundaufgabe fertig ist.',
@@ -10733,6 +10736,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
         eventActionOpenLink: "Link öffnen",
         eventActionVerifyAccount: "Konto bestätigen",
+        eventActionContinueWithHistory: "Mit Verlauf fortsetzen",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'Gilt ab deiner nächsten Nachricht',
         runtimeConfigOutcomeQueuedUntilReady: 'Eingereiht, bis bereit',
         runtimeConfigOutcomeAlreadySet: 'Schon gesetzt',

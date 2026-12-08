@@ -64,9 +64,14 @@ function buildSnapshotPatch(params: Readonly<{
   toolCallId: string;
   kind: string;
   status: AcpToolCallSnapshot['status'] | undefined;
+  transport: HandlerContext['transport'];
 }>): AcpToolCallSnapshot {
   const { update, source, toolCallId, kind, status } = params;
   const patch: Record<string, unknown> = { toolCallId, kind };
+  // Only the update that carries a verdict sets it; later updates keep it (merge retains omitted fields).
+  const providerMeta = asRecord(update._meta);
+  const autoReview = providerMeta ? params.transport.readToolCallAutoReview?.(providerMeta) ?? null : null;
+  if (autoReview) patch.autoReview = autoReview;
   if (status !== undefined) patch.status = status;
   if (hasOwn(update, 'title')) patch.title = update.title ?? null;
   if (hasOwn(update, 'locations')) patch.locations = update.locations ?? null;
@@ -176,7 +181,7 @@ export function projectToolCallUpdate(
     : ctx.transport.extractToolNameFromId?.(toolCallId)
       ?? inferToolKind(update)
       ?? (typeof previous?.snapshot.kind === 'string' ? previous.snapshot.kind : 'unknown');
-  const patch = buildSnapshotPatch({ update, source, toolCallId, kind, status });
+  const patch = buildSnapshotPatch({ update, source, toolCallId, kind, status, transport: ctx.transport });
   const merged = mergeToolCallSnapshot(previous?.snapshot ?? null, patch);
   const wasActive = previous !== null;
 

@@ -50,7 +50,7 @@ function writeFakeAcpAgentScript(params: {
 
         if (recordedRequestsPath) appendFileSync(recordedRequestsPath, JSON.stringify({ method, params }) + '\\n');
         if (method === 'initialize') {
-          ok(id, { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } });
+          ok(id, { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true, sessionCapabilities: { fork: {} } } });
           continue;
         }
 

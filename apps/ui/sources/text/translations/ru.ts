@@ -7607,6 +7607,9 @@ export const ru: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} ещё`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}с`,
       unknownToolTitle: "Инструмент",
+      autoApproved: "одобрено автоматически",
+      autoReviewAsked: "автопроверка запросила подтверждение",
+      autoReviewAskedNoRule: "запрошено: нет подходящего правила автопроверки",
     },
     taskOutputView: {
       waitingForTask: "Ожидание завершения фоновой задачи.",
@@ -11287,6 +11290,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
         eventActionOpenLink: "Открыть ссылку",
         eventActionVerifyAccount: "Подтвердить аккаунт",
+        eventActionContinueWithHistory: "Продолжить с историей",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Применится перед вашим следующим сообщением",
     runtimeConfigOutcomeQueuedUntilReady: "В очереди до готовности",
     runtimeConfigOutcomeAlreadySet: "Уже установлено",

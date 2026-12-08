@@ -7624,6 +7624,9 @@ export const pl: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} więcej`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "Narzędzie",
+      autoApproved: "zatwierdzono automatycznie",
+      autoReviewAsked: "automatyczny przegląd zapytał",
+      autoReviewAskedNoRule: "zapytano: brak pasującej reguły automatycznego przeglądu",
     },
     taskOutputView: {
       waitingForTask: "Oczekiwanie na zakończenie zadania w tle.",
@@ -11393,6 +11396,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
         eventActionOpenLink: "Otwórz link",
         eventActionVerifyAccount: "Zweryfikuj konto",
+        eventActionContinueWithHistory: "Kontynuuj z historią",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Zostanie zastosowane przed następną wiadomością",
     runtimeConfigOutcomeQueuedUntilReady: "W kolejce do czasu gotowości",
     runtimeConfigOutcomeAlreadySet: "Już ustawione",

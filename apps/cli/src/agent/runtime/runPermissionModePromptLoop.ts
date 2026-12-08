@@ -1,8 +1,10 @@
 import type { ApiSessionClient, SessionProviderInputOutcomeObserver } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { resolveAppendSystemPromptBaseOverride, resolveAppendSystemPromptQueueKeyValue } from '@/agent/runtime/permission/appendSystemPromptField';
 import {
   initializePermissionModeStateSync,
@@ -17,7 +19,7 @@ import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendin
 import { isAbortLikeError } from '@/agent/executionRuns/runtime/turnDelivery';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
+import { isAgentNativeResumeIdentityMismatchError, resolveFailedResumeNoticeAction } from '@/session/agentTransition/agentNativeReturn';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import { readNewestSessionModelsMetadataStateV1 } from '@happier-dev/agents';
@@ -376,8 +378,14 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.onStrictInitialResumeFailure?.({ resumeId, error });
           }
           const formatted = opts.formatPromptErrorMessage(error);
-          opts.messageBuffer.addMessage(`Resume failed; cannot continue: ${formatted}`, 'status');
-          opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: `Resume failed; cannot continue: ${formatted}` });
+          const notice = `Resume failed; cannot continue: ${formatted}`;
+          opts.messageBuffer.addMessage(notice, 'status');
+          const noticeAction = resolveFailedResumeNoticeAction(error);
+          if (noticeAction.actionV1) {
+            opts.session.sendSessionEvent({ type: 'message', message: notice, ...noticeAction });
+          } else {
+            opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: notice });
+          }
           try {
             await opts.runtime.reset();
           } catch {
@@ -540,6 +548,13 @@ export async function runPermissionModePromptLoop(opts: {
 
     const providerOwnsPromptTurn = opts.runtime.promptTurnOwner === 'provider';
     const special = parseSpecialCommand(message.message.text);
+    const accountCommandNotice = describeProviderAccountSlashCommand(opts.agentMessageType, message.message.text, opts.providerName);
+    if (accountCommandNotice) {
+      postNotice(accountCommandNotice);
+      confirmQueuedUserMessageDeliveredToProvider(message, undefined, { kind: 'command' });
+      if (!providerOwnsPromptTurn) opts.sendReady();
+      continue;
+    }
     if (special.type === 'clear' && opts.describeUnavailableRuntimeReset) {
       postNotice(opts.describeUnavailableRuntimeReset('clear'));
       confirmQueuedUserMessageDeliveredToProvider(message, undefined, { kind: 'command' });
@@ -703,7 +718,7 @@ export async function runPermissionModePromptLoop(opts: {
         : '';
       const providerPrompt =
         shouldApplyFreshSessionSystemPrompt && effectiveAppendSystemPrompt.trim().length > 0
-          ? `${effectiveAppendSystemPrompt.trim()}\n\n${seedResolution.providerPrompt}`
+          ? `${makeHappierAuthoredPromptTextInertForSession(effectiveAppendSystemPrompt.trim(), opts.session.getMetadataSnapshot())}\n\n${seedResolution.providerPrompt}`
           : seedResolution.providerPrompt;
 
       const dispatchProviderPrompt = async () => {

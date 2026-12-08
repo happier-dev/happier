@@ -6476,6 +6476,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             more: ({ count }: { count: number }) => `+${count} 更多`,
             elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
             unknownToolTitle: '工具',
+            autoApproved: "已自動核准",
+            autoReviewAsked: "自動審查請求確認",
+            autoReviewAskedNoRule: "請求確認：沒有符合的自動審查規則",
         },
         taskOutputView: {
             waitingForTask: '正在等待背景工作完成。',
@@ -9405,6 +9408,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "供應商復原已停止；不會自動重試",
         eventActionOpenLink: "開啟連結",
         eventActionVerifyAccount: "驗證帳號",
+        eventActionContinueWithHistory: "帶著歷史記錄繼續",
         runtimeConfigOutcomeAppliesBeforeNextMessage: '將在你下一則訊息前生效',
         runtimeConfigOutcomeQueuedUntilReady: '已排隊，等待就緒',
         runtimeConfigOutcomeAlreadySet: '已設定',

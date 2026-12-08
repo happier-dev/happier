@@ -275,6 +275,8 @@ export type CliDetectSpec = Readonly<{
    * When omitted/undefined, the snapshot returns null (unknown/unsupported).
    */
   loginStatusArgs?: ReadonlyArray<string> | null;
+  /** Environment added to every ambient probe of this CLI (for example, to keep a self-updater off). */
+  probeEnv?: Readonly<Record<string, string>>;
 }>;
 
 export type AgentCatalogEntry = Readonly<{

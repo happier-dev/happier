@@ -7394,6 +7394,9 @@ export const zhHans: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} 更多`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "工具",
+      autoApproved: "已自动批准",
+      autoReviewAsked: "自动审查请求确认",
+      autoReviewAskedNoRule: "请求确认：没有匹配的自动审查规则",
     },
     taskOutputView: {
       waitingForTask: "正在等待后台任务完成。",
@@ -11012,6 +11015,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
         eventActionOpenLink: "打开链接",
         eventActionVerifyAccount: "验证帐号",
+        eventActionContinueWithHistory: "带着历史记录继续",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "将在你下一条消息前生效",
     runtimeConfigOutcomeQueuedUntilReady: "已排队，等待就绪",
     runtimeConfigOutcomeAlreadySet: "已设置",

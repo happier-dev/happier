@@ -566,11 +566,30 @@ export const AGENTS_CORE = {
         detectKey: providerDetectKey('agy'),
         flavorAliases: [],
         cloudConnect: { vendorKey: 'antigravity', status: 'wired' },
+        // agy runs a known slash command found anywhere in a prompt, not only a leading one. Built-in
+        // commands named in the agy 1.x changelog (agy has no machine-readable command listing offline).
+        promptSlashCommandsRunAnywhere: [
+            'add-dir', 'agents', 'artifact', 'browser', 'btw', 'changelog', 'clear', 'codesearch', 'compact',
+            'config', 'context', 'copy', 'credits', 'diff', 'effort', 'fast', 'fork', 'goal', 'help', 'hooks',
+            'keybindings', 'learn', 'login', 'logout', 'mcp', 'model', 'new', 'open', 'permissions', 'plan',
+            'planning', 'plugin', 'plugins', 'projects', 'quota', 'record', 'remote-control', 'rename', 'resume',
+            'rewind', 'search', 'settings', 'skills', 'swarm', 'tasks', 'teamwork', 'teamwork-preview', 'theme',
+            'thinking', 'title', 'usage', 'voice',
+        ],
         connectedServices: {
             supportedServiceIds: ['antigravity'],
+            // agy 1.5.x `/logout` deletes the signed-in token and `/login` starts a new Google sign-in.
+            accountSlashCommands: ['/login', '/logout'],
             accountUsageReads: [{
                 serviceId: 'antigravity', defaultEnabled: false, confirmBeforeEnabling: true,
                 learnMoreUrl: 'https://antigravity.google/docs/faq',
+                // `agy usage` meters each model group apart; its bucket ids start with these ids
+                // (`gemini-weekly`, `3p-5h`). Observed agy 1.5.25: Gemini and Orchestrator models
+                // (`gemini-*`) vs "Claude and GPT models".
+                modelFamilies: [
+                    { id: 'gemini', modelIdPrefixes: ['gemini-'] },
+                    { id: '3p', modelIdPrefixes: ['claude-', 'gpt-'] },
+                ],
             }],
             sessionAuthSwitch: {
                 continuityMode: 'restart_shared_state_required',
@@ -599,8 +618,11 @@ export const AGENTS_CORE = {
         // read an Agy-native transcript store directly.
         sessionStorage: { direct: false, persisted: true },
         sessionCapabilities: {
-            sessionListing: 'unsupported',
-            sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+            // ACP session/list (1.5.20+ lists only this CLI's conversations) and session/fork (1.5.23+).
+            // The live ACP handshake gates both before dispatch on older releases.
+            sessionListing: 'supported',
+            sessionListingSource: 'acp',
+            sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
             sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'supported' },
         },
@@ -610,9 +632,12 @@ export const AGENTS_CORE = {
         // create → list/load round trip proves equivalence.
         localControl: { supported: true, topology: 'exclusive', attachStrategy: 'tmux' },
         // agy acp steers a running turn when another session/prompt arrives (CLI 1.5.0 notes; verified on 1.5.18).
+        // Observed on 1.5.25: the reply being streamed keeps streaming after the steer and ends with a
+        // usage_update; the steer's own answer follows it.
         runtimeInput: {
             inFlightSteerSupported: true,
             terminalPromptInjectionSupported: false,
+            inFlightSteerReplyBoundary: 'usage_report',
         },
         tools: { delivery: 'native_mcp', support: 'supported' },
         media: {

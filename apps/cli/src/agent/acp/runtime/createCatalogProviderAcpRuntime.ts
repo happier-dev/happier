@@ -10,7 +10,7 @@ import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
 import { createAgentSessionMediaPersister } from '@/session/sessionMedia/createAgentSessionMediaPersister';
 import { createSessionMediaAccessPolicy } from '@/session/sessionMedia/createSessionMediaAccessPolicy';
-import { AGENTS_CORE, isAgentMediaCapabilitySupported, supportsAgentInFlightSteer } from '@happier-dev/agents';
+import { AGENTS_CORE, isAgentMediaCapabilitySupported, getAgentRuntimeInputCapability, supportsAgentInFlightSteer } from '@happier-dev/agents';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import { createVendorResumeIdMetadataPublisher } from '@/session/metadata/createVendorResumeIdMetadataPublisher';
 
@@ -118,7 +118,10 @@ export function createCatalogProviderAcpRuntime<TBackendOptions extends object =
     sessionIdentity,
     resolveExpectedVendorSessionIdForResume: params.resolveExpectedVendorSessionIdForResume,
     hooks: params.hooks,
-    inFlightSteer: params.inFlightSteer ?? { enabled: supportsAgentInFlightSteer(params.provider) },
+    inFlightSteer: params.inFlightSteer ?? {
+      enabled: supportsAgentInFlightSteer(params.provider),
+      replyBoundary: getAgentRuntimeInputCapability(params.provider).inFlightSteerReplyBoundary,
+    },
     memoryRecallGuidance: params.memoryRecallGuidance,
     resolveSessionModelConfigUpdate: params.resolveSessionModelConfigUpdate,
     deriveSessionModelsFromConfigOptions: params.deriveSessionModelsFromConfigOptions,

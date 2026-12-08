@@ -222,9 +222,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     try {
       await expect(claudeRemoteLauncher(session)).resolves.toBe('exit');
       expect(session.sessionId).toBe('claude-current');
+      // The transcript is gone, so the notice offers to continue with the Session's history.
       expect(session.client.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
         type: 'message',
         message: expect.stringContaining('transcript is unavailable'),
+        actionV1: { kind: 'continue_with_history' },
       }));
       expect(infoFile).toHaveBeenCalledWith('[remote]: launch error', expect.objectContaining({
         error: expect.stringContaining('ClaudeResumeSessionUnavailableError'),
@@ -299,6 +301,9 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       expect(session.client.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
         type: 'message', message: expect.stringContaining('transcript is unavailable'),
       }));
+      // A denied inspection proves nothing about the conversation: no continue-with-history offer.
+      expect(vi.mocked(session.client.sendSessionEvent).mock.calls
+        .some(([event]) => (event as { actionV1?: unknown }).actionV1 !== undefined)).toBe(false);
     } finally {
       finishEchoSeed.resolve(undefined);
       stat.mockImplementation(actualFs.statSync);

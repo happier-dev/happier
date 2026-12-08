@@ -7951,6 +7951,9 @@ export const it: TranslationStructure = {
         more: ({ count }: { count: number }) => `+${count} altri`,
         elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
         unknownToolTitle: "Strumento",
+        autoApproved: "approvato automaticamente",
+        autoReviewAsked: "la revisione automatica ti ha chiesto",
+        autoReviewAskedNoRule: "chiesto: nessuna regola di revisione automatica corrisponde",
       },
       taskOutputView: {
         waitingForTask: "In attesa che l’attività in background termini.",
@@ -11721,6 +11724,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Ripristino del provider interrotto; nessun nuovo tentativo automatico",
         eventActionOpenLink: "Apri link",
         eventActionVerifyAccount: "Verifica account",
+        eventActionContinueWithHistory: "Continua con la cronologia",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Verrà applicato prima del tuo prossimo messaggio",
     runtimeConfigOutcomeQueuedUntilReady: "In coda finché non è pronto",
     runtimeConfigOutcomeAlreadySet: "Già impostato",

@@ -22,7 +22,47 @@ async function recordSubagent(profile: string, subagentId: string, role: string)
   await writeFile(join(dir, `${subagentId}.json`), JSON.stringify({ conversationId: subagentId, subagentDescriptor: { typeName: 'self', role } }));
 }
 
+async function deliverLaunchMessage(profile: string, subagentId: string, launchCallId: string, toolName = 'invoke_subagent', timestamp = '2026-12-07T10:00:00Z'): Promise<void> {
+  const dir = join(profile, 'antigravity-cli', 'brain', subagentId, '.system_generated', 'messages');
+  await mkdir(dir, { recursive: true });
+  // Shape of the launch message agy 1.5 writes into a new child's inbox (values redacted).
+  await writeFile(join(dir, `${launchCallId}-launch.json`), JSON.stringify({
+    id: 'message-1', sender: PARENT, recipient: subagentId, content: 'Work on it.', priority: 'MESSAGE_PRIORITY_HIGH',
+    timestamp, renderDetails: { messageTitle: 'Task' },
+    sourceMetadata: { contentKind: 'CONTENT_KIND_CONVERSATION', conversationId: PARENT, rootConversationId: PARENT, stepIndex: 4,
+      tool: { conversationId: PARENT, stepIndex: 4, toolCall: { id: launchCallId, name: toolName, argumentsJson: '{}' } } },
+  }));
+}
+
 describe('Antigravity subagent attribution', () => {
+  it('links a subagent to the launch call named in its own inbox, even when launches share a role', async () => {
+    await withTempDir('agy-subagents-', async (profile) => {
+      const resolve = createAgySubagentSidechainResolver({ processEnv: { GEMINI_HOME: profile } });
+      resolve(launch('call_alpha', 'Runner'));
+      resolve(launch('call_beta', 'Runner'));
+      await recordSubagent(profile, ALPHA, 'Runner');
+      await recordSubagent(profile, BETA, 'Runner');
+      await deliverLaunchMessage(profile, ALPHA, 'call_alpha');
+      await deliverLaunchMessage(profile, BETA, 'call_beta');
+
+      expect(resolve(subagentCall(BETA))).toBe('call_beta');
+      expect(resolve(subagentCall(ALPHA))).toBe('call_alpha');
+    });
+  });
+
+  it('moves a subagent\'s later activity to the card of the send_message that gave it more work', async () => {
+    await withTempDir('agy-subagents-', async (profile) => {
+      const resolve = createAgySubagentSidechainResolver({ processEnv: { GEMINI_HOME: profile } });
+      resolve(launch('call_alpha', 'Runner'));
+      await recordSubagent(profile, ALPHA, 'Runner');
+      await deliverLaunchMessage(profile, ALPHA, 'call_alpha');
+      expect(resolve(subagentCall(ALPHA))).toBe('call_alpha');
+
+      await deliverLaunchMessage(profile, ALPHA, 'call_send', 'send_message', '2026-12-07T10:05:00Z');
+      expect(resolve({ ...subagentCall(ALPHA), callId: `${ALPHA}:call_2` })).toBe('call_send');
+    });
+  });
+
   it('links parallel subagents to their own launch by the role agy recorded, whatever order they report in', async () => {
     await withTempDir('agy-subagents-', async (profile) => {
       const resolve = createAgySubagentSidechainResolver({ processEnv: { GEMINI_HOME: profile } });

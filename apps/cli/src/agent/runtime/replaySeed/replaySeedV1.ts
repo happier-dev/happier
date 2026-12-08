@@ -1,3 +1,4 @@
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { logger } from '@/ui/logger';
 
 export type ReplaySeedV1 = {
@@ -52,10 +53,12 @@ export function buildProviderPromptWithReplaySeed(params: Readonly<{
     return { providerPrompt: params.userText, shouldConsumeSeed: false, seedText: '' };
   }
 
+  // The Session's current Agent (its metadata flavor) is the one receiving the seed.
+  const seedText = makeHappierAuthoredPromptTextInertForSession(seed!.seedText, params.metadata);
   return {
-    providerPrompt: `${seed!.seedText}\n\n${params.userText}`,
+    providerPrompt: `${seedText}\n\n${params.userText}`,
     shouldConsumeSeed: true,
-    seedText: seed!.seedText,
+    seedText,
   };
 }
 

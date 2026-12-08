@@ -34,6 +34,7 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
 import { readCodexTurnFailureSettlement } from '@/backends/codex/runtime/sessionTurnLifecycle';
 import { createDeferred } from '@/testkit/async/deferred';
+import { isAgentNativeSessionMissingError } from '@/session/agentTransition/agentNativeSessionMissing';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -168,6 +169,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
     omitTurnCompletedForPrompt?: string;
     failStateRuntimeInitializationOnce?: boolean;
     failLocalDbLogDbLockInitializationOnce?: boolean;
+    rejectResumeAsMissingRollout?: boolean;
 }>): Promise<string> {
     const scriptPath = join(params.dir, 'fake-codex-app-server.mjs');
     const script = [
@@ -257,6 +259,11 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '        continue;',
         '    }',
         '    if (msg.method === "thread/resume") {',
+        `        if (${JSON.stringify(params.rejectResumeAsMissingRollout === true)}) {`,
+        // Observed on codex-cli 0.174.0 app-server for a thread id with no rollout.
+        '            process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: "no rollout found for thread id " + (msg.params?.threadId ?? "") } }) + "\\n");',
+        '            continue;',
+        '        }',
         `        if (${JSON.stringify(params.rejectPermissionsProfile === true)} && msg.params?.permissions) {`,
         '            process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "invalid params: permissions unsupported" } }) + "\\n");',
         '            continue;',
@@ -1803,6 +1810,7 @@ describe('createCodexAppServerRuntime', () => {
             resumeRecoveryTimeoutMs?: number;
             failStateRuntimeInitializationOnce?: boolean;
             failLocalDbLogDbLockInitializationOnce?: boolean;
+            rejectResumeAsMissingRollout?: boolean;
         }> = {},
     ): Promise<{
         root: string;
@@ -1868,6 +1876,7 @@ describe('createCodexAppServerRuntime', () => {
             omitTurnCompletedForPrompt: options.omitTurnCompletedForPrompt,
             failStateRuntimeInitializationOnce: options.failStateRuntimeInitializationOnce,
             failLocalDbLogDbLockInitializationOnce: options.failLocalDbLogDbLockInitializationOnce,
+            rejectResumeAsMissingRollout: options.rejectResumeAsMissingRollout,
         });
         envScope.patch({
             HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
@@ -1969,6 +1978,23 @@ describe('createCodexAppServerRuntime', () => {
                 params: expect.objectContaining({ threadId: 'thread-resume-after-state-runtime-pressure' }),
             }),
         ]));
+    });
+
+    it('reports a missing native session when Codex has no rollout for the resumed thread', async () => {
+        const { root } = await createRuntimeFixture(
+            'happier-codex-app-server-runtime-missing-rollout-',
+            { rejectResumeAsMissingRollout: true },
+        );
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: { updateMetadata: vi.fn() } as any,
+            permissionMode: 'default',
+        });
+
+        const error = await runtime.startOrLoad({ resumeId: 'thread-gone' }).then(() => null, (caught: unknown) => caught);
+
+        expect(isAgentNativeSessionMissingError(error)).toBe(true);
     });
 
     it('retries native resume when Codex local and log SQLite databases are locked during startup', async () => {

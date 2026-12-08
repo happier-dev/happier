@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { logger } from '@/ui/logger';
+import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { ConnectedServiceImportError } from '@/cloud/connectedServices/connectedServiceImportError';
 import { resolveAgyMachineProfileDir } from '../acp/agyAcpLaunch';
 
@@ -51,6 +52,14 @@ export function serializeAgyNativeCliCredential(credential: Readonly<{
       expires_in: Math.max(0, Math.floor((expiresAt - now) / 1000)),
     },
   };
+}
+
+/** Write `credential` as the agy token file of the `--gemini-dir` profile at `profileDir`. */
+export async function writeAgyNativeTokenFile(
+  profileDir: string,
+  credential: Parameters<typeof serializeAgyNativeCliCredential>[0],
+): Promise<void> {
+  await writeJsonAtomic(join(profileDir, ...AGY_NATIVE_TOKEN_FILE_SEGMENTS), serializeAgyNativeCliCredential(credential));
 }
 
 // Native CLI 1.3.3 uses a 500 ms detector budget, a 5 s Keyring read budget,

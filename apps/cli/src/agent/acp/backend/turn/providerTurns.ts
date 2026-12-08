@@ -34,6 +34,11 @@ export type AcpProviderTurnSource = Readonly<{
   claimLiveUpdate?(update: SessionUpdate, context: Readonly<{ foregroundActive: boolean }>): boolean;
   /** Live provider work can overlap a prompt without identifying which input produced a request. */
   hasUnattributedWork?(): boolean;
+  /**
+   * The model that ran the provider's latest generation, for providers that name it only in their own
+   * records. Usage this backend publishes without a model id carries it.
+   */
+  readExecutedModelId?(): string | null;
   /** Capture live work before the host abandons the prompt's unresolved calls. */
   onTurnFinished?(outcome: AcpTurnOutcome): void;
   dispose(): void | Promise<void>;

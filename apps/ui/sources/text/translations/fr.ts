@@ -7187,6 +7187,9 @@ export const fr: TranslationStructure = {
             more: ({ count }: { count: number }) => `+${count} de plus`,
             elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
             unknownToolTitle: 'Outil',
+            autoApproved: "approuvé automatiquement",
+            autoReviewAsked: "la revue automatique vous a demandé",
+            autoReviewAskedNoRule: "demandé : aucune règle de revue automatique ne correspond",
         },
         taskOutputView: {
             waitingForTask: 'En attente de la fin de la tâche en arrière-plan.',
@@ -10720,6 +10723,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "La récupération du fournisseur est arrêtée ; aucune nouvelle tentative automatique",
         eventActionOpenLink: "Ouvrir le lien",
         eventActionVerifyAccount: "Vérifier le compte",
+        eventActionContinueWithHistory: "Continuer avec l'historique",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'S’applique avant ton prochain message',
         runtimeConfigOutcomeQueuedUntilReady: 'En file d’attente jusqu’à disponibilité',
         runtimeConfigOutcomeAlreadySet: 'Déjà défini',

@@ -180,6 +180,16 @@ function extractResetDelayText(value: unknown): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
+// google.rpc.ErrorInfo / RetryInfo fields inside error text, in the Go-map rendering
+// (`quotaResetDelay:4m42s`) or the HTTP JSON body (`"quotaResetDelay": "4m42s"`).
+const EMBEDDED_DELAY_FIELD = /\b(?:quotaResetDelay|retryDelay)"?\s*:\s*"?([^\s\]",}]+)/u;
+const EMBEDDED_TIMESTAMP_FIELD = /\bquotaResetTime[Ss]tamp"?\s*:\s*"?([^\s\]",}]+)/u;
+
+function timingFromEmbeddedFields(text: string, nowMs: number): ProviderResetTiming | null {
+  return timingFromDuration(EMBEDDED_DELAY_FIELD.exec(text)?.[1], nowMs)
+    ?? timingFromTimestamp(EMBEDDED_TIMESTAMP_FIELD.exec(text)?.[1], nowMs);
+}
+
 function collectStringCandidates(value: unknown, output: string[]): void {
   if (typeof value === 'string') {
     output.push(value);
@@ -246,6 +256,8 @@ export function parseProviderResetAt(input: Readonly<{
   const textCandidates: string[] = [];
   collectStringCandidates(input.body, textCandidates);
   for (const candidate of textCandidates) {
+    const embeddedTiming = timingFromEmbeddedFields(candidate, input.nowMs);
+    if (embeddedTiming) return embeddedTiming;
     const tuiResetTiming = timingFromClaudeTuiResetText(candidate, input.nowMs);
     if (tuiResetTiming) return tuiResetTiming;
     const timing = timingFromDuration(extractResetDelayText(candidate), input.nowMs);

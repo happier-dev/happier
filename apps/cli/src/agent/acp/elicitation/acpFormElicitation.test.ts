@@ -47,6 +47,20 @@ describe('projectAcpFormElicitation', () => {
       .toEqual({ q1: ['1'], q1_other: 'kiwi', q2_other: 'medium' });
   });
 
+  it('presents agy ask_question fields in numeric order although agy sends their keys lexically', () => {
+    const choice = (title: string) => ({ type: 'string', title, oneOf: [{ const: '1', title: 'yes' }, { const: '2', title: 'no' }] });
+    const properties: Record<string, unknown> = {};
+    for (const n of [1, 10, 11, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      properties[`q${n}`] = choice(`Question ${n}?`);
+      properties[`q${n}_other`] = { type: 'string', title: 'Other' };
+    }
+    const projection = projectAcpFormElicitation({
+      sessionId: 's1', mode: 'form', message: 'The agent has 11 questions.', requestedSchema: { type: 'object', properties },
+    }, 's1');
+    expect(projection.askUserQuestionInput.questions.map((question) => question.id))
+      .toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10', 'q11']);
+  });
+
   it('presents booleans and plain text, omitting an empty optional answer', () => {
     const projection = projectAcpFormElicitation({
       sessionId: 's1',

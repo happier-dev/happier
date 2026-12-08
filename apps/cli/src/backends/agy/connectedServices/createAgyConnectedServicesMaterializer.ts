@@ -9,11 +9,10 @@ import {
 import { requireConnectedServiceOauthCredentialRecord } from '@/daemon/connectedServices/shared/connectedServiceCredentialRecord';
 import { applyConnectedServiceStateSharingDescriptor } from '@/daemon/connectedServices/stateSharing/applyConnectedServiceStateSharingDescriptor';
 import { readConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest } from '@/daemon/connectedServices/stateSharing/connectedServiceStateSharingManifest';
-import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { resolveConnectedServiceHomeDir } from '@/daemon/connectedServices/homes/resolveConnectedServiceHomeDir';
 import { withConnectedServiceStateSharingDestinationLock } from '@/daemon/connectedServices/stateSharing/connectedServiceStateSharingLock';
 import { resolveAgyMachineProfileDir } from '../acp/agyAcpLaunch';
-import { AGY_NATIVE_TOKEN_FILE_SEGMENTS, serializeAgyNativeCliCredential } from '../cloud/nativeCredentials';
+import { writeAgyNativeTokenFile } from '../cloud/nativeCredentials';
 import { agyConnectedServiceStateSharingDescriptor } from './agyConnectedServiceStateSharingDescriptor';
 
 export function createAgyConnectedServicesMaterializer(): ConnectedServicesProviderMaterializer {
@@ -35,9 +34,9 @@ export function createAgyConnectedServicesMaterializer(): ConnectedServicesProvi
     const nativeHome = resolveAgyMachineProfileDir(sourceEnv);
     const write = async () => {
       const existingManifest = await readConnectedServiceStateSharingManifest(home);
-      await writeJsonAtomic(join(home, ...AGY_NATIVE_TOKEN_FILE_SEGMENTS), serializeAgyNativeCliCredential({
+      await writeAgyNativeTokenFile(home, {
         accessToken: record.oauth.accessToken, refreshToken, expiresAt: record.expiresAt ?? null, email: record.oauth.providerEmail,
-      }));
+      });
       const applied = await applyConnectedServiceStateSharingDescriptor({
         descriptor: agyConnectedServiceStateSharingDescriptor,
         nativeSourceContext: { sourceRoot: nativeHome, sourceEnv: Object.fromEntries(Object.entries(sourceEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) },

@@ -48,6 +48,37 @@ describe('Antigravity connected-service materialization through the catalog', ()
     });
   });
 
+  it('shows every global rule, customization manifest, plugin, subagent and enablement file to an account profile', async () => {
+    await withTempDir('agy-global-customizations-', async cwd => {
+      const native = join(cwd, 'native');
+      const globalFiles = [
+        'AGENTS.md', 'GEMINI.md', 'config/AGENTS.md', 'config/GEMINI.md', 'config/rules/style.md',
+        'config/skills.json', 'config/rules.json', 'config/agents.json', 'config/plugins.json',
+        'config/plugins/tools/plugin.json', 'config/agents/reviewer.md', 'config/config.json',
+      ];
+      for (const file of globalFiles) {
+        await mkdir(join(native, file, '..'), { recursive: true });
+        await writeFile(join(native, file), `global ${file}`);
+      }
+      const result = await materializeConnectedServicesForSpawn({
+        agentId: 'agy', materializationKey: 'global', activeServerDir: cwd, baseDir: join(cwd, 'materialized'), sessionDirectory: cwd,
+        processEnv: { HOME: cwd, GEMINI_HOME: native }, recordsByServiceId: new Map([['antigravity', record]]),
+      });
+      const home = result!.env.GEMINI_HOME;
+      for (const file of globalFiles) {
+        expect(await readFile(join(home, file), 'utf8')).toBe(`global ${file}`);
+      }
+      // Account-scoped project files stay private to the profile.
+      await mkdir(join(native, 'config', 'projects'), { recursive: true });
+      await writeFile(join(native, 'config', 'projects', 'default-cli-project.json'), '{}');
+      await materializeConnectedServicesForSpawn({
+        agentId: 'agy', materializationKey: 'global-2', activeServerDir: cwd, baseDir: join(cwd, 'materialized'), sessionDirectory: cwd,
+        processEnv: { HOME: cwd, GEMINI_HOME: native }, recordsByServiceId: new Map([['antigravity', record]]),
+      });
+      await expect(lstat(join(home, 'config', 'projects', 'default-cli-project.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
   it('imports private conversation sidecars and brain before switching isolated state to shared', async () => {
     await withTempDir('agy-isolated-shared-', async cwd => {
       const native = join(cwd, 'native');

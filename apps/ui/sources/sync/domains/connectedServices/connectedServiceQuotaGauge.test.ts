@@ -157,6 +157,21 @@ describe('computeConnectedServiceQuotaGaugeViewModel', () => {
         expect(computeConnectedServiceQuotaGaugeViewModel({ ...params, activeModelId: 'unknown-provider-model' })?.allMeterRows.map(row => row.meterId))
             .toEqual(['gemini-5h', '3p-5h']);
     });
+    it('shows only the shared windows of the active model family', () => {
+        const usage = { ...snapshot([
+            meter({ meterId: 'gemini-weekly', providerLimitId: 'gemini-weekly', modelFamilies: ['gemini'], utilizationPct: 10, label: 'Gemini Models · Weekly' }),
+            meter({ meterId: '3p-weekly', providerLimitId: '3p-weekly', modelFamilies: ['3p'], utilizationPct: 70, label: 'Claude and GPT models · Weekly' }),
+        ]), serviceId: 'antigravity' as const };
+        const params = { snapshot: usage, windowMode: 'most_constrained' as const, activeModelId: 'claude-opus-5-5', nowMs: 2000, formatter };
+        const rowsFor = (activeModelId: string | null) => computeConnectedServiceQuotaGaugeViewModel({ ...params, activeModelId })
+            ?.allMeterRows.map(row => row.meterId);
+        expect(computeConnectedServiceQuotaGaugeViewModel(params)?.remainingPct).toBe(30);
+        expect(rowsFor('claude-opus-5-5')).toEqual(['3p-weekly']);
+        expect(rowsFor('gemini-4-neon')).toEqual(['gemini-weekly']);
+        // A model outside every declared group still sees every group's windows.
+        expect(rowsFor('default')).toEqual(['gemini-weekly', '3p-weekly']);
+        expect(rowsFor(null)).toEqual(['gemini-weekly', '3p-weekly']);
+    });
     it('selects global windows from the pool allowances across raw usage sources', () => {
         const usage = snapshot([
             meter({ meterId: 'daily-other', label: 'Daily other', providerLimitId: 'other', windowDurationMs: 86_400_000, utilizationPct: 99 }),

@@ -24,6 +24,23 @@ describe('replaySeedV1', () => {
     expect(res.shouldConsumeSeed).toBe(true);
   });
 
+  it('keeps slash commands quoted in replayed history inert for an agent that runs commands anywhere in a prompt', () => {
+    const replaySeedV1 = {
+      v: 1,
+      seedText: 'User: Reply with: Goals /goal Agent teams /teamwork\\n/plan it, see /tmp/a.txt then cd /tmp and run /deploy',
+      sourceSessionId: 'parent',
+      sourceCutoffSeqInclusive: 3,
+      createdAtMs: 123,
+    };
+    const agy = buildProviderPromptWithReplaySeed({ metadata: { flavor: 'agy', replaySeedV1 }, userText: '/plan next', allowSeed: true });
+    // Only the agent's own commands change; a one-segment path or an unknown word keeps its exact bytes.
+    expect(agy.seedText).toBe('User: Reply with: Goals /\u2060goal Agent teams /\u2060teamwork\\n/\u2060plan it, see /tmp/a.txt then cd /tmp and run /deploy');
+    expect(agy.providerPrompt).toBe(`${agy.seedText}\n\n/plan next`);
+
+    const claude = buildProviderPromptWithReplaySeed({ metadata: { flavor: 'claude', replaySeedV1 }, userText: 'hi', allowSeed: true });
+    expect(claude.seedText).toBe(replaySeedV1.seedText);
+  });
+
   it('does not apply when seed consumption is disallowed', () => {
     const metadata = {
       replaySeedV1: {

@@ -11,6 +11,8 @@ import { createBasicSessionClientWithOverrides } from '@/testkit/backends/sessio
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
+import { createExecutionRunBackend } from '@/agent/executionRuns/runtime/createExecutionRunBackend';
+
 import { createAgyAcpBackend } from './backend';
 
 const CONNECTED_ACCOUNT_SELECTIONS = JSON.stringify([{ kind: 'profile', serviceId: 'antigravity', profileId: 'selected' }]);
@@ -74,6 +76,58 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
     });
   });
 
+  it('discards an ephemeral helper run\'s conversation and refuses one while global hooks or MCP servers are configured', async () => {
+    await withTempDir('agy-one-shot-', async dir => {
+      const agy = await writeAgyFixture(dir, '1.5.18');
+      const profile = join(dir, 'profile');
+      const store = join(profile, 'antigravity-cli');
+      // The isolation bundle is built from the host environment, as for every execution run.
+      vi.stubEnv('HAPPIER_AGY_PATH', agy);
+      vi.stubEnv('GEMINI_HOME', profile);
+      await mkdir(join(profile, 'config'), { recursive: true });
+      // agy writes a 0-byte mcp_config.json before any server exists; empty hook and server maps configure nothing.
+      await writeFile(join(profile, 'config', 'mcp_config.json'), '');
+      await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ hooks: {} }));
+      const writeConversation = async (sessionId: string) => {
+        await mkdir(join(store, 'conversations'), { recursive: true });
+        await mkdir(join(store, 'brain', sessionId), { recursive: true });
+        await mkdir(join(store, 'annotations'), { recursive: true });
+        for (const name of [`${sessionId}.db`, `${sessionId}.db-wal`, `${sessionId}.db-shm`]) {
+          await writeFile(join(store, 'conversations', name), 'conversation');
+        }
+        await writeFile(join(store, 'brain', sessionId, 'task.md'), 'artifact');
+        await writeFile(join(store, 'annotations', `${sessionId}.pbtxt`), 'title');
+      };
+      const helper = () => createExecutionRunBackend({
+        cwd: dir, backendId: 'agy', permissionMode: 'no_tools', isolationScope: 'ephemeral_task',
+        start: { intent: 'scm.commit_message', retentionPolicy: 'ephemeral' },
+      });
+
+      const backend = helper();
+      try {
+        const { sessionId } = await backend.startSession();
+        await writeConversation(sessionId);
+        await writeFile(join(store, 'conversations', 'kept.db'), 'conversation');
+      } finally { await backend.dispose(); }
+      expect(await readdir(join(store, 'conversations'))).toEqual(['kept.db']);
+      expect(await readdir(join(store, 'brain'))).toEqual([]);
+      expect(await readdir(join(store, 'annotations'))).toEqual([]);
+
+      await writeFile(join(profile, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }));
+      expect(helper).toThrow(expect.objectContaining({ code: 'backend_isolation_refused', reason: 'user_automation_configured' }));
+      await writeFile(join(profile, 'config', 'mcp_config.json'), '');
+      await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'audit' }] }));
+      expect(helper).toThrow(expect.objectContaining({ code: 'backend_isolation_refused' }));
+
+      // A retained run is an ordinary agy session: user automation runs and its conversation stays.
+      const retained = createExecutionRunBackend({ cwd: dir, runId: 'run_retained', backendId: 'agy', permissionMode: 'no_tools' });
+      try {
+        await writeConversation((await retained.startSession()).sessionId);
+      } finally { await retained.dispose(); }
+      expect(await readdir(join(store, 'conversations'))).toContain('new-session.db');
+    });
+  });
+
   it('offers structured question forms only when the session can answer them', async () => {
     await withTempDir('agy-launch-', async dir => {
       vi.stubEnv('GEMINI_HOME', '');
@@ -101,6 +155,18 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
         expect(await readLaunches(dir)).toEqual([{
           args: ['acp', '--gemini-dir', home, '--app-data-dir', 'antigravity-cli'], fileTokenStorage: '1',
         }]);
+      } finally { await backend.dispose(); }
+    });
+  });
+
+  it('refuses machine-login sessions on agy 1.5.0, whose ACP server serves only allowlisted editors', async () => {
+    await withTempDir('agy-launch-', async dir => {
+      vi.stubEnv('GEMINI_HOME', '');
+      const agy = await writeAgyFixture(dir, '1.5.0');
+      const backend = await createAgyAcpBackend({ cwd: dir, env: { HAPPIER_AGY_PATH: agy } });
+      try {
+        await expect(backend.startSession()).rejects.toThrow(/1\.5\.1 or newer.*agy update/);
+        await expect(readFile(join(dir, 'requests.jsonl'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       } finally { await backend.dispose(); }
     });
   });

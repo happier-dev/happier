@@ -1259,12 +1259,10 @@ export class ApiSessionClient extends EventEmitter {
         registerEphemeralTaskHandlers(this.rpcHandlerManager, {
           workingDirectory: this.resolveWorkingDirectory(),
           resolveWorkingDirectory: () => this.resolveWorkingDirectory(),
-          createBackend: ({ backendId, permissionMode, backendTarget }) =>
+          createBackend: (opts) =>
             createExecutionRunBackend({
               cwd: this.resolveWorkingDirectory(),
-              backendId,
-              permissionMode,
-              ...(backendTarget ? { backendTarget } : {}),
+              ...opts,
               interactivePermissionHandler: this.executionRunPermissionHandler ?? undefined,
             }),
           budgetRegistry: executionBudgetRegistry,

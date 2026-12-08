@@ -7879,6 +7879,9 @@ localTailscale: {
       more: ({ count }: { count: number }) => `+${count} 件`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "ツール",
+      autoApproved: "自動承認",
+      autoReviewAsked: "自動レビューが確認を求めました",
+      autoReviewAskedNoRule: "確認: 一致する自動レビュールールがありません",
     },
     taskOutputView: {
       waitingForTask: "バックグラウンドタスクの完了を待っています。",
@@ -11623,6 +11626,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
         eventActionOpenLink: "リンクを開く",
         eventActionVerifyAccount: "アカウントを確認",
+        eventActionContinueWithHistory: "履歴を引き継いで続ける",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "次のメッセージの前に適用されます",
     runtimeConfigOutcomeQueuedUntilReady: "準備が整うまでキューに入っています",
     runtimeConfigOutcomeAlreadySet: "設定済み",

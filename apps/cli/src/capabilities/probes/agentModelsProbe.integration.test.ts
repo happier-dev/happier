@@ -7,6 +7,7 @@ import type { AgentBackend } from '@/agent/core';
 import { probeAgentModelsBestEffort, probeModelsFromAcpBackend } from './agentModelsProbe';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createFx014SessionResponse, writeFx014AcpAgentScript } from '@/agent/acp/testkit/fx014';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import {
   createProbeTempDir,
@@ -178,6 +179,57 @@ describe('probeModelsFromAcpBackend', () => {
       await backend.dispose().catch(() => {});
       await fixture.cleanup();
     }
+  }, 20_000);
+
+  it('selects each model to learn model-scoped options reported only for the selected model, then restores it', async () => {
+    await withTempDir('happier-acp-model-probe-per-model-', async (dir) => {
+    const agentPath = writeAcpTestAgentScript({
+      dir,
+      fileName: 'per-model-options-agent.mjs',
+      source: `
+        import { createInterface } from 'node:readline';
+        const levelsByModel = { 'fam-a': [], 'fam-b': ['low', 'high'], 'fam-c': ['minimal'] };
+        let current = 'fam-a';
+        const configOptions = () => [
+          { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: current,
+            options: Object.keys(levelsByModel).map((value) => ({ value, name: value.toUpperCase() })) },
+          ...(levelsByModel[current].length > 0
+            ? [{ id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select',
+                currentValue: levelsByModel[current][0], options: levelsByModel[current].map((value) => ({ value, name: value })) }]
+            : []),
+        ];
+        const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method, params = {} } = JSON.parse(line);
+          if (id == null) continue;
+          if (method === 'initialize') send(id, { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: false } });
+          else if (method === 'session/new') send(id, { sessionId: 'per-model-session', configOptions: configOptions() });
+          else if (method === 'session/set_config_option') {
+            if (params.configId === 'model') current = params.value;
+            send(id, { configOptions: configOptions() });
+          } else send(id, {});
+        }
+      `,
+    });
+    const backend = new AcpBackend(createProbeBackendOptions({ cwd: dir, agentPath }));
+    try {
+      const models = await probeModelsFromAcpBackend({
+        backend,
+        timeoutMs: 10_000,
+        modelConfigOptionId: 'model',
+        selectEachModel: { method: 'config_option', configOptionId: 'model' },
+      });
+      const levels = (id: string) => models?.find((model) => model.id === id)?.modelOptions
+        ?.find((option) => option.id === 'thought_level')?.options?.map((option) => option.value);
+      expect(models?.map((model) => model.id)).toEqual(['default', 'fam-a', 'fam-b', 'fam-c']);
+      expect(levels('fam-a')).toBeUndefined();
+      expect(levels('fam-b')).toEqual(['low', 'high']);
+      expect(levels('fam-c')).toEqual(['minimal']);
+      expect(backend.getSessionConfigOptionsState()?.find((option) => option.id === 'model')?.currentValue).toBe('fam-a');
+    } finally {
+      await backend.dispose().catch(() => {});
+    }
+    });
   }, 20_000);
 
   it('extracts available models from ACP session/new configOptions when models are absent', async () => {

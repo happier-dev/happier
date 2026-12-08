@@ -102,6 +102,15 @@ function readArrayChoices(property: Record<string, unknown>): ChoiceOption[] {
   return options;
 }
 
+const INDEXED_QUESTION_KEY = /^q\d+$/;
+
+/** agy `ask_question` sends `q1`, `q10`, `q2`… in lexical order; indexed keys are asked in numeric order. */
+function orderQuestionKeys(keys: readonly string[]): readonly string[] {
+  return keys.every((key) => INDEXED_QUESTION_KEY.test(key))
+    ? [...keys].sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)))
+    : keys;
+}
+
 function isPlainTextProperty(property: unknown): property is Record<string, unknown> {
   return isRecord(property) && property.type === 'string' && readStringChoices(property) === null;
 }
@@ -156,8 +165,8 @@ export function projectAcpFormElicitation(
 
   const bindings: QuestionBinding[] = [];
   const questions: Array<Record<string, unknown>> = [];
-  for (const [key, rawProperty] of Object.entries(properties)) {
-    if (companionKeys.has(key)) continue;
+  for (const key of orderQuestionKeys(Object.keys(properties).filter((candidate) => !companionKeys.has(candidate)))) {
+    const rawProperty = properties[key];
     if (!isRecord(rawProperty)) unsupported(`Elicitation field ${key} is not a schema object`);
     const title = readNonBlank(rawProperty.title);
     const originalPrompt = originalPrompts?.get(key);

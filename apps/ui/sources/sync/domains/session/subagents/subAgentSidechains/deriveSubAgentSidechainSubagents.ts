@@ -89,6 +89,14 @@ function readCompletionOnlySubtitle(nativeSubagent: Record<string, unknown>): st
     return values.length > 0 ? values.join(' · ') : null;
 }
 
+/**
+ * The model a live sidechain subagent ran on, when its result names it. Read from the result, never
+ * the launch input: the input carries what was requested (an alias, or "inherit"), the result what ran.
+ */
+function readSidechainResultModel(toolMessage: ToolCallMessage): string | null {
+    return readBoundedNativeString(asRecord(toolMessage.tool.result)?.model);
+}
+
 function deriveCompletionOnlyNativeRef(nativeSubagent: Record<string, unknown>): SessionSubagentNativeRef {
     const type = readBoundedNativeString(nativeSubagent.type);
     const customType = readBoundedNativeString(nativeSubagent.customType);
@@ -246,7 +254,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         }) ?? defaultToolMessageRouteId;
         const nativeSubtitle = completionOnlyNativeSubagent
             ? readCompletionOnlySubtitle(completionOnlyNativeSubagent)
-            : null;
+            : readSidechainResultModel(toolMessage);
         subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',

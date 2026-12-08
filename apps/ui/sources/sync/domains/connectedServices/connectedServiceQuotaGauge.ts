@@ -1,5 +1,7 @@
+import { resolveConnectedServiceQuotaModelFamily } from '@happier-dev/agents';
 import {
     isConnectedServiceQuotaCreditMeter,
+    isConnectedServiceQuotaMeterApplicableToModel,
     readConnectedServiceLimitCategoryV1,
     type ConnectedServiceAuthGroupQuotaLimitSelectionV1,
     type ConnectedServiceQuotaMeterV1,
@@ -265,15 +267,12 @@ function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): Connected
     const categoryRaw = readPublicLimitCategory(meter) ?? 'usage_limit';
     if (categoryRaw !== 'usage_limit' && categoryRaw !== 'rate_limit') return null;
 
+    // Model families are not a comparability boundary: account views keep every family's windows,
+    // and the composer gauge narrows to the active model's family before this grouping.
     const unit = typeof meter.unit === 'string' && meter.unit.trim().length > 0 ? meter.unit.trim() : 'unknown';
-    const familyId = readMetadataString(meter, 'quotaFamily')
-        ?? readMetadataString(meter, 'limitFamily')
-        ?? readMetadataString(meter, 'family')
-        ?? readMetadataString(meter, 'providerLimitFamily')
-        ?? '';
     return {
         category: categoryRaw,
-        key: `${categoryRaw}:${unit}:${familyId}`,
+        key: `${categoryRaw}:${unit}`,
     };
 }
 
@@ -410,14 +409,17 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     if (_params.quotaLimitSelection === null) return null;
     const selectedSnapshot = projectConnectedServiceQuotaSnapshotForLimitSelection(_params.snapshot, _params.quotaLimitSelection);
     if (!selectedSnapshot) return null;
-    // Account windows remain account facts. A model reading is eligible only for
-    // its exact active identity; labels and provider limit ids imply no membership.
-    const activeModelId = _params.activeModelId?.trim();
+    // Account windows remain account facts. A model reading is eligible only for its exact active
+    // identity, a model-family window only for its declared families; labels and provider limit ids
+    // imply no membership.
+    const activeModelId = _params.activeModelId?.trim() || null;
+    const activeModel = {
+        modelId: activeModelId,
+        modelFamily: resolveConnectedServiceQuotaModelFamily(selectedSnapshot.serviceId, activeModelId),
+    };
     const snapshot = _params.activeModelId === undefined ? selectedSnapshot : {
         ...selectedSnapshot,
-        meters: selectedSnapshot.meters.filter(meter => meter.modelId
-            ? meter.modelId === activeModelId
-            : meter.scope !== 'model' && meter.limitScope !== 'model'),
+        meters: selectedSnapshot.meters.filter(meter => isConnectedServiceQuotaMeterApplicableToModel(meter, activeModel)),
     };
     const params = { ..._params, snapshot };
 

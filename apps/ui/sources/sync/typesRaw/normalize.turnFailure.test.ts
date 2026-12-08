@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readSessionEventOpenUrlActionV1 } from '@happier-dev/protocol';
+import { readSessionEventActionV1 } from '@happier-dev/protocol';
 import { normalizeRawMessage } from './normalize';
 import { createReducer, reducer } from '../reducer/reducer';
 
@@ -32,6 +32,6 @@ describe('failed ACP turn transcript projection', () => {
       role: 'agent', content: { type: 'acp', provider: 'agy', data: { type: 'turn_failed', id: 'turn-2', issue } },
     });
     if (normalized?.role !== 'event') throw new Error('Failure must remain visible');
-    expect(readSessionEventOpenUrlActionV1(normalized.content)).toEqual({ kind: 'open_url', labelKey: 'verify_account', url });
+    expect(readSessionEventActionV1(normalized.content)).toEqual({ kind: 'open_url', labelKey: 'verify_account', url });
   });
 });

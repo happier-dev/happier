@@ -6,6 +6,7 @@ import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runti
 import type { AgentBackend, AgentMessageHandler, AgentPromptPayload, SessionId } from '@/agent/core';
 import { sendAgentPromptPayload, sendAgentSteerPromptPayload } from '@/agent/core/AgentPromptPayload';
 import { createCatalogAcpBackend } from '@/agent/acp/createCatalogAcpBackend';
+import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 
 type ConfigurableCatalogBackend = AgentBackend & Partial<{
@@ -26,6 +27,11 @@ function createLazyCatalogExecutionRunBackend(
   const registeredHandlers = new Set<AgentMessageHandler>();
   let backendPromise: Promise<ConfigurableCatalogBackend> | null = null;
   let resolvedBackend: ConfigurableCatalogBackend | null = null;
+
+  // Run instructions and follow-ups are written by Happier or a delegating agent, never typed by
+  // the user into this Session, so quoted slash commands stay inert for an agent that runs them anywhere.
+  const inert = (text: string): string => makeHappierAuthoredPromptTextInert(text, agentId);
+  const inertPayload = (payload: AgentPromptPayload): AgentPromptPayload => ({ ...payload, text: inert(payload.text) });
 
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
     if (!backendPromise) {
@@ -58,25 +64,25 @@ function createLazyCatalogExecutionRunBackend(
       if (!backend.loadSession) throw new Error(`Agent '${agentId}' does not support session resume`);
       return await backend.loadSession(sessionId, openOptions);
     },
-    async loadSessionWithReplayCapture(sessionId) {
+    async loadSessionWithReplayCapture(sessionId, options) {
       const backend = await resolveBackend();
-      if (backend.loadSessionWithReplayCapture) return await backend.loadSessionWithReplayCapture(sessionId);
+      if (backend.loadSessionWithReplayCapture) return await backend.loadSessionWithReplayCapture(sessionId, options);
       if (!backend.loadSession) throw new Error(`Agent '${agentId}' does not support session resume`);
       return { ...(await backend.loadSession(sessionId)), replay: [] };
     },
     async sendPrompt(sessionId, prompt) {
-      await (await resolveBackend()).sendPrompt(sessionId, prompt);
+      await (await resolveBackend()).sendPrompt(sessionId, inert(prompt));
     },
     async sendPromptPayload(sessionId: SessionId, payload: AgentPromptPayload) {
-      await sendAgentPromptPayload(await resolveBackend(), sessionId, payload);
+      await sendAgentPromptPayload(await resolveBackend(), sessionId, inertPayload(payload));
     },
     async sendSteerPrompt(sessionId, prompt) {
       const backend = await resolveBackend();
       if (!backend.sendSteerPrompt) throw new Error(`Agent '${agentId}' does not support steering`);
-      await backend.sendSteerPrompt(sessionId, prompt);
+      await backend.sendSteerPrompt(sessionId, inert(prompt));
     },
     async sendSteerPromptPayload(sessionId: SessionId, payload: AgentPromptPayload) {
-      await sendAgentSteerPromptPayload(await resolveBackend(), sessionId, payload);
+      await sendAgentSteerPromptPayload(await resolveBackend(), sessionId, inertPayload(payload));
     },
     async cancel(sessionId) {
       await (await resolveBackend()).cancel(sessionId);

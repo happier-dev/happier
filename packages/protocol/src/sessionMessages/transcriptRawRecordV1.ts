@@ -649,7 +649,7 @@ const AgentEventSchema = lazySchema(() => z.discriminatedUnion('type', [
        * divider, never silenced, and never a departure boundary.
        */
       [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: z.unknown().optional(),
-      /** The notice's link, read only through `readSessionEventOpenUrlActionV1`; `unknown` for the reason above. */
+      /** The notice's action, read only through `readSessionEventActionV1`; `unknown` for the reason above. */
       [SESSION_EVENT_ACTION_SIDECAR_KEY]: z.unknown().optional(),
     }),
   ),

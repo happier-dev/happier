@@ -82,6 +82,28 @@ describe('quota normalization helpers', () => {
     });
   });
 
+  it('parses Go duration syntax and Google reset fields embedded in provider error text', async () => {
+    const helpers = await loadNormalizationHelpers();
+    const nowMs = Date.parse('2026-05-17T12:00:00.000Z');
+
+    expect(helpers.parseCompactDurationMs('4m42.5s')).toBe(282_500);
+    expect(helpers.parseCompactDurationMs('1h33m38.201294307s')).toBe(5_618_201);
+    expect(helpers.parseCompactDurationMs('1500us')).toBe(1);
+    expect(helpers.parseCompactDurationMs('2500000ns')).toBe(2);
+    expect(helpers.parseProviderResetAt({ nowMs, body: { message: 'Individual quota reached. Resets in 4m42.5s.' } }))
+      .toEqual({ retryAfterMs: 282_500, resetAtMs: nowMs + 282_500 });
+    // Go-map rendering of google.rpc.ErrorInfo / RetryInfo details.
+    expect(helpers.parseProviderResetAt({ nowMs, body: {
+      message: 'Error 429, Message: quota, Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo metadata:map[quotaResetDelay:1m30.5s] reason:QUOTA_EXHAUSTED]]',
+    } })).toEqual({ retryAfterMs: 90_500, resetAtMs: nowMs + 90_500 });
+    expect(helpers.parseProviderResetAt({ nowMs, body: { message: 'Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:12s]]' } }))
+      .toEqual({ retryAfterMs: 12_000, resetAtMs: nowMs + 12_000 });
+    // Pretty-printed HTTP JSON body.
+    expect(helpers.parseProviderResetAt({ nowMs, body: {
+      message: '{\n  "error": {\n    "details": [{ "metadata": { "quotaResetTimeStamp": "2026-05-17T13:00:00Z" }, "reason": "QUOTA_EXHAUSTED" }]\n  }\n}',
+    } })).toEqual({ retryAfterMs: 3_600_000, resetAtMs: Date.parse('2026-05-17T13:00:00.000Z') });
+  });
+
   it('parses Claude TUI reset text with an IANA time zone', async () => {
     const helpers = await loadNormalizationHelpers();
     const nowMs = Date.parse('2026-05-17T12:00:00.000Z');

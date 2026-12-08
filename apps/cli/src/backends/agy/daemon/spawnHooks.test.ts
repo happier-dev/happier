@@ -53,7 +53,9 @@ describe('agyDaemonSpawnHooks', () => {
       tempDirs.add(dirname(agyPath));
       await expect(validateSpawn({
         PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home,
-      }, true)).resolves.toMatchObject({ ok: false, reasonCode: 'agy_native_acp_unavailable' });
+      }, true)).resolves.toMatchObject({ ok: false, reasonCode: 'agy_native_acp_unavailable',
+        // agy acp 1.5.0 offers non-Gemini models only to allowlisted editors.
+        errorMessage: expect.stringContaining('Antigravity CLI 1.5.1 or newer (agy update)') });
     });
   });
 
@@ -88,6 +90,21 @@ describe('agyDaemonSpawnHooks', () => {
       tempDirs.add(dirname(agyPath));
       await expect(validateSpawn({
         PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home,
+      })).resolves.toEqual({ ok: true });
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('probes ACP support without starting agy\'s self-updater', async () => {
+    await withTempDir('happier-agy-probe-env-', async (home) => {
+      // agy reads only the string "true"; "1" leaves the background updater on.
+      const agyPath = await createExecutableShim({
+        dirPrefix: 'happier-agy-probe-env-cli-',
+        fileName: 'agy',
+        contents: '#!/bin/sh\nif [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] && [ "$*" = "acp --help" ]; then printf "%s\\n" "Usage: agy acp [flags]"; fi\n',
+      });
+      tempDirs.add(dirname(agyPath));
+      await expect(validateSpawn({
+        PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home, AGY_CLI_DISABLE_AUTO_UPDATE: '1',
       })).resolves.toEqual({ ok: true });
     });
   });

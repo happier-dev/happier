@@ -1,11 +1,13 @@
-import { compareVersions, normalizeSemverBase } from '@happier-dev/cli-common/update';
-
 import type { AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
 import type { AcpProviderTurnSink, AcpProviderTurnSourceFactory } from '@/agent/acp/backend/turn/providerTurns';
 import { asRecord, extractToolInput } from '@/agent/acp/updates/content';
 import { isAcpToolCallTerminalStatus } from '@/agent/acp/updates/toolCalls/types';
 import type { SessionUpdate } from '@/agent/acp/updates/types';
 import { logger } from '@/ui/logger';
+
+import { isAgyCliAtLeast, readAgyCliVersion } from '../cliReleases';
+import { createAgyTranscriptModelReader } from './subagents/agyBrainRecords';
+import type { AgySubagentWork } from './subagents/agySubagentWork';
 
 /** Quiet period after assistant output and a usage report with no blocking tool calls. */
 const GENERATION_SETTLE_MS = 2_000;
@@ -40,6 +42,12 @@ type Continuation = {
 export type AgyBackgroundContinuationTiming = Readonly<{
   generationSettleMs?: number;
   stallMs?: number;
+}>;
+
+/** agy's own records for the session: its profile, and the child conversations it launches. */
+export type AgyNativeSessionRecords = Readonly<{
+  profileDir: string;
+  subagents: AgySubagentWork;
 }>;
 
 function toolCallIdOf(update: SessionUpdate): string | null {
@@ -82,14 +90,22 @@ function startTimer(delayMs: number, onElapsed: () => void): ReturnType<typeof s
  */
 export function createAgyBackgroundContinuationSource(
   timing: AgyBackgroundContinuationTiming = {},
+  records: AgyNativeSessionRecords | null = null,
 ): AcpProviderTurnSourceFactory {
   const generationSettleMs = timing.generationSettleMs ?? GENERATION_SETTLE_MS;
   const stallMs = timing.stallMs ?? CONTINUATION_STALL_MS;
   return async (host) => {
-    // Agy 1.5.15 started awaiting non-daemon commands. Older ACP peers can resume generation
-    // after WaitMsBeforeAsync while the command is still live. Unknown peers keep waiting.
-    const version = host.agentVersion ? normalizeSemverBase(host.agentVersion) : null;
-    const canDetachAfterWait = version !== null && compareVersions(version, '1.5.15') < 0;
+    // Older ACP peers can resume generation after WaitMsBeforeAsync while the command is still
+    // live. Unknown peers keep waiting.
+    const canDetachAfterWait = readAgyCliVersion(host.agentVersion) !== null
+      && !isAgyCliAtLeast(host.agentVersion, 'awaitsNonDaemonCommands');
+    const subagents = records?.subagents ?? null;
+    subagents?.attach(host.sessionId, records!.profileDir);
+    // agy names the model that ran a step only in its transcript, never over ACP.
+    const executedModel = records ? createAgyTranscriptModelReader(records.profileDir, host.sessionId) : null;
+    /** A subagent launch reads as running while its subagent works, so it holds work open like any running call. */
+    const revise = (update: SessionUpdate): SessionUpdate => subagents?.reviseToolUpdate(update) ?? update;
+    const hasWorkingSubagents = () => subagents?.hasWorkingSubagents() === true;
     const foregroundToolCalls: ToolCalls = new Map();
     const backgroundTasks = new Set<string>();
     // Live activity waiting for the ACP host to admit it.
@@ -102,6 +118,8 @@ export function createAgyBackgroundContinuationSource(
     let deliveryTail = Promise.resolve();
     let disposed = false;
     let failed = false;
+    /** Cards an earlier process left open are republished in a continuation of their own, which ends once delivered. */
+    let finishAfterResumedCards = false;
 
     const isLive = () => !disposed && !failed && !host.signal.aborted;
 
@@ -166,7 +184,7 @@ export function createAgyBackgroundContinuationSource(
     const restartStallTimer = (open: Continuation) => {
       if (open.stallTimer) clearTimeout(open.stallTimer);
       const onStall = () => {
-        if (hasBlockingToolCall(open.toolCalls)) {
+        if (hasBlockingToolCall(open.toolCalls) || hasWorkingSubagents()) {
           open.stallTimer = startTimer(stallMs, onStall);
           return;
         }
@@ -179,7 +197,7 @@ export function createAgyBackgroundContinuationSource(
     const observeProgress = (open: Continuation, update: SessionUpdate, toolCallId: string | null) => {
       if (update.sessionUpdate === 'usage_update') {
         // Agy also reports usage before tool calls and when session configuration changes.
-        if (open.sawAssistantOutput && !hasBlockingToolCall(open.toolCalls)) armSettleTimer(open);
+        if (open.sawAssistantOutput && !hasBlockingToolCall(open.toolCalls) && !hasWorkingSubagents()) armSettleTimer(open);
         return;
       }
       // Progress that arrives before a queued finish runs belongs to the same continuation.
@@ -195,10 +213,11 @@ export function createAgyBackgroundContinuationSource(
 
     const deliver = (open: Continuation, update: SessionUpdate) => {
       const toolCallId = toolCallIdOf(update);
+      const tracked = revise(update);
       if (toolCallId && backgroundTasks.has(toolCallId)) {
-        if (isAcpToolCallTerminalStatus(update.status)) backgroundTasks.delete(toolCallId);
+        if (isAcpToolCallTerminalStatus(tracked.status)) backgroundTasks.delete(toolCallId);
       } else if (toolCallId) {
-        recordToolCall(open.toolCalls, toolCallId, update, canDetachAfterWait);
+        recordToolCall(open.toolCalls, toolCallId, tracked, canDetachAfterWait);
       }
       observeProgress(open, update, toolCallId);
       enqueue(() => open.sink.update(update));
@@ -219,20 +238,26 @@ export function createAgyBackgroundContinuationSource(
       };
       continuation = open;
       for (const update of unadmittedUpdates.splice(0)) deliver(open, update);
+      if (finishAfterResumedCards) {
+        finishAfterResumedCards = false;
+        finish(open, COMPLETED_CONTINUATION, 'republished the cards of subagents still at work');
+      }
     };
 
     /** Agy folds a task that settles during a prompt into that prompt's turn. */
     const trackForegroundToolCall = (update: SessionUpdate) => {
       const toolCallId = toolCallIdOf(update);
       if (!toolCallId) return;
-      if (!backgroundTasks.has(toolCallId)) recordToolCall(foregroundToolCalls, toolCallId, update, canDetachAfterWait);
-      else if (isAcpToolCallTerminalStatus(update.status)) backgroundTasks.delete(toolCallId);
+      const tracked = revise(update);
+      if (!backgroundTasks.has(toolCallId)) recordToolCall(foregroundToolCalls, toolCallId, tracked, canDetachAfterWait);
+      else if (isAcpToolCallTerminalStatus(tracked.status)) backgroundTasks.delete(toolCallId);
     };
 
     /** A prompt that starts before buffered updates were admitted absorbs them, as Agy folds the resumed work into it. */
     const releaseUnadmittedUpdates = () => {
       if (unadmittedUpdates.length === 0) return;
       const released = unadmittedUpdates.splice(0);
+      finishAfterResumedCards = false;
       for (const update of released) trackForegroundToolCall(update);
       host.releaseClaimedUpdates(released);
     };
@@ -246,6 +271,74 @@ export function createAgyBackgroundContinuationSource(
       trackForegroundToolCall(update);
     };
 
+    /**
+     * Close the launch calls of subagents agy recorded as stopped, wherever the session is: inside the
+     * prompt that is running, inside the continuation that is open, or as resumed work of its own.
+     */
+    const publishStoppedSubagents = (foregroundActive: boolean) => {
+      const closed = subagents?.reconcile() ?? [];
+      for (const update of closed) {
+        if (continuation) {
+          deliver(continuation, update);
+        } else if (foregroundActive) {
+          trackForegroundToolCall(update);
+          host.releaseClaimedUpdates([update]);
+        } else {
+          unadmittedUpdates.push(update);
+          admitContinuation();
+        }
+      }
+      // The continuation was held open for these subagents; with nothing else running it may now go quiet.
+      const open = continuation;
+      if (closed.length > 0 && open && !hasBlockingToolCall(open.toolCalls) && !hasWorkingSubagents()) armSettleTimer(open);
+    };
+
+    /**
+     * Reopen the cards of subagents an earlier process held open and agy's records show still at work. Runs once the
+     * host has registered this source, so the continuation that republishes them can be admitted.
+     */
+    const publishResumedSubagents = () => {
+      const resumed = isLive() ? subagents?.resumeRecordedWork() ?? [] : [];
+      if (resumed.length === 0) return;
+      unadmittedUpdates.push(...resumed);
+      finishAfterResumedCards = true;
+      admitContinuation();
+    };
+    const resumeTimer = subagents ? startTimer(0, publishResumedSubagents) : null;
+
+    /**
+     * agy records a subagent's end only in files; read them when ACP shows the session moving on. A reloaded agy
+     * records that its restart stopped every subagent when the session is next configured or prompted.
+     */
+    const shouldReadSubagentRecords = (update: SessionUpdate, admitsContinuation: boolean) => {
+      if (!subagents?.needsRecordsRead()) return false;
+      return admitsContinuation || update.sessionUpdate === 'usage_update' || update.sessionUpdate === 'tool_call'
+        || update.sessionUpdate === 'user_message_chunk' || update.sessionUpdate === 'config_option_update'
+        || (update.sessionUpdate === 'tool_call_update' && isAcpToolCallTerminalStatus(update.status));
+    };
+
+    const claim = (update: SessionUpdate, foregroundActive: boolean): boolean => {
+      if (foregroundActive) {
+        observeForegroundUpdate(update);
+        return false;
+      }
+      if (continuation) {
+        if (update.sessionUpdate !== 'usage_update' && !GENERATION_PROGRESS_UPDATES.has(update.sessionUpdate ?? '')) return false;
+        deliver(continuation, update);
+        return true;
+      }
+      const toolCallId = toolCallIdOf(update);
+      const settlesTask = toolCallId !== null && backgroundTasks.has(toolCallId) && isAcpToolCallTerminalStatus(revise(update).status);
+      const startsLiveWork = observedBackgroundWork && (
+        update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'agent_message_chunk'
+        || update.sessionUpdate === 'agent_thought_chunk'
+      );
+      if (!settlesTask && !startsLiveWork && unadmittedUpdates.length === 0) return false;
+      unadmittedUpdates.push(update);
+      admitContinuation();
+      return true;
+    };
+
     return {
       async catchUp(input) {
         if (isLive() && input?.foregroundActive) {
@@ -257,36 +350,28 @@ export function createAgyBackgroundContinuationSource(
       },
       claimLiveUpdate(update, { foregroundActive }) {
         if (!isLive()) return false;
-        if (foregroundActive) {
-          observeForegroundUpdate(update);
-          return false;
-        }
-        if (continuation) {
-          if (update.sessionUpdate !== 'usage_update' && !GENERATION_PROGRESS_UPDATES.has(update.sessionUpdate ?? '')) return false;
-          deliver(continuation, update);
-          return true;
-        }
-        const toolCallId = toolCallIdOf(update);
-        const settlesTask = toolCallId !== null && backgroundTasks.has(toolCallId) && isAcpToolCallTerminalStatus(update.status);
-        const startsLiveWork = observedBackgroundWork && (
-          update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'agent_message_chunk'
-          || update.sessionUpdate === 'agent_thought_chunk'
-        );
-        if (!settlesTask && !startsLiveWork && unadmittedUpdates.length === 0) return false;
-        unadmittedUpdates.push(update);
-        admitContinuation();
-        return true;
+        subagents?.observeLiveUpdate(update);
+        const hadContinuation = continuation !== null;
+        const claimed = claim(update, foregroundActive);
+        if (shouldReadSubagentRecords(update, !hadContinuation && continuation !== null)) publishStoppedSubagents(foregroundActive);
+        return claimed;
       },
       hasUnattributedWork: () => observedBackgroundWork,
+      readExecutedModelId: () => executedModel?.read() ?? null,
       onTurnFinished(outcome) {
-        if (outcome.kind === 'completed') settleForegroundTurn();
-        else {
+        if (outcome.kind === 'completed') {
+          settleForegroundTurn();
+          if (isLive()) publishStoppedSubagents(false);
+        } else {
+          // The host abandons the prompt's open calls, and agy stops the subagents a cancelled prompt launched.
+          subagents?.release([...foregroundToolCalls.keys()]);
           host.releaseToolCalls([...foregroundToolCalls.keys()]);
           foregroundToolCalls.clear();
         }
       },
       dispose() {
         disposed = true;
+        if (resumeTimer) clearTimeout(resumeTimer);
         if (continuation) clearTimers(continuation);
         continuation = null;
         unadmittedUpdates.length = 0;

@@ -19,15 +19,36 @@ export const SESSION_OPEN_URL_ACTION_LABEL_KEYS = {
 } as const;
 
 /**
+ * Continue the conversation in a fresh native session seeded with this Session's history, through
+ * the existing Replay continuation. A runtime offers it when the Agent's own conversation is gone,
+ * so its native session cannot be resumed but Happier still holds the transcript.
+ */
+export const SessionContinueWithHistoryActionV1Schema = lazySchema(() => z.object({
+  kind: z.literal('continue_with_history'),
+}).strict());
+export type SessionContinueWithHistoryActionV1 = z.infer<typeof SessionContinueWithHistoryActionV1Schema>;
+
+/**
+ * Every action a session notice can carry. A reader that does not know a kind treats the notice as
+ * plain prose, so a new kind is added here and never changes an existing one.
+ */
+export const SessionEventActionV1Schema = lazySchema(() => z.discriminatedUnion('kind', [
+  SessionOpenUrlActionV1Schema,
+  SessionContinueWithHistoryActionV1Schema,
+]));
+export type SessionEventActionV1 = z.infer<typeof SessionEventActionV1Schema>;
+
+/**
  * Sidecar key on the passthrough `type:'message'` agent-event arm. A reader that does not know it
  * renders the prose, so a writer keeps the URL in the prose as well.
  */
 export const SESSION_EVENT_ACTION_SIDECAR_KEY = 'actionV1';
 
-/** The notice's link, or `null` when it carries none or an unusable one. Only http(s) links open. */
-export function readSessionEventOpenUrlActionV1(event: unknown): SessionOpenUrlActionV1 | null {
+/** The notice's action, or `null` when it carries none, an unknown kind or an unusable link. Only http(s) links open. */
+export function readSessionEventActionV1(event: unknown): SessionEventActionV1 | null {
   if (!event || typeof event !== 'object') return null;
-  const parsed = SessionOpenUrlActionV1Schema.safeParse((event as Record<string, unknown>)[SESSION_EVENT_ACTION_SIDECAR_KEY]);
+  const parsed = SessionEventActionV1Schema.safeParse((event as Record<string, unknown>)[SESSION_EVENT_ACTION_SIDECAR_KEY]);
   if (!parsed.success) return null;
-  return /^https?:\/\//iu.test(parsed.data.url) ? parsed.data : null;
+  if (parsed.data.kind === 'open_url' && !/^https?:\/\//iu.test(parsed.data.url)) return null;
+  return parsed.data;
 }

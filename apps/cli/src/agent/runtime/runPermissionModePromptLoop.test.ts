@@ -1666,6 +1666,47 @@ describe('runPermissionModePromptLoop', () => {
     expect(readySpy).toHaveBeenCalledTimes(1);
   });
 
+  it("answers the agent's own sign-in command with a notice instead of sending it", async () => {
+    const notices: string[] = [];
+    const session = createMutableApiSessionClientFixture({ overrides: {
+      sendAgentMessage: (_provider, body) => {
+        if (body.type === 'message') notices.push(body.message);
+      },
+    } });
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const permissionHandler = { setPermissionMode: vi.fn(), reset: vi.fn() } as any;
+    queue.push({ text: '/logout', localId: 'local-logout' }, { permissionMode: 'default' });
+    let shouldExit = false;
+    const readySpy = vi.fn(() => { shouldExit = true; });
+
+    await runPermissionModePromptLoop({
+      providerName: 'Antigravity',
+      agentMessageType: 'agy',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: queue,
+      permissionHandler,
+      runtime,
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => shouldExit,
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady: readySpy,
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+    });
+
+    expect(runtime.sendPrompt).not.toHaveBeenCalled();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('/logout');
+    expect(readySpy).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a runtime that cannot be reset when queue settings change, with one notice', async () => {
     const notices: string[] = [];
     const session = createMutableApiSessionClientFixture({ overrides: {
@@ -2365,6 +2406,60 @@ describe('runPermissionModePromptLoop', () => {
     expect(runtime.startOrLoad).toHaveBeenCalledWith({ resumeId: 'resume-id', importHistory: false });
     expect(runtime.reset).toHaveBeenCalledTimes(1);
     expect(runtime.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('offers to continue with history when a fail-closed resume finds the native conversation gone', async () => {
+    const runFailedResume = async (resumeError: Error) => {
+      const session = createPromptLoopSession();
+      const sendSessionEvent = vi.fn();
+      const sendAgentMessage = vi.fn();
+      Object.assign(session, { sendSessionEvent, sendAgentMessage });
+      const queue = createModeQueue();
+      const runtime = createRuntime();
+      runtime.startOrLoad = vi.fn(async (opts: { resumeId?: string }) => {
+        if (opts.resumeId) throw resumeError;
+      });
+      queue.push({ text: 'hello', localId: 'local-9' }, { permissionMode: 'default' });
+      const error = await (runPermissionModePromptLoop as unknown as (params: any) => Promise<void>)({
+        providerName: 'Test Provider',
+        agentMessageType: 'agy',
+        explicitPermissionMode: undefined,
+        session,
+        messageQueue: queue,
+        permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+        runtime,
+        createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+        messageBuffer: new MessageBuffer(),
+        shouldExit: () => false,
+        getAbortSignal: () => new AbortController().signal,
+        keepAlive: () => {},
+        setThinking: () => {},
+        sendReady: () => {},
+        currentPermissionModeUpdatedAt: 0,
+        setCurrentPermissionMode: () => {},
+        setCurrentPermissionModeUpdatedAt: () => {},
+        initialResumeId: 'resume-id',
+        failClosedOnResumeFailure: true,
+        formatPromptErrorMessage: (caught: unknown) => String(caught),
+      }).catch((caught: unknown) => caught as Error);
+      expect((error as Error).name).toBe('ResumeFailClosedError');
+      expect(runtime.sendPrompt).not.toHaveBeenCalled();
+      const actions = [...sendSessionEvent.mock.calls, ...sendAgentMessage.mock.calls]
+        .map((call) => call.find((arg: unknown) => typeof arg === 'object' && arg !== null && 'message' in arg))
+        .map((event: any) => event?.actionV1 ?? null);
+      return { actions, sendSessionEvent };
+    };
+
+    const missing = await runFailedResume(Object.assign(new Error('Session not found'), { happierNativeSessionMissing: true }));
+    expect(missing.actions).toEqual([{ kind: 'continue_with_history' }]);
+    expect(missing.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message',
+      message: expect.stringContaining('Session not found'),
+    }));
+
+    // Any other resume failure (auth, transport, quota) is not proof the conversation is gone.
+    const other = await runFailedResume(new Error('Authentication required'));
+    expect(other.actions).toEqual([null]);
   });
 
   it('performs exactly one load and never a fresh start when a fail-closed resume succeeds', async () => {
