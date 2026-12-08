@@ -2274,12 +2274,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 isCurrent,
             });
         }));
-        if (!await isCurrent()) {
-            throw new Error('Collection candidate retirement request is no longer current');
-        }
-        if (results.some((result) => result.status === 'rejected')) {
-            throw new Error('Collection candidate retirement is unavailable');
-        }
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
     };
     /**
      * EU-4b: the daemon half of the live-resource transport for mounted plugin

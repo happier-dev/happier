@@ -124,7 +124,6 @@ export function createDaemonPluginCollectionCandidatePreparationHandler(
                 signal,
                 isRequestCurrent,
             });
-            if (!await isRequestCurrent()) return unavailable('candidate_currentness_changed');
             return DaemonPluginCollectionCandidatePreparationResponseV1Schema.parse({
                 version: 1,
                 kind: 'retired',

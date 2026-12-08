@@ -42,6 +42,8 @@ import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localP
 import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/sourceModule';
 import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
 import { bindPluginRuntimeSourceAuthority } from './sourceAuthority';
+import { createDaemonPluginCollectionCandidatePreparationHandler } from '@/rpc/handlers/daemonPluginCollectionCandidatePreparation';
+import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
@@ -248,6 +250,64 @@ async function prepareFixtureDevelopmentGraph(happyHomeDir: string, pluginRoot: 
 }
 
 describe('Collection candidate preparation runtime owner', () => {
+    it('reports exact Collection candidate retirement when Home confirms it after the daemon target changes', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-candidate-retirement-home-'));
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+        try {
+            const [source] = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: [sourceCollection] });
+            const [target] = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: [targetCollection] });
+            if (!source || !target) throw new Error('Expected the persisted candidate Collection contracts');
+            const contractRef = ({ pluginId, collectionId, schemaVersion, contractDigest }: NormalizedPluginAccountCollectionContractV1) => ({
+                pluginId, collectionId, schemaVersion, contractDigest,
+            });
+            const binding = {
+                source: contractRef(source),
+                target: contractRef(target),
+                candidate: { releaseVersion: targetVersion, artifactDigest: currentArtifactDigest },
+            };
+            const daemonTarget = { serverIdentityId: 'srv_candidate_fixture', machineId: 'candidate-machine' };
+            const otherTarget = { ...daemonTarget, machineId: 'other-machine' };
+            let currentTarget = otherTarget;
+            const postCalls: unknown[] = [];
+            const dependencies = accountStorageDependencies(postCalls);
+            const registry = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                pluginIds: [],
+                accountStorageDependencies: {
+                    ...dependencies,
+                    http: {
+                        ...dependencies.http!,
+                        async post(url, body) {
+                            postCalls.push({ url, body: JSON.parse(body) });
+                            currentTarget = otherTarget;
+                            return { status: 200, data: { status: 'retired' } };
+                        },
+                    },
+                },
+            });
+            runtime = registry;
+            const handler = createDaemonPluginCollectionCandidatePreparationHandler({
+                resolveCurrentTarget: async () => currentTarget,
+                acquireRuntimeRegistryLease: async () => ({ registry, release: async () => {} }),
+            });
+            const request = { version: 1, daemonTarget, operation: 'retire', bindings: [binding] };
+
+            await expect(handler(request)).resolves.toEqual({ version: 1, kind: 'unavailable', code: 'daemon_target_mismatch' });
+            expect(postCalls).toEqual([]);
+
+            currentTarget = daemonTarget;
+            const result = await handler(request);
+            expect(postCalls).toEqual([{
+                url: `https://data.example.test${PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1}`,
+                body: { binding },
+            }]);
+            expect(result).toEqual({ version: 1, kind: 'retired' });
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('promotes a retained Channels writer using the bundled declaration and real daemon migrations', async () => {
         const authorManifest = PluginManifestV2Schema.parse(channelsManifest);
         const publishedManifest = PluginManifestV2Schema.parse(compactActionSchemas(authorManifest));

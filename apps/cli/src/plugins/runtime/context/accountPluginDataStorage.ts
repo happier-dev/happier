@@ -1497,6 +1497,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const response = await requestContext.post({
                 path: PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1,
                 body: requestBody,
+                kind: 'mutation',
                 credentials,
                 parseError: parseCandidatePreparationError,
                 unavailableMessage: 'Collection candidate retirement is unavailable',
