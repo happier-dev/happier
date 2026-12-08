@@ -193,6 +193,7 @@ export async function admitsManagedTargetInTx(tx: Tx, row: StoredManagedMachine,
     const admission = readManagedAdmissionState(row.admittedInput);
     if (admission.acquisitionMode === 'resource-bound') {
         if (!committedSessionId || !isManagedMachineCreator(row, requesterAccountId)) return false;
+        if (admission.reuseIdle && !await hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId)) return false;
         return Boolean(await tx.session.findFirst({ where: { id: committedSessionId, accountId: requesterAccountId,
             managedCreationId: row.id, archivedAt: null }, select: { id: true } }));
     }

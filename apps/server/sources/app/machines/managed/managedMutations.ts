@@ -895,6 +895,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (canonical.result.kind === "bound") {
                 if (row.allocation !== "may-exist" && row.allocation !== "bound") throw new ManagedMachineError("intent_changed");
                 const commitment = canonical.resourceIdentityCommitment;
+                if (admitted.reuseIdle && !commitment) throw new ManagedMachineError('resource_mismatch');
                 if (commitment) {
                     if (admitted.resourceIdentityCommitment && admitted.resourceIdentityCommitment !== commitment) {
                         throw new ManagedMachineError('resource_mismatch');
@@ -975,6 +976,9 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             // A retained cache is safe only while Home can prove that its native resource
             // is not also bound to another requester row on this controller.
             const identityPath = declaration.provisioner.resourceIdentityPath;
+            if (readManagedAdmissionState(row.admittedInput).reuseIdle && !identityPath) {
+                throw new ManagedMachineError('resource_mismatch');
+            }
             if (identityPath && boundResource) {
                 if (!await hasUniqueManagedNativeResourceInTx(tx, row, boundResource, identityPath)) {
                     throw new ManagedMachineError('resource_mismatch');

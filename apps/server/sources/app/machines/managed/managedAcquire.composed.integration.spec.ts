@@ -21,7 +21,7 @@ import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliation
 import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentInTx, linkManagedEnrollmentInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, requireManagedPolicyPurposeInTx } from "./managedMutations";
 import { enqueuePendingMessageByAuthenticatedMachine, deletePendingMessage } from '@/app/session/pending/pendingMessageService';
-import { cancelManagedCreation, getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx, hasManagedRequesterRepositoryCacheInTx } from "./managedRead";
+import { cancelManagedCreation, getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx, hasManagedRequesterRepositoryCacheInTx, admitsManagedTargetInTx } from "./managedRead";
 import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { registerManagedMachineRoutes } from './managedRoutes';
@@ -2276,6 +2276,23 @@ describe("managed acquisition durable authority", () => {
             await tx.managedMachine.findUniqueOrThrow({ where: { id: first.machine.id } }), fixture.account.id))).toBe(false);
     });
 
+    it('refuses shared kept execution when a full resource has no declared native identity', async () => {
+        const fixture = await createManagedComputeFixture('requester-native-unsupported');
+        const created = await admitManagedAcquire(fixture.request);
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } });
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+            ...(row.admittedInput as Record<string, unknown>), acquisitionMode: 'resource-bound',
+            enrollmentAccountId: fixture.account.id, reuseIdle: true,
+        } } });
+        const correlation = { homeId: fixture.homeId, managedId: row.id, expectedIntentRevision: 0,
+            requestId: fixture.request.input.requestId, controller: fixture.controller };
+        await submitManagedAcquire(correlation);
+        await expect(reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource: {
+            contributionRef: { pluginId: fixture.manifest.id, localId: 'compute' }, schemaVersion: 1,
+            value: { id: 'unsupported-provider-resource' },
+        } } })).rejects.toMatchObject({ code: 'resource_mismatch' });
+    });
+
     it('refuses duplicate committed opaque requester resources and admits unique retained caches', async () => {
         const fixture = await createManagedComputeFixture('opaque-requester-native-identity', undefined, true);
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -2287,18 +2304,19 @@ describe("managed acquisition durable authority", () => {
             homeId: fixture.homeId, custodianAccountId: fixture.account.id,
             controllerMachineId: fixture.controller.machineId, controllerInstallationId: fixture.controller.installationId,
             admittedActionRequestId: requestId, admittedInput: { acquisitionMode: 'resource-bound',
-                enrollmentAccountId: requesterAccountId }, presetId: preset.id, presetRevision: 1,
+                enrollmentAccountId: requesterAccountId, reuseIdle: true }, presetId: preset.id, presetRevision: 1,
             launch, allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
-        const report = async (requestId: string, requesterAccountId: string, commitment: string) => {
+        const report = async (requestId: string, requesterAccountId: string, commitment?: string) => {
             const row = await makeRow(requestId, requesterAccountId);
             const result = await reportManagedAcquire({ homeId: fixture.homeId, managedId: row.id,
                 expectedIntentRevision: 0, requestId, controller: fixture.controller,
                 result: { kind: 'bound' as const }, presetContent: launch.content,
-                resourceIdentityCommitment: commitment });
+                ...(commitment ? { resourceIdentityCommitment: commitment } : {}) });
             return result.machine.id;
         };
+        await expect(report('opaque-native-unproven', other.id)).rejects.toMatchObject({ code: 'resource_mismatch' });
         const firstId = await report('opaque-native-first', fixture.account.id, 'A'.repeat(43));
         await expect(report('opaque-native-duplicate', other.id, 'A'.repeat(43)))
             .rejects.toMatchObject({ code: 'resource_mismatch' });
@@ -2308,17 +2326,27 @@ describe("managed acquisition durable authority", () => {
         expect(secondId).not.toBe(firstId);
         expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
             await tx.managedMachine.findUniqueOrThrow({ where: { id: secondId } }), other.id))).toBe(true);
-        await reportManagedAcquire({ homeId: fixture.homeId, managedId: firstId, expectedIntentRevision: 0,
+        await expect(reportManagedAcquire({ homeId: fixture.homeId, managedId: firstId, expectedIntentRevision: 0,
             requestId: 'opaque-native-first', controller: fixture.controller,
-            result: { kind: 'bound' }, presetContent: launch.content });
-        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
-            await tx.managedMachine.findUniqueOrThrow({ where: { id: firstId } }), fixture.account.id))).toBe(false);
+            result: { kind: 'bound' }, presetContent: launch.content }))
+            .rejects.toMatchObject({ code: 'resource_mismatch' });
         const legacy = await makeRow('opaque-native-legacy', other.id);
         await db.managedMachine.update({ where: { id: legacy.id }, data: { allocation: 'bound' } });
+        const legacySession = await db.session.create({ data: { accountId: other.id, tag: 'opaque-native-legacy-session',
+            metadata: '{}', managedCreationId: legacy.id } });
+        expect(await inTx(tx => admitsManagedTargetInTx(tx, legacy, { requesterAccountId: other.id,
+            committedSessionId: legacySession.id }))).toBe(false);
         expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
             await tx.managedMachine.findUniqueOrThrow({ where: { id: legacy.id } }), other.id))).toBe(false);
         expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
             await tx.managedMachine.findUniqueOrThrow({ where: { id: secondId } }), other.id))).toBe(false);
+        await db.managedMachine.updateMany({ where: { id: { in: [firstId, secondId] } }, data: { archivedAt: new Date() } });
+        await reportManagedAcquire({ homeId: fixture.homeId, managedId: legacy.id, expectedIntentRevision: 0,
+            requestId: 'opaque-native-legacy', controller: fixture.controller,
+            result: { kind: 'bound' }, presetContent: launch.content, resourceIdentityCommitment: 'C'.repeat(43) });
+        expect(await inTx(async tx => admitsManagedTargetInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: legacy.id } }),
+            { requesterAccountId: other.id, committedSessionId: legacySession.id }))).toBe(true);
     });
 
     it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {
