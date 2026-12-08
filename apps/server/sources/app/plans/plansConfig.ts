@@ -92,6 +92,14 @@ export function defaultSupporterOffer(withCheckout = false): SupporterOfferV1 {
     };
 }
 
+function isCloudCatalogValue(value: string | null): boolean {
+    return value?.trim() === "cloud";
+}
+
+export function isCloudPlansCatalog(env: NodeJS.ProcessEnv): boolean {
+    return isCloudCatalogValue(readPlansFeatureEnv(env).plansConfigRaw);
+}
+
 /**
  * The only reader of `HAPPIER_PLANS__CONFIG`.
  *
@@ -103,7 +111,7 @@ export function readPlansBaselineConfig(env: NodeJS.ProcessEnv): PlansConfigRead
     const raw = readPlansFeatureEnv(env).plansConfigRaw;
     if (raw === null) return { ok: true, config: null };
     let base: PlansConfigV1;
-    if (raw.trim() === "cloud") base = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    if (isCloudCatalogValue(raw)) base = HAPPIER_CLOUD_PLANS_CONFIG_V1;
     else {
     let json: unknown;
     try {
