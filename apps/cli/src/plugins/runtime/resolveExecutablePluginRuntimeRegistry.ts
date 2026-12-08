@@ -3604,12 +3604,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 actionHandlerInvocation: 'notStarted' as const,
             });
         }
+        const explicitTarget = request.approvalContext?.contributedActionMachineTarget;
+        if (explicitTarget && !params?.accountExecution) return {
+            status: 'unavailable', code: 'plugin_action_execution_placement_unavailable',
+            message: 'Exact Machine routing requires an Account Action caller', actionHandlerInvocation: 'notStarted',
+        };
         if (params?.accountExecution) {
             const definition = readResolvedActionContribution(runtimeRegistry.contributes, request.action)?.definition;
             const localAccountAction = typeof definition?.execution === 'object' && definition.execution !== null
                 && 'target' in definition.execution && definition.execution.target === 'account';
+            if (localAccountAction && explicitTarget) return {
+                status: 'unavailable', code: 'plugin_action_execution_placement_unavailable',
+                message: 'Exact Machine routing requires a daemon Action', actionHandlerInvocation: 'notStarted',
+            };
             if (!localAccountAction) {
-                const selection = request.resolveAccountSourceMachine ? await request.resolveAccountSourceMachine(request.signal)
+                const selection = explicitTarget ? { status: 'available' as const, machineId: explicitTarget.machineId }
+                    : request.resolveAccountSourceMachine ? await request.resolveAccountSourceMachine(request.signal)
                     : await resolveAccountMachineSourceActionMachine({ ...params.accountExecution,
                         ...(request.sessionId ? { defaultSessionId: request.sessionId } : {}),
                         declaration: definition?.sessionTarget, input: request.input, signal: request.signal });
@@ -3625,7 +3635,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     status: 'unavailable' as const, code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
                     actionHandlerInvocation: 'notStarted' as const };
                 const { declarations: sources } = await readAccountMachineSourceDeclarations!({ machineId,
-                    targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal });
+                    targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
+                    ...(explicitTarget?.availability === 'current' ? { requireOnlineIfKnown: true } : {}) });
                 const source = sources.find(row => row.manifest.id === request.action.pluginId
                     && (request.expectedContributorOccurrenceId === undefined || row.occurrenceId === request.expectedContributorOccurrenceId)
                     && (request.admittedTargetedOperation === undefined

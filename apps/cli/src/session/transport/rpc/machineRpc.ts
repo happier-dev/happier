@@ -310,6 +310,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   signal?: AbortSignal;
   expectedRunnerMachineContentKeyBinding?: ExpectedRunnerMachineContentKeyBindingScope;
   requireCurrentMachine?: boolean;
+  requireOnlineIfKnown?: boolean;
   requiredMachineKind?: 'persistent' | 'ephemeral_session_runner';
   deploymentSetupExecution?: WorkspaceSyncSourceExecutionV1;
   deploymentArchiveExecution?: WorkspaceSyncSourceExecutionV1;
@@ -436,7 +437,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   if (access && access.accessState !== 'ready') throw new MachineRpcEncryptionModeMismatchError(params.machineId);
   // The exact lookup already carries Home's presence decision. Keep predecessor
   // and legacy routing unchanged when it cannot answer for the current Machine.
-  if (params.method === RPC_METHODS.SCM_WORK_EVIDENCE_READ) assertMachineNotReportedOfflineV1(raw);
+  if (params.requireOnlineIfKnown || params.method === RPC_METHODS.SCM_WORK_EVIDENCE_READ) assertMachineNotReportedOfflineV1(raw);
   if (params.expectedInstallationId && raw?.installationId !== params.expectedInstallationId) {
     throw new MachineRpcTargetNotCurrentError(params.machineId, 'installation_mismatch');
   }
@@ -529,6 +530,8 @@ export async function callExactMachineRpc(params: Readonly<{
   expectedRunnerMachineContentKeyBinding?: ExpectedRunnerMachineContentKeyBindingScope;
   /** Reject a revoked/replaced row before encryption or socket emission. */
   requireCurrentMachine?: boolean;
+  /** Refuse when Home's exact Machine row already reports it offline. */
+  requireOnlineIfKnown?: boolean;
   /** Reject a different Machine class before encryption or socket emission. */
   requiredMachineKind?: 'persistent' | 'ephemeral_session_runner';
   /** Null delegates acknowledgement lifetime to the caller signal/server lifecycle. */
@@ -642,6 +645,7 @@ export async function callExactMachineRpc(params: Readonly<{
       && !params.authorization
       && !params.prepareRequest
       && !params.requireCurrentMachine
+      && !params.requireOnlineIfKnown
       && !params.requiredMachineKind
       && !params.expectedRunnerMachineContentKeyBinding
       && !params.operationContext,
@@ -717,6 +721,7 @@ export async function callExactMachineRpc(params: Readonly<{
         timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
         ...(params.expectedRunnerMachineContentKeyBinding ? { expectedRunnerMachineContentKeyBinding: params.expectedRunnerMachineContentKeyBinding } : {}),
         ...(params.requireCurrentMachine ? { requireCurrentMachine: true } : {}),
+        ...(params.requireOnlineIfKnown ? { requireOnlineIfKnown: true } : {}),
         ...(params.requiredMachineKind ? { requiredMachineKind: params.requiredMachineKind } : {}),
         ...(params.externalAction ? { externalAction: params.externalAction } : {}),
         ...(deploymentSetupExecution ? { deploymentSetupExecution } : {}),

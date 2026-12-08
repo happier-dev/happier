@@ -28,6 +28,13 @@ const plugin = definePlugin({
         'attached-entry': { title: 'Read attached entry', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema: entryInputSchema,
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             run: async (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'read-entry' }, input) },
+        'exact-entry': { title: 'Read entry on the selected Machine', surfaces: ['plugin', 'cli', 'agent'], dangerLevel: 'safe',
+            inputSchema: defineProtocolObject({ key: defineProtocolString(), machineId: defineProtocolString() }, { policy: 'closed' }),
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            run: async ({ key, machineId }, context) => context.services.actions.execute(
+                { pluginId: 'acme.account-session-source', localId: 'read-entry' }, { key },
+                { machineId, machineAvailability: 'current' },
+            ) },
         'read-entry': { title: 'Read entry on attached Session Machine', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema: entryInputSchema,
             run: async () => ({ value: 'local-handler-must-not-run' }) },
         'attached-targeted': { title: 'Read targeted source in attached Session', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema,

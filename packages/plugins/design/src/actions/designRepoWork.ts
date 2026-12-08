@@ -13,7 +13,7 @@ import {
 import { collectDesignSceneAssetIds, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import {
-    DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoRefSchema, type DesignRepoAssetDemand, type DesignRepoRef, type DesignRepoSaveBasis,
+    DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoRefSchema, type DesignRepoAssetDemand, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -338,7 +338,7 @@ function changedManifestAssetBindings(previous: DesignRepoManifest, work: Design
     return changed;
 }
 
-export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput) {
+export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
     const folder = folderPath(ref);

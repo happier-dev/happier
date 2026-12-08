@@ -442,7 +442,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           });
         }
       } catch (error) {
-        if (root && !input.signal.aborted) input.onStatus(errorMessage(error) ?? 'Could not open Side Chat.');
+        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
       }
     }
     return created?.discussion.discussionId;

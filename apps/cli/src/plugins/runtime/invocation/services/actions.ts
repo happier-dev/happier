@@ -684,6 +684,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // Only opaque host-admitted target-operation handles use the separate
         // exact-operation contract above, never an arbitrary contribution ref.
         const contributionRef = typeof actionOrRef === 'string' ? null : actionOrRef;
+        const machineId = typeof options?.machineId === 'string' ? options.machineId.trim() : undefined;
+        if (options?.machineId !== undefined && (!contributionRef || !machineId)) {
+            throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
+        }
         const canonicalActionId = contributionRef ? 'action.invoke' : actionOrRef;
         const canonicalInput = contributionRef
             ? { action: contributionRef, ...(input === undefined ? {} : { input }) }
@@ -827,6 +831,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             : undefined;
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
+            ...(machineId ? { contributedActionMachineTarget: { machineId, availability: options?.machineAvailability } } : {}),
             ...(workspaceOperation ? { operationOwnerUpdate: { update: update => {
                 workspaceOperation.operationOwnerUpdate.update(update);
                 if (update.progress?.approval) workspaceOperation.operationAcceptance.accept(update.progress.approval);

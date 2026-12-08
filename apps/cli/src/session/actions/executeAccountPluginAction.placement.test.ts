@@ -26,7 +26,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createRegistryInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
-import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -46,6 +46,11 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 it('arms an after-Action trigger for an installed Account Action from the retained CLI executor', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-action-trigger-'));
@@ -168,11 +173,16 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
     const providerManifest = ingestPluginManifestV2(sessionProviderManifest);
     if (!targetManifest.ok || !providerManifest.ok) throw new Error('Invalid Session source fixture manifest');
     let expectedMachineId = 'session-machine';
+    let exactMachineOffline = false;
     // Only Machine RPC and Home HTTP are replaced; the authored Account runtime
     // and Session transport/encryption/Machine identity owners remain real.
     const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         machines.push(request.machineId);
         expect(request.machineId).toBe(expectedMachineId);
+        expect(request.credentials.token).toBe(token);
+        if (exactMachineOffline && request.requireOnlineIfKnown) {
+            throw Object.assign(new Error('Machine is offline'), { code: 'machine_offline' });
+        }
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) return {
             status: 'sourceDeclarations', pluginId: authored.pluginId, sourceDeclarations: [{
                 manifest: { id: authored.pluginId, contributes: { actions: targetManifest.manifest.contributes.actions,
@@ -244,6 +254,56 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
         for (const localId of ['source', 'targeted']) expect(await executor.execute('action.invoke', { action: { pluginId: authored.pluginId, localId }, input: { sessionId } },
             { surface: 'cli', externalActionTarget: { kind: 'machine', machineId: expectedMachineId } }))
             .toEqual({ ok: true, result: { value: 'from-explicit-machine' } });
+        expectedMachineId = 'caller-selected-checkout';
+        const executeExact = () => executor.execute('action.invoke', {
+            action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId: expectedMachineId },
+        }, { surface: 'cli', defaultSessionId: sessionId, defaultSessionMachineId: 'session-machine' });
+        expect(await executeExact()).toEqual({ ok: true, result: { value: 'from-caller-selected-checkout' } });
+        exactMachineOffline = true;
+        expect(await executeExact()).toMatchObject({ ok: false, errorCode: 'machine_offline' });
+        exactMachineOffline = false;
+        if (encryptionMode === 'plain') {
+            const serverIdentityId = 'session-source-home';
+            const custodianAccountId = 'installed-agent-host-owner';
+            const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
+            const installedCredentials = { ...credentials, token: installedToken };
+            const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'agent-request', binding: {
+                serverIdentityId, accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                machineId: 'session-machine', installationId: 'agent-host-installation', actionId: 'action.invoke', requestId: 'read-selected-checkout',
+                requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'session-machine' },
+            } });
+            const isCurrent = async () => true;
+            const projected = await projectRequesterAccountActionAuthorization({ authorization: signed, serverIdentityId,
+                bootstrap: { credentials, serverHttpBaseUrl, isCurrent, attribution: {
+                    serverId: serverIdentityId, accountId, machineId: 'session-machine', installationId: 'agent-host-installation',
+                } } });
+            const snapshot = getActiveAccountSettingsSnapshot();
+            if (!projected || !snapshot) throw new Error('Expected admitted agent requester custody');
+            const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
+                authorization: projected, credentials, serverHttpBaseUrl, isCurrent,
+                savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent }),
+                accountSettingsContext: { ...snapshot, whenRefreshed: null },
+                accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+                resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+                subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+            });
+            const host = { token: installedToken, credentials: installedCredentials, happyHomeDir, sessionId,
+                mode: 'plain' as const, ctx: null, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl };
+            const { deps } = createCliActionExecutorHarness(host);
+            const executeAsAgent = (callerInputAuthorization: typeof signed) => executeAccountPluginAction({ host, deps,
+                detachedAgent: true, actionId: 'action.invoke',
+                input: { action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId: expectedMachineId } },
+                context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                    runtimeAccountId: accountId, expectedAccountId: accountId, serverId: serverIdentityId, serverIdentityId,
+                    defaultSessionId: sessionId, defaultSessionMachineId: 'session-machine', callerInputAuthorization },
+            });
+            expect(await executeAsAgent(requesterAuthorization)).toEqual({ matched: true,
+                result: { ok: true, result: { value: 'from-caller-selected-checkout' } } });
+            expect(transport.mock.lastCall?.[0].request).toMatchObject({ executionSurface: 'agent', sessionId });
+            const dispatched = machines.length;
+            expect(await executeAsAgent(signed)).toMatchObject({ matched: true, result: { ok: false, errorCode: 'authorityChanged' } });
+            expect(machines).toHaveLength(dispatched);
+        }
         sessionHasMachine = false;
         machines.length = 0;
         expect(await executor.execute('action.invoke', { action: { pluginId: authored.pluginId, localId: 'attached-entry' }, input: { key: 'issue56' } },

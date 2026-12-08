@@ -6,7 +6,7 @@
 export type DesignLayerPreviewOriginals = Map<string, { value: string; priority: string }>;
 
 export function paintDesignLayerPreview(
-    node: HTMLElement, styles: Readonly<Record<string, string>>, original: DesignLayerPreviewOriginals,
+    node: Pick<HTMLElement, 'style'>, styles: Readonly<Record<string, string>>, original: DesignLayerPreviewOriginals,
 ) {
     restoreDesignLayerPreview(node, original);
     // A browser can share storage between aliases such as mask-image and -webkit-mask-image.
@@ -19,7 +19,7 @@ export function paintDesignLayerPreview(
     }
 }
 
-export function restoreDesignLayerPreview(node: HTMLElement, original: DesignLayerPreviewOriginals) {
+export function restoreDesignLayerPreview(node: Pick<HTMLElement, 'style'>, original: DesignLayerPreviewOriginals) {
     for (const [property, { value, priority }] of original) node.style.setProperty(property, value, priority);
     original.clear();
 }

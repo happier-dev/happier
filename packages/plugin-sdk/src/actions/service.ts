@@ -211,6 +211,8 @@ export function isPluginActionApprovalRequestCreated(
 /** Invocation routing and availability preferences; these never grant permission or resolve a selector. */
 export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
+  /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
+  machineId?: string;
   /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
   artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
   /** Private Cloud Social post body transfer; never serialized as Action input. */

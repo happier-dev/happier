@@ -78,4 +78,6 @@ export const DesignRepoSaveResultSchema = z.strictObject({
     frameRevisions: z.record(designId, z.number().int().positive()),
     workspaceFileWrite: z.strictObject({ workspaceId: designId, path: checkoutPath, hash: sha256 }).optional(),
 });
+export type DesignRepoSaveResult = z.output<typeof DesignRepoSaveResultSchema>;
+
 export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.strictObject(repoWorkSummary)) });

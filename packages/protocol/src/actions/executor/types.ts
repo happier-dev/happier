@@ -787,6 +787,8 @@ export type ActionExecutorContext = Readonly<{
   requiredContributedActionDangerLevel?: 'safe';
   /** Host-only current occurrence from contributed Action transport admission. */
   expectedContributedActionOccurrenceId?: string;
+  /** In-process routing preference for an Account Action's exact daemon child. */
+  contributedActionMachineTarget?: Readonly<{ machineId: string; availability?: 'current' }>;
   /** Verified private mounted selection for this one contributed invocation. */
   mountedSelectedActionInput?: Readonly<{
     carrier: import('../../plugins/ui/selectedActionInput.js').PluginUiSelectedActionInputCarrierV1;

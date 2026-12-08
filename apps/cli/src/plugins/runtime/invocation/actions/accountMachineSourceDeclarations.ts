@@ -10,7 +10,7 @@ import { projectPluginActionFailureCode } from '@happier-dev/protocol/plugins/ac
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import type { StoredCredentials } from '@/persistence';
 
-type SourceRead = Readonly<{ machineId: string; targetPluginId: string; sourcePluginId?: string; signal?: AbortSignal }>;
+type SourceRead = Readonly<{ machineId: string; targetPluginId: string; sourcePluginId?: string; signal?: AbortSignal; requireOnlineIfKnown?: true }>;
 type AdmittedSources = Readonly<{ revision: string; snapshot: TargetedContributionManifestSnapshot }>;
 type PendingSources = { controller: AbortController; consumers: number; promise: Promise<TargetedContributionManifestSnapshot> };
 
@@ -21,7 +21,7 @@ export function createAccountMachineSourceDeclarationReader(authority: Readonly<
     const pending = new Map<string, PendingSources>();
     return async (input: SourceRead): Promise<TargetedContributionManifestSnapshot> => {
         input.signal?.throwIfAborted();
-        const key = JSON.stringify([input.machineId, input.targetPluginId, input.sourcePluginId]);
+        const key = JSON.stringify([input.machineId, input.targetPluginId, input.sourcePluginId, input.requireOnlineIfKnown]);
         let active = pending.get(key);
         if (!active) {
             const controller = new AbortController();
@@ -35,6 +35,7 @@ export function createAccountMachineSourceDeclarationReader(authority: Readonly<
                 const result = DaemonPluginUiTargetedContributionsReadResponseSchema.parse(await callExactMachineRpc({
                     ...authority, machineId: input.machineId,
                     method: RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ, request,
+                    ...(input.requireOnlineIfKnown ? { requireOnlineIfKnown: true } : {}),
                     requireCurrentMachine: true, timeoutMs: null, signal: controller.signal,
                 }).catch((error: unknown) => {
                     if (isPluginError(error)) throw error;
