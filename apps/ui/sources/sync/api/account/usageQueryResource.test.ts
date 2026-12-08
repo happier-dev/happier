@@ -242,6 +242,12 @@ async function context(respond: Parameters<typeof serveAccountHomes>[0]['route']
               if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify({ index, kind, value }) + '\n'));
             };
             void Promise.all(queries.map(async (query, index) => {
+              if ('quota' in query) {
+                const response = await read('/v4/connect/qualified/quotas', 'ref', query.quota.ref);
+                if (response?.ok) send(index, 'quota', { status: 200, body: await response.json() });
+                else send(index, 'read_failed', undefined);
+                return;
+              }
               if (!('source' in query || 'recordId' in query)) {
                 send(index, 'read_failed', undefined);
                 return;
@@ -8163,7 +8169,10 @@ describe('usage query captured Resource adapter', () => {
     expect(quota).toHaveLength(count);
     expect(quota.map(read => read.waitingWork)).toEqual(sources.map(() => ({ status: 'available', entries: [], unboundEntries })));
     expect(home!.requests.filter(request => request.path.includes('/pending/reset-starts/read'))).toHaveLength(1);
-    expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/day-summaries'))).toHaveLength(1);
+    const allowanceBatches = home!.requests.filter(request => request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH)
+      .map(request => ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body).queries);
+    expect(allowanceBatches.filter(queries => queries.some(query => 'quota' in query))).toHaveLength(addressed && count > 1 ? 1 : 0);
+    expect(allowanceBatches.filter(queries => queries.some(query => 'includeCoverage' in query && query.includeCoverage))).toHaveLength(1);
     if (exact) {
       const historyAcquisitions = home!.requests.filter(request => request.method !== 'PUT' &&
         (request.path.endsWith('/provider-account-usage/history')
