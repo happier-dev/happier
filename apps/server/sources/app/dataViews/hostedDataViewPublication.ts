@@ -3,7 +3,7 @@ import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1,
 import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inTx } from '@/storage/inTx';
-import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
 
 type DatabaseSource = Readonly<{
     kind: 'database_query';
@@ -56,16 +56,13 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput): 
         }
         const existing = await tx.dataView.findUnique({ where: { id: input.id } });
         if (existing && existing.accountId !== input.actorAccountId) return { ok: false, code: 'data_view_access_denied' };
-        const viewAccess = await resolveArtifactAccessInTx(tx, {
+        const artifact = await resolveArtifactAccessWithTimestampsInTx(tx, {
             actorAccountId: input.actorAccountId, artifactId: input.viewArtifactId,
         });
-        if (viewAccess?.level !== 'owner' || viewAccess.ownerAccountId !== input.actorAccountId) {
+        if (artifact?.access.level !== 'owner' || artifact.access.ownerAccountId !== input.actorAccountId) {
             return { ok: false, code: 'data_view_access_denied' };
         }
-        const artifact = await tx.artifact.findUnique({ where: { id: input.viewArtifactId },
-            select: { accountId: true, bodyVersion: true, deletedAt: true } });
-        if (!artifact || artifact.accountId !== input.actorAccountId || artifact.deletedAt
-            || artifact.bodyVersion !== input.viewRevision) return { ok: false, code: 'data_view_revision_conflict' };
+        if (artifact.bodyVersion !== input.viewRevision) return { ok: false, code: 'data_view_revision_conflict' };
         const visibleTeamId = input.visibleTeamId === undefined ? existing?.visibleTeamId ?? null : input.visibleTeamId;
         if (visibleTeamId) {
             const grant = await tx.artifactGrant.findUnique({ where: { artifactId_teamId: {

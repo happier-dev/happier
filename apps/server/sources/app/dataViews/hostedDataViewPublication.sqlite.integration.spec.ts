@@ -6,6 +6,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { decryptString } from '@/modules/encrypt';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
@@ -55,7 +56,12 @@ describe('hosted Data View publication', () => {
         expect(await publishHostedDataView({ ...input, viewRevision: 2 }))
             .toMatchObject({ ok: false, code: 'data_view_revision_conflict' });
         expect(await db.dataView.count()).toBe(0);
-        const published = await publishHostedDataView(input);
+        let artifactReads = 0;
+        const stopObserving = observeSqliteRequests({ before(request) {
+            if (request.model === 'Artifact' && request.action.startsWith('find')) artifactReads++;
+        } });
+        const published = await publishHostedDataView(input).finally(stopObserving);
+        expect(artifactReads).toBe(1);
         expect(published).toMatchObject({ ok: true, revision: 3 });
         if (!published.ok) throw new Error(published.code);
         const row = await db.dataView.findUniqueOrThrow({ where: { id: published.id } });

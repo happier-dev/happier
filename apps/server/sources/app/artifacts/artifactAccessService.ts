@@ -145,10 +145,10 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
     return admitted;
 }
 
-/** Read details can project timestamps and requested content from the row that admitted the caller. */
+/** Read details project timestamps, revision, and requested content from the row that admitted the caller. */
 export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string; includeContent?: boolean;
-}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date; content?: ArtifactFullReadResult }> | null> {
+}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date; bodyVersion: number; content?: ArtifactFullReadResult }> | null> {
     if (input.includeContent) {
         const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId), select: {
             ...artifactReadAdmissionSelect(input.actorAccountId), body: true, bodyVersion: true, provenance: true,
@@ -157,15 +157,15 @@ export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Rea
         const [admitted] = await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId);
         const access = resolveArtifactAccessFromFacts(admitted!, input.actorAccountId);
         if (!access) return null;
-        return { access, createdAt: row.createdAt, updatedAt: row.updatedAt,
+        return { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion,
             content: await readArtifactAdmittedRowForCallerInTx(tx, input, admitted!, access) };
     }
     const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
-        select: { ...artifactAccessFactsSelect(input.actorAccountId), createdAt: true, updatedAt: true } });
+        select: { ...artifactAccessFactsSelect(input.actorAccountId), createdAt: true, updatedAt: true, bodyVersion: true } });
     if (!row) return null;
     const [facts] = await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId);
     const access = resolveArtifactAccessFromFacts(facts!, input.actorAccountId);
-    return access ? { access, createdAt: row.createdAt, updatedAt: row.updatedAt } : null;
+    return access ? { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion } : null;
 }
 
 /** Structural consumers need the grant decision without requiring a recipient key envelope. */
