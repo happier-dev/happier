@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backupVault/lifecycle";
+import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
+import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
 import { createPolarClient } from "./polarClient";
@@ -9,9 +13,15 @@ import { reconcileBillingForRef } from "./reconcileBilling";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
+const vaultProductId = "11111111-1111-4111-8111-111111111101";
 const env = {
     HAPPIER_FEATURE_PLANS__ENABLED: "true",
     POLAR_ACCESS_TOKEN: "polar_oat_sweep_fixture",
+    HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({
+        v: 1,
+        tiers: [{ id: "vault_100gb", storageBytes: 100_000_000_000,
+            polarProductId: vaultProductId, amountMinor: 500, currency: "usd" }],
+    }),
     HAPPIER_PLANS__CONFIG: JSON.stringify({
         v: 1, graceDays: 90, supporter: null,
         plans: [{
@@ -30,7 +40,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-it("repairs overdue and unverified Accounts and Team seat drift on the daily worker's provider pass", async () => {
+it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat drift on the daily provider pass", async () => {
     const now = new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS);
     const expired = new Date(now.getTime() - DAY_MS);
     const renewed = new Date(now.getTime() + 30 * DAY_MS);
@@ -43,6 +53,14 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
     const recovery = await account("caaaaaaaaaaaaaaaaaaaaaaa3");
     const fresh = await account("caaaaaaaaaaaaaaaaaaaaaaa4");
     await account("caaaaaaaaaaaaaaaaaaaaaaa5");
+    const vaultOnly = await account("caaaaaaaaaaaaaaaaaaaaaaa6");
+    const deletedVault = await account("caaaaaaaaaaaaaaaaaaaaaaa7");
+    const vaultConfig = readBackupVaultConfig(env);
+    if (!vaultConfig.ok || !vaultConfig.config) throw new Error("expected valid Vault configuration");
+    const readVault = () => inReadSnapshot(tx => readAccountBackupVaultInTx(tx, vaultOnly.id, vaultConfig.config),
+        { singleStatementRead: true });
+    const readVaultLapse = () => inReadSnapshot(async tx => (await readBackupVaultLapsesInTx(tx, [vaultOnly.id])).get(vaultOnly.id),
+        { singleStatementRead: true });
     await db.planGrant.create({ data: { accountId: recovery.id, planId: "plus", startsAt: now, endsAt: new Date(now.getTime() + 3 * DAY_MS), source: "manual" } });
     await expect(reconcileBillingForRef(recovery.id, { env, localOnly: true })).resolves.toMatchObject({ providerRecoveryNeeded: true });
     const team = await db.team.create({ data: { name: "Paid Team", paidSeats: 3, planEndsAt: expired } });
@@ -54,6 +72,11 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
     let teamUnits = 3;
     let pendingUnits: number | null = null;
     const decreaseRequests: unknown[] = [];
+    let vaultLive = true;
+    const vaultSubscription = {
+        id: "vault-subscription", status: "active", product_id: vaultProductId,
+        recurring_interval: "month", current_period_end: expired.toISOString(),
+    };
     const reads: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
@@ -73,16 +96,31 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },
             product: { metadata: { happier_kind: "team" } },
             pending_update: pendingUnits === null ? null : { units: pendingUnits },
-        }] : ref === archived.id ? [] : [{
+        }] : ref === deletedVault.id || (ref === vaultOnly.id && vaultLive) ? [vaultSubscription]
+            : ref === vaultOnly.id || ref === archived.id ? [] : [{
             id: `subscription-${ref}`, status: "active", recurring_interval: "month",
             current_period_end: (ref === overdue.id ? accountPeriodEnd : renewed).toISOString(),
             product: { metadata: { happier_kind: "plus" } },
         }];
+        if (url.pathname === "/v1/subscriptions/" && ref === overdue.id) {
+            items.push({ ...vaultSubscription, id: "vault-and-base-subscription" });
+        }
+        if (url.pathname === "/v1/subscriptions/" && ref === recovery.id) {
+            items.push({ ...vaultSubscription, id: "newly-discovered-vault-subscription" });
+        }
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
     await reconcileBillingForRef(overdue.id, { env, polar });
     await reconcileBillingForRef(fresh.id, { env, polar });
+    await reconcileBillingForRef(vaultOnly.id, { env, polar });
+    await reconcileBillingForRef(deletedVault.id, { env, polar });
+    await db.account.delete({ where: { id: deletedVault.id } });
+    await markBackupVaultAttached(vaultOnly.id);
+    expect(await db.account.findUniqueOrThrow({ where: { id: vaultOnly.id } })).toMatchObject({ plan: null });
+    expect(await readVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "vault-subscription" });
+    expect(await readVaultLapse()).toMatchObject({ state: "none" });
+    vaultLive = false;
     expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: expired });
     expect(await db.account.findUniqueOrThrow({ where: { id: fresh.id } })).toMatchObject({ planEndsAt: renewed });
     accountPeriodEnd = renewed;
@@ -101,7 +139,9 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
         expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: renewed });
         expect(await db.account.findUniqueOrThrow({ where: { id: recovery.id } })).toMatchObject({ planSource: "polar", planEndsAt: renewed });
         expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: expired });
-        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id].sort());
+        expect(await readVaultLapse()).toMatchObject({ state: "lapsed" });
+        expect(await readVault()).toBeNull();
+        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id, vaultOnly.id].sort());
 
         fail = false;
         await vi.advanceTimersByTimeAsync(DAY_MS);

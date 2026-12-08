@@ -91,7 +91,31 @@ const VerifiedBackupVaultSchema = z.object({
 });
 export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchema>;
 
-const backupVaultCacheKey = (accountId: string) => `billing.polar-backup-vault.v1:${accountId}`;
+const backupVaultCacheNamespace = 'billing.polar-backup-vault.v';
+const backupVaultCachePrefix = `${backupVaultCacheNamespace}1:`;
+const backupVaultCacheKey = (accountId: string) => `${backupVaultCachePrefix}${accountId}`;
+
+/** Only positive, previously verified Vault readbacks have a key in this range. */
+export async function* readKnownBackupVaultAccountIds(db: Pick<Tx, 'account' | 'simpleCache'>, pageSize: number): AsyncGenerator<string> {
+    let afterKey: string | undefined;
+    do {
+        const rows: { key: string }[] = await db.simpleCache.findMany({
+            where: { key: { startsWith: backupVaultCachePrefix, gte: backupVaultCachePrefix,
+                lt: `${backupVaultCacheNamespace}2:`, ...(afterKey ? { gt: afterKey } : {}) } },
+            orderBy: { key: 'asc' },
+            select: { key: true },
+            take: pageSize,
+        });
+        if (rows.length === 0) return;
+        // A billing readback may outlive Account erasure. Only reconcile Accounts that still exist.
+        const accounts = await db.account.findMany({
+            where: { id: { in: rows.map(({ key }) => key.slice(backupVaultCachePrefix.length)) } },
+            select: { id: true },
+        });
+        for (const { id } of accounts) yield id;
+        afterKey = rows.length === pageSize ? rows.at(-1)?.key : undefined;
+    } while (afterKey);
+}
 
 /** Local projection of a previously verified Polar Vault subscription. Catalog edits do not revoke it. */
 export async function readAccountBackupVaultInTx(

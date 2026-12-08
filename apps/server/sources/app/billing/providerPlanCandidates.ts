@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 
+import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
@@ -48,8 +49,7 @@ function parseProviderPlanSnapshot(value: string | undefined) {
 // Each selected Account needs one key binding for the candidate snapshot read.
 export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
 
-/** Re-read provider facts when a known plan needs recovery or a provider period has elapsed. */
-export async function readDueAccountBillingPage(afterId: string | undefined, now: Date) {
+async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number) {
     const accounts = await db.account.findMany({
         where: {
             ...(afterId ? { id: { gt: afterId } } : {}),
@@ -65,7 +65,6 @@ export async function readDueAccountBillingPage(afterId: string | undefined, now
         select: { key: true, value: true },
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const nowMs = now.getTime();
     const accountIds = accounts.filter(({ id }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
         return !snapshot?.verified || snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
@@ -74,6 +73,29 @@ export async function readDueAccountBillingPage(afterId: string | undefined, now
         accountIds,
         nextAfterId: accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined,
     };
+}
+
+/** Recover due base plans and known paid Vaults through the same provider reconciliation. */
+export async function* readDueAccountBillingIds(now: Date, canVerifyVault: boolean): AsyncGenerator<string> {
+    const vaultAccountIds = new Set<string>();
+    if (canVerifyVault) {
+        // The Vault readback has no period end. Check it first so a Vault discovered
+        // during base-plan recovery does not trigger a second provider read.
+        for await (const id of readKnownBackupVaultAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
+            vaultAccountIds.add(id);
+            yield id;
+        }
+    }
+
+    let afterId: string | undefined;
+    const nowMs = now.getTime();
+    do {
+        const page = await readDueAccountBillingPage(afterId, nowMs);
+        for (const id of page.accountIds) {
+            if (!vaultAccountIds.has(id)) yield id;
+        }
+        afterId = page.nextAfterId;
+    } while (afterId);
 }
 
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */

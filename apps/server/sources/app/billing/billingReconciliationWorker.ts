@@ -4,7 +4,7 @@ import { acquireGlobalLock } from "@/storage/globalLock";
 import { log } from "@/utils/logging/log";
 
 import { createPolarClient } from "./polarClient";
-import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingPage } from "./providerPlanCandidates";
+import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
@@ -61,15 +61,10 @@ export function startBillingReconciliationWorker(input: Readonly<{
             }
         }
 
-        let accountAfterId: string | undefined;
-        do {
-            const page = await readDueAccountBillingPage(accountAfterId, now);
-            for (const id of page.accountIds) {
-                if (stopped) return;
-                await apply("account", id, () => reconcileBillingForRef(id, { env, polar, revenueCat }));
-            }
-            accountAfterId = page.nextAfterId;
-        } while (accountAfterId && !stopped);
+        for await (const id of readDueAccountBillingIds(now, polar !== null)) {
+            if (stopped) return;
+            await apply("account", id, () => reconcileBillingForRef(id, { env, polar, revenueCat }));
+        }
 
         if (!polar || stopped) return;
         let teamAfterId: string | undefined;

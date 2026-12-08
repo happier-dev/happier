@@ -59,7 +59,7 @@ In 0.3 development, the billing server can create individual Checkout Sessions t
 
 On a server with Polar billing configured, checkout uses the account on that server, including in the sandbox. On a server without Polar billing, the app uses a supporter code for the Supporter Pack.
 
-In 0.3 development, the Home's runtime worker checks known Account billing daily when Polar or RevenueCat is configured. It rechecks expired provider periods and plans whose provider state still needs verification. With Polar configured, it also rechecks paid Teams and reconciles their subscription quantities with their active seated membership. Keep provider webhooks enabled for changes to appear as they happen.
+In 0.3 development, the Home's runtime worker checks known Account billing daily when Polar or RevenueCat is configured. It rechecks expired provider periods and plans whose provider state still needs verification. With Polar configured, it also checks previously verified paid Backup Vault subscriptions and reconciles paid Team subscription quantities with their active seated membership. Keep provider webhooks enabled for changes to appear as they happen.
 
 In 0.3 development, an active financial Supporter can use **Copy supporter code** in **Plans & Supporter** on the web. The authenticated `GET /v1/account/supporter` response includes the code in `record.code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud Lite and Plus entitlements stay with the billing account.
 
