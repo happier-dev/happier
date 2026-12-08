@@ -215,6 +215,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   assertCurrent(): void;
   readCatalog(): Promise<ProviderConnectionsCatalogSnapshotV1>;
   writeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number }>): Promise<Readonly<{ status: string }>>;
+  writeInitialCatalog?(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>): Promise<Readonly<{ status: string }>>;
   readDefinitions(contributionKeys?: readonly string[]): Promise<readonly AccountProviderDeclarationV1[]>;
   readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
   now(): number;
@@ -232,7 +233,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     }
     const captured = await host.readCatalog();
     host.assertCurrent();
-    if (captured.status !== 'ready' || captured.revision === 'absent') {
+    if (captured.status !== 'ready' || (captured.revision === 'absent' && captured.sourceSettingsVersion === undefined)) {
       return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable', details: captured };
     }
     let settings = composeProviderSettingsV1(captured.catalog, {});
@@ -523,7 +524,13 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       const parsed = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].parse(output);
       if (!mutation) { host.assertCurrent(); return { ok: true, result: parsed }; }
       context.signal?.throwIfAborted(); host.assertCurrent();
-      const receipt = await host.writeCatalog({ catalog: splitProviderSettingsV1(settings).catalog, expectedRevision: captured.revision });
+      const catalog = splitProviderSettingsV1(settings).catalog;
+      const receipt = captured.revision === 'absent'
+        ? captured.sourceSettingsVersion !== undefined && await host.writeInitialCatalog?.({
+            catalog, expectedRevision: 'absent', sourceSettingsVersion: captured.sourceSettingsVersion,
+          })
+        : await host.writeCatalog({ catalog, expectedRevision: captured.revision });
+      if (!receipt) return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable' };
       if (receipt.status === 'conflict') {
         const connectionId = 'connectionId' in request.input ? request.input.connectionId
           : request.actionId === 'providers.models.visibility.set' ? request.input.ref.providerConnectionId ?? undefined

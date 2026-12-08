@@ -78,7 +78,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         // Mutations still require the admitted row and never activate an inactive source.
         readCatalog: async () => {
           if (getActionSpec(request.actionId).sideEffectClass !== 'read') {
-            return readProviderCatalogForMutationInContext(account, context.signal);
+            return readProviderCatalogForMutationInContext(account, context.signal, { allowFirstEdit: true });
           }
           const scope = { serverId: account.serverId, accountId: account.accountId };
           const catalog = await readProviderCatalogForAction(scope, context.signal);
@@ -86,6 +86,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           return catalog;
         },
         writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
+        writeInitialCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
         readDefinitions: async () => readAccountProviderDeclarations(providerDeclarationContext(machineId, await readDeclarationProjection())),
         readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
         now: Date.now,

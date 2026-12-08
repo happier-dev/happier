@@ -76,7 +76,7 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
 
     const snapshot = useMcpServerCatalogForServer(serverId ?? undefined);
     const catalogRevision = snapshot.status === 'ready' && snapshot.authority === 'active' && !snapshot.stale
-        && typeof snapshot.revision === 'number' ? snapshot.revision : null;
+        ? snapshot.revision : null;
     const catalog = snapshot.value ?? null;
     const inHappierByIdentity = React.useMemo(
         () => new Map((catalog?.servers ?? []).map((server) => [mcpServerImportIdentityV1(server), server.id])),
@@ -202,7 +202,7 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
     machine: ReachMachine;
     scan: McpFoundScan;
     catalog: McpServerCatalogV1 | null;
-    catalogRevision: number | null;
+    catalogRevision: number | 'absent' | null;
     inHappierByIdentity: ReadonlyMap<string, string>;
     execution: Pick<Execution, 'execute' | 'ready' | 'isCurrent'>;
     scopeKey: string;

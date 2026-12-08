@@ -25,6 +25,8 @@ import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
     ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema, sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import type { ProviderConnectionImportIntentV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { readProviderCatalog, readProviderCatalogInContext, writeProviderCatalog, writeProviderCatalogInContext } from './apiProviderCatalog';
 import { applyProviderCatalogSnapshot, getProviderCatalogSnapshot, resetProviderCatalogSnapshotsForTests } from '@/sync/store/settings/providerCatalogSnapshot';
@@ -212,7 +214,7 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(rowReads).toBe(admittedReads);
         await returningReader.unmount();
     });
-    it('initializes a keyless secret-free row independently of unrelated import maintenance and never replays an ambiguous write', async () => {
+    it('writes a keyless secret-free catalog only on its first edit and never replays an ambiguous write', async () => {
         const accountId = 'account-provider-row';
         let revision = 0;
         let absent = true;
@@ -220,16 +222,18 @@ describe('Provider catalog captured Account HTTP', () => {
         let settingsWrites = 0;
         let unknownOutcome = false;
         let rowWrites = 0;
+        let settingsReads = 0;
         let readStatus = 200;
         // HTTP alone is substituted; Account admission, keys, lifetime and snapshot lifecycle stay real.
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') {
                 if (init?.method === 'POST') settingsWrites += 1;
+                else settingsReads += 1;
                 return Response.json({ version: 7, content: { t: 'plain', v: {} } });
             }
             if (path === '/v1/artifacts') return Response.json([]);
@@ -239,6 +243,7 @@ describe('Provider catalog captured Account HTTP', () => {
                     rowWrites += 1;
                     const mutation = ProviderConnectionsRowMutationV1Schema.parse(JSON.parse(String(init.body)));
                     if (mutation.expectedRevision !== (absent ? 'absent' : revision)) return Response.json({ status: 'conflict', revision });
+                    if (absent) expect(mutation.sourceSettingsVersion).toBe(7);
                     expect(mutation.content?.t).toBe('plain');
                     if (mutation.content?.t === 'plain') catalog = mutation.content.v;
                     revision += 1;
@@ -260,17 +265,36 @@ describe('Provider catalog captured Account HTTP', () => {
         const scope = { serverId: home.id, accountId };
         getStorage().setState({ profileScope: scope, settingsScope: scope });
         await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(7));
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 1 });
-        expect(await writeProviderCatalog(scope, { catalog, expectedRevision: 1 })).toMatchObject({ status: 'updated', revision: 2 });
-        expect(getProviderCatalogSnapshot(scope)).toMatchObject({ revision: 2, data: catalog });
+        const readsBeforeOpening = settingsReads;
+        const initial = await readProviderCatalog(scope);
+        expect(initial).toMatchObject({ status: 'ready', revision: 'absent' });
+        expect(rowWrites).toBe(0);
+        expect(settingsReads - readsBeforeOpening).toBe(0);
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createUiProviderActionExecuteV1 } = await import('@/sync/ops/actions/providerActionDeps');
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const template = normalizeCustomProviderTemplateV1({
+                name: 'First custom provider', protocol: 'openai-chat', baseUrl: 'https://models.example.test/v1', catalog: 'manual',
+            });
+            const request = parseProviderActionRequestV1('providers.connections.create_custom', {
+                action: 'createCustom', connectionId: 'pc_first', template, savedSecretId: null, enable: false,
+            });
+            await expect(createUiProviderActionExecuteV1(account)(request, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            })).resolves.toMatchObject({ ok: true });
+        } finally { account.dispose(); }
+        expect(rowWrites).toBe(1);
+        expect(catalog.connections).toMatchObject([{ id: 'pc_first' }]);
+        expect(getProviderCatalogSnapshot(scope)).toMatchObject({ revision: 1, data: catalog });
         await refreshProviderCatalog(scope);
-        expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision: 2 });
+        expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision: 1 });
         expect(getStorage().getState().settingsVersion).toBe(7);
         expect(settingsWrites).toBe(0);
         unknownOutcome = true;
-        await expect(writeProviderCatalog(scope, { catalog, expectedRevision: 2 })).rejects.toMatchObject({ code: 'outcome_unknown' });
-        expect(rowWrites).toBe(3);
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 3 });
+        await expect(writeProviderCatalog(scope, { catalog, expectedRevision: 1 })).rejects.toMatchObject({ code: 'outcome_unknown' });
+        expect(rowWrites).toBe(2);
+        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 2 });
         readStatus = 401;
         expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'scope-retired' });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();

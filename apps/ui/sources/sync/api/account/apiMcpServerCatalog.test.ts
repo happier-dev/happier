@@ -12,6 +12,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import { readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -21,7 +22,7 @@ installDisconnectedServerSocketBoundary();
 const { fetchMcpServerCatalogRowV1, mutateMcpServerCatalogInContext, readMcpServerCatalogInContext } = await import('./apiMcpServerCatalog');
 
 describe('MCP row HTTP inventory boundary', () => {
-    it.each(['fresh', 'empty', 'literal'] as const)('activates %s MCP source without depending on an unrelated locked catalog', async sourceKind => {
+    it.each(['fresh', 'empty', 'literal'] as const)('loads %s MCP source without depending on an unrelated locked catalog', async sourceKind => {
         const home = await upsertServerProfileOnly({ serverUrl: `https://mcp-source-${sourceKind}.example.test`, name: sourceKind });
         const accountId = `mcp-source-${sourceKind}`;
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -90,6 +91,7 @@ describe('MCP row HTTP inventory boundary', () => {
             return context.request(path, init, options);
         };
         try {
+            if (sourceKind === 'fresh') retainAccountSettingsRawSnapshot(context.accountLifetime.scope, version, raw);
             const readContext = { ...context, request: lendAccountEncryptionObservation(request, context.request) };
             const active = { status: 'ready', authority: 'active', revision: 0, catalog };
             if (sourceKind === 'literal') {
@@ -110,14 +112,28 @@ describe('MCP row HTTP inventory boundary', () => {
                 }
                 expect(await read).toMatchObject(active);
                 expect(activationWrites).toBe(3);
+            } else if (sourceKind === 'fresh') {
+                const snapshot = await readMcpServerCatalogInContext(readContext);
+                expect(snapshot).toMatchObject({ status: 'ready', revision: 'absent', catalog });
+                expect(activationWrites).toBe(0);
+                expect(settingsReadsBeforeInitialization).toBe(0);
+                const entry: McpServerCatalogV1['servers'][number] = {
+                    id: 'first', name: 'first', transport: 'stdio', stdio: { command: 'echo', args: [] },
+                    env: {}, createdAt: 1, updatedAt: 1,
+                };
+                expect(await mutateMcpServerCatalogInContext(readContext, { change: { kind: 'server-create', entry, rules: [] },
+                    capturedSnapshot: snapshot, expectedRevision: 'absent' })).toMatchObject({ status: 'updated', revision: 0 });
+                expect(activationWrites).toBe(1);
+                expect(initialized).toMatchObject({ content: { t: 'plain', v: { servers: [entry] } } });
+                return;
             } else {
                 expect(await readMcpServerCatalogInContext(readContext)).toMatchObject(active);
             }
             expect(initialized).toMatchObject({ content: { t: 'plain', v: catalog } });
             // Legacy sources also reread their Settings head after writing the extracted strict policy.
-            expect(settingsReadsBeforeInitialization).toBe(sourceKind === 'fresh' ? 1 : 2);
+            expect(settingsReadsBeforeInitialization).toBe(2);
             expect(raw.unrelatedSource).toEqual(unrelatedSource);
-            expect(raw.mcpServersStrictMode).toBe(sourceKind === 'fresh' ? undefined : true);
+            expect(raw.mcpServersStrictMode).toBe(true);
         } finally { context.dispose(); resetRuntimeFetch(); }
     });
 
@@ -177,16 +193,15 @@ describe('MCP row HTTP inventory boundary', () => {
 
     it('checks retained-source maintenance on a foreign Settings write from the socket copy, without a full Settings GET', async () => {
         const catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
-        let settingsGets = 0;
+        let settingsVersion = 7;
         const account = await restoreServerAccountForTest({ serverUrl: 'https://mcp-socket-copy.example.test',
-            accountId: 'mcp-socket-copy', request: async (url, init) => {
+            accountId: 'mcp-socket-copy', request: async (url) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/health') return Response.json({});
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 8 }));
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
                 if (path === '/v2/account/settings') {
-                    if ((init?.method ?? 'GET') === 'GET') settingsGets++;
                     return Response.json({ version: 7, content: { t: 'plain', v: {} } });
                 }
                 if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
@@ -198,15 +213,23 @@ describe('MCP row HTTP inventory boundary', () => {
         const { handleUpdateAccountSocketUpdate } = await import('@/sync/engine/account/syncAccount');
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         const owner = await captureLazyActionAccountContext(account.home.id);
+        let settingsGets = 0;
+        const request: typeof owner.request = (path, init, options) => {
+            if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') settingsGets++;
+            return owner.request(path, init, options);
+        };
         try {
+            settingsVersion = 8;
             // Another device writes Settings; the socket delivers the whole new document.
             await handleUpdateAccountSocketUpdate({ accountUpdate: { settingsV2: { content: { t: 'plain', v: { analyticsOptOut: true } }, version: 8 } },
                 updateCreatedAt: 1, currentProfile: { ...profileDefaults }, encryption: null, credentials: account.credentials,
                 settingsScope: { serverId: owner.serverId, accountId: owner.accountId },
                 applyProfile: () => {}, applySettings: () => {}, applySettingsForScope: () => {}, log: { log: () => {} } });
-            settingsGets = 0;
+            expect(readRetainedAccountSettingsRawSnapshot(owner.accountLifetime.scope))
+                .toMatchObject({ version: 8, raw: { analyticsOptOut: true } });
+            const readContext = { ...owner, request: lendAccountEncryptionObservation(request, owner.request) };
             // A maintenance wake (published read) runs source maintenance to completion before returning.
-            expect(await readMcpServerCatalogInContext(owner, undefined, { onReady: () => {} })).toMatchObject({ status: 'ready', authority: 'active', revision: 3 });
+            expect(await readMcpServerCatalogInContext(readContext, undefined, { onReady: () => {} })).toMatchObject({ status: 'ready', authority: 'active', revision: 3 });
             expect(settingsGets).toBe(0);
         } finally { owner.dispose(); await account.dispose(); }
     });

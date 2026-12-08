@@ -94,11 +94,11 @@ export function useMcpServersSettings(): Readonly<{
     const writable = snapshot.status === 'ready' && snapshot.authority === 'active' && !snapshot.stale ? settings : null;
     const mutate: ExecuteMcpCatalogMutation = React.useCallback(async <A extends McpCatalogAuthoringActionId>(actionId: A,
         input: z.input<(typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1)[A]>, operation?: UiActionOperation) => {
-        if (!scope || !writable || snapshot.revision === 'absent') throw new McpServerCatalogOperationError('authority-not-confirmed');
+        if (!scope || !writable) throw new McpServerCatalogOperationError('authority-not-confirmed');
         const result = await execution.execute(actionId, input, operation);
         if (!result.ok) throw new McpServerCatalogOperationError(result.errorCode ?? 'mcp_catalog_operation_failed');
         return parseMcpCatalogMutationResult(actionId, result.result);
-    }, [execution.execute, scope, writable, snapshot.revision]);
+    }, [execution.execute, scope, writable]);
     const reload = React.useCallback(() => scope ? refreshMcpServerCatalog(scope) : Promise.resolve(), [scope]);
     const executeRules = React.useCallback((input: z.input<typeof McpRulesSetInputV1Schema>) => execution.execute('mcp.rules.set', input), [execution.execute]);
     const approval = settingApproval.approvalPending ? settingApproval : execution.approval;

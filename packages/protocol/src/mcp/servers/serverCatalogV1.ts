@@ -138,10 +138,10 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
 }
 
 /** Capture, comparison and acknowledgement all belong to the same row mutation. */
-export async function commitMcpServerCatalogMutationV1(input: Readonly<{
-  catalog: McpServerCatalogV1; revision: number; change: McpServerCatalogMutationV1; scope: McpServerCatalogScopeV1 | null;
+export async function commitMcpServerCatalogMutationV1<Revision extends number | 'absent'>(input: Readonly<{
+  catalog: McpServerCatalogV1; revision: Revision; change: McpServerCatalogMutationV1; scope: McpServerCatalogScopeV1 | null;
   ctx?: McpServerCatalogWriteContextV1;
-  writeCatalog(value: Readonly<{ catalog: McpServerCatalogV1; expectedRevision: number }>): Promise<McpServerCatalogRowMutationResponseV1>;
+  writeCatalog(value: Readonly<{ catalog: McpServerCatalogV1; expectedRevision: Revision }>): Promise<McpServerCatalogRowMutationResponseV1>;
 }>): Promise<McpServerCatalogMutationResponseV1> {
   let catalog: McpServerCatalogV1;
   try {
@@ -194,6 +194,8 @@ type LoadInput = Readonly<{
   transfer?: McpServerCatalogSourceTransferV1;
   onReadyBeforeCleanup?: (catalog: Extract<McpServerCatalogSnapshotV1, { catalog: unknown }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
+  deferEmptyInitialization?: true;
+  onConfirmedEmptySource?: (sourceSettingsVersion: number) => void;
   /** Finite reads activate absent destinations but leave retained-source maintenance to hydration. */
   maintainSource?: false;
 }>;
@@ -275,6 +277,12 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
     if (retained.status === 'partial') return { ...retained, status: 'partial', revision: 'absent', authority: 'inactive' };
     const policy = extractRetainedMcpServerCatalogPolicyV1(source.raw);
     if (policy.status === 'unavailable') return policy;
+    if (input.deferEmptyInitialization && !Object.hasOwn(source.raw, 'mcpServersSettingsV1')) {
+      const empty = { status: 'ready', catalog: retained.catalog, revision: 'absent', authority: 'active', diagnostics: [] } as const;
+      input.onConfirmedEmptySource?.(source.version);
+      await input.onReadyBeforeCleanup?.(empty);
+      return empty;
+    }
     if (Object.hasOwn(source.raw, 'mcpServersSettingsV1') && source.raw.mcpServersStrictMode === undefined) {
       if (!transfer.replaceSource) return { status: 'ready', catalog: retained.catalog, authority: 'inactive', revision: 'absent', diagnostics: [] };
       let result: Awaited<ReturnType<NonNullable<McpServerCatalogSourceTransferV1['replaceSource']>>>;

@@ -74,6 +74,7 @@ export type ProviderConnectionsCatalogSnapshotV1 =
   | Readonly<{ status: 'unavailable'; reason: string }>
   | Readonly<{ status: 'partial'; revision: number | 'absent'; catalog: ProviderConnectionsCatalogV1; diagnostics: readonly Readonly<{ path: string; reason: string }>[] }>
   | Readonly<{ status: 'ready'; revision: number | 'absent'; catalog: ProviderConnectionsCatalogV1;
+      sourceSettingsVersion?: number;
       cleanup?: Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; reason: string }> }>;
 
 /** HTTP admission failures are logical read outcomes, not new server row wire shapes. */

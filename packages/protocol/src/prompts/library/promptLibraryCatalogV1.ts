@@ -58,6 +58,7 @@ type PromptLibraryLoadInputV1 = Readonly<{
   onReadyBeforeCleanup?: (catalog: Extract<PromptLibraryCatalogSnapshotV1, { rows: unknown }>) => Promise<void>;
   /** An incumbent captured-lifetime cleanup may already own this maintenance. */
   hasPendingCleanup?: () => boolean;
+  deferEmptyInitialization?: true;
   /** Finite reads still activate/migrate destinations, but leave retained-source cleanup to hydration. */
   maintainSource?: false;
   /** A finite reader activates only the rows its transport enumerates. */
@@ -126,10 +127,18 @@ export async function loadPromptLibraryCatalogV1(input: PromptLibraryLoadInputV1
   const failures = new Map<PromptLibraryCatalogKeyV1, PromptLibraryCatalogDiagnosticV1['reason']>();
   const records: PromptLibraryRecordV1[] = [];
   for (const key of missing) {
+    const root = PROMPT_LIBRARY_RETAINED_ROOTS_V1[key];
+    if (input.deferEmptyInitialization && (root === null || !Object.hasOwn(source.raw, root))) continue;
     const retained = readRetainedPromptLibraryRecordV1(source.raw, key);
     if (retained.status !== 'ready') { malformed.push({ key, revision: 'absent', reason: retained.reason }); continue; }
     attempted.push(key);
     records.push(retained.record);
+  }
+  // The stack migration can introduce Account skill rules even though Settings never stored that row.
+  if (input.deferEmptyInitialization && input.skillMigration && missing.includes('skill-rules')
+    && (catalog.rows.some(row => hasLegacyCodingSkills(row.record)) || records.some(hasLegacyCodingSkills))) {
+    attempted.push('skill-rules');
+    records.push(emptyPromptLibraryRecordV1('skill-rules'));
   }
   let receipt: PromptLibraryRowsInitializationResponseV1 | null = null;
   if (records.length) {
@@ -172,6 +181,11 @@ export async function loadPromptLibraryCatalogV1(input: PromptLibraryLoadInputV1
   return { ...catalog, cleanup: await cleanupSource(input, catalog, source) };
 }
 
+function hasLegacyCodingSkills(record: PromptLibraryRecordV1): record is Extract<PromptLibraryRecordV1, { key: 'coding' }> {
+  return record.key === 'coding' && record.value.entries.some(entry =>
+    entry.ref.kind === 'bundle' && isPromptStackSystemAppendPlacementV1(entry.placement));
+}
+
 /** Account adds rules while its kept rows retain entry identities; Voice has no destination. */
 async function migrateStackSkills(input: PromptLibraryLoadInputV1,
   initial: Extract<PromptLibraryCatalogSnapshotV1, { rows: unknown }>): Promise<PromptLibraryCatalogSnapshotV1> {
@@ -180,8 +194,7 @@ async function migrateStackSkills(input: PromptLibraryLoadInputV1,
   let catalog: PromptLibraryCatalogSnapshotV1 = initial;
   let codingMigrationDiagnostic: PromptLibraryCatalogDiagnosticV1 | undefined;
   const source = initial.rows.find(row => row.record.key === 'coding');
-  if (source?.record.key === 'coding' && source.record.value.entries.some(entry =>
-    entry.ref.kind === 'bundle' && isPromptStackSystemAppendPlacementV1(entry.placement))) {
+  if (source && hasLegacyCodingSkills(source.record)) {
     const destination = readPromptLibraryCatalogRecordV1({ catalog: initial, key: 'skill-rules' });
     const unavailable = (): PromptLibraryCatalogSnapshotV1 => {
       codingMigrationDiagnostic = { key: 'coding', revision: source.revision,

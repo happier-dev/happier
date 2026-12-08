@@ -10,6 +10,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyPromptLibraryCatalogAcknowledgedRecord, type PromptLibraryCatalogProjection } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -81,11 +82,17 @@ function readRows(context: PromptLibraryAccountContext, signal?: AbortSignal, ke
     return readCatalogResource(context, path, PromptLibraryRowsListResponseV1Schema.parse, catalogReads, signal);
 }
 async function readPromptLibraryRetainedSource(context: PromptLibraryAccountContext, mode: 'plain' | 'e2ee', signal?: AbortSignal) {
-    const { encryption } = await context.resolveAccountEncryption();
-    const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-        request: (path, init) => context.request(path, { ...init, signal }, { retry: 'none' }) });
+    const source = await readCurrentAccountSettingsRawSnapshot(context.accountLifetime.scope, {
+        credentials: context.credentials, request: context.request, signal,
+        readBaseline: async () => {
+            const { encryption } = await context.resolveAccountEncryption();
+            const baseline = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                request: (path, init) => context.request(path, { ...init, signal }, { retry: 'none' }) });
+            return { raw: baseline.raw ?? {}, version: baseline.version };
+        },
+    });
     context.assertCurrent();
-    return { raw: source.raw ?? {}, version: source.version };
+    return source;
 }
 async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext, signal?: AbortSignal): Promise<PromptLibraryCatalogProjection> {
     const artifactStore = createRoleArtifactStoreV1({ ...context.workflowArtifacts, read: context.readArtifactContent });
@@ -93,7 +100,7 @@ async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext,
         return await admit(context, 'identity', async (mode, material) => {
             let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
             const catalog = await loadPromptLibraryCatalogV1({ mode, material, signal, readRows: () => readRows(context, signal),
-                maintainSource: false,
+                maintainSource: false, deferEmptyInitialization: true,
                 skillMigration: {
                     writeRecord: input => writePromptLibraryRecordInContext(context, input, signal),
                     readArtifact: async ref => {
@@ -170,11 +177,15 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
     try {
         return await withAccount(scope, signal, context => admit(context, 'identity', async (mode, material) => {
             let absent = false;
+            let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
             const requestedKeys = [...new Set(keys)].sort();
             const catalog = await loadPromptLibraryCatalogV1({
                 mode, material, signal,
-                ...(activateMissing ? { transferKeys: requestedKeys, transfer: {
-                    readSourceSnapshot: () => readPromptLibraryRetainedSource(context, mode, signal),
+                ...(activateMissing ? { transferKeys: requestedKeys, deferEmptyInitialization: true, transfer: {
+                    readSourceSnapshot: async () => {
+                        source = await readPromptLibraryRetainedSource(context, mode, signal);
+                        return source;
+                    },
                     initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
                 } } : {}),
                 readRows: async () => {
@@ -203,7 +214,8 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
             const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
             context.assertCurrent();
             const projection: PromptLibraryCatalogProjection = { catalog: current.mode === mode ? catalog
-                : { status: 'unavailable', reason: 'account-mode-mismatch' }, rawSettings: {}, sourceSettingsVersion: 0 };
+                : { status: 'unavailable', reason: 'account-mode-mismatch' },
+                rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
             // The mixed catalog wake hands absent rows back to its full owner.
             return absent && !activateMissing && current.mode === mode ? null : { projection, isAccountCurrent: context.accountLifetime.isCurrent };
         }));

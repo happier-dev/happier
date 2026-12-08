@@ -102,7 +102,8 @@ type ReadPublication = Readonly<{
 /** Only an absent destination consults retained Settings; personal refs first require SavedSecret admission. */
 async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCatalogAccountContext,
     signal: AbortSignal | undefined, publication: ReadPublication | undefined,
-    finishReady: (snapshot: McpServerCatalogSnapshotV1) => void): Promise<McpServerCatalogSnapshotV1> {
+    finishReady?: (snapshot: McpServerCatalogSnapshotV1) => void,
+    onConfirmedEmptySource?: (sourceSettingsVersion: number) => void): Promise<McpServerCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
             const waitForMaintenance = async () => {
@@ -118,8 +119,8 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 return { raw: source.raw ?? {}, version: source.version };
             };
             let first: McpServerCatalogRowReadResponseV1 | undefined = await readMcpServerCatalogRowInContext(context, signal);
-            // An existing destination only checks whether source maintenance is due, once per pass, from
-            // Sync's current document. Activation and every reread after a source write stay genuine reads.
+            // Activation and the initial maintenance check use Sync's confirmed document.
+            // A reread after a source write still reads the baseline.
             let maintenanceCheckPending = first.status !== 'absent';
             let activationSource: Awaited<ReturnType<typeof readSourceSnapshot>> | undefined;
             const readMaintenanceSourceSnapshot = async () => {
@@ -137,7 +138,9 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 return source;
             };
             if (first.status === 'absent') {
-                activationSource = await readSourceSnapshot();
+                activationSource = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
+                    { credentials: context.credentials, request: context.request, signal, readBaseline: readSourceSnapshot });
+                context.assertCurrent();
                 const retained = readRetainedMcpServerCatalogSourceV1(activationSource.raw);
                 if (retained.status === 'opened') {
                     if (publication?.onReady && !isLaunchUsable() && Object.hasOwn(activationSource.raw, 'mcpServersSettingsV1')
@@ -166,7 +169,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                     }
                 }
             }
-            const result = await loadMcpServerCatalogV1({ mode, material, signal,
+            const result = await loadMcpServerCatalogV1({ mode, material, signal, deferEmptyInitialization: true, onConfirmedEmptySource,
                 readRow: () => {
                     const initial = first;
                     first = undefined;
@@ -175,7 +178,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 onReadyBeforeCleanup: async snapshot => {
                     const admitted = await checkMcpServerCatalogAccountMode(context, mode, snapshot);
                     publication?.onReady?.(admitted, context.accountLifetime.isCurrent);
-                    finishReady(admitted);
+                    finishReady?.(admitted);
                 }, transfer: {
                     readSourceSnapshot: readMaintenanceSourceSnapshot,
                     initializeCatalog: input => writeMcpServerCatalogInContext(context, input, signal),
@@ -293,8 +296,12 @@ export async function mutateMcpServerCatalogInContext(context: McpServerCatalogA
     const canReuseCaptured = captured?.status === 'ready' && captured.authority === 'active'
         && captured.revision !== 'absent' && captured.revision === input.expectedRevision;
     let snapshot: McpServerCatalogSnapshotV1;
+    let sourceSettingsVersion: number | undefined;
     if (canReuseCaptured) {
         snapshot = captured;
+    } else if (input.expectedRevision === 'absent') {
+        snapshot = await readMcpServerCatalogWithMaintenanceInContext(context, signal, undefined, undefined,
+            version => { sourceSettingsVersion = version; });
     } else {
         try {
             snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
@@ -304,12 +311,15 @@ export async function mutateMcpServerCatalogInContext(context: McpServerCatalogA
             throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);
         }
     }
-    if (snapshot.status !== 'ready' || snapshot.authority !== 'active' || snapshot.revision === 'absent') {
+    if (snapshot.status !== 'ready' || snapshot.authority !== 'active'
+        || (snapshot.revision === 'absent' && sourceSettingsVersion === undefined)) {
         throw new McpServerCatalogOperationError(snapshot.status === 'unavailable' ? snapshot.reason : 'authority-not-confirmed');
     }
-    if (snapshot.revision !== input.expectedRevision) return { status: 'conflict', revision: snapshot.revision };
+    if (snapshot.revision !== input.expectedRevision) return { status: 'conflict', revision: snapshot.revision === 'absent' ? -1 : snapshot.revision };
     return commitMcpServerCatalogMutationV1({ catalog: snapshot.catalog, revision: snapshot.revision, change: input.change,
         ctx: { nowMs: Date.now(), newId: randomUUID, pluginItemIds: input.pluginItemIds },
         scope: { serverId: context.serverId, accountId: context.accountId },
-        writeCatalog: value => writeMcpServerCatalogAndPublishInContext(context, value, signal) });
+        writeCatalog: value => writeMcpServerCatalogAndPublishInContext(context, {
+            ...value, ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion } : {}),
+        }, signal) });
 }

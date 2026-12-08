@@ -29,7 +29,7 @@ export type ProviderConnectionsSourceTransferV1 = Readonly<{
   needsSourceCleanup?(): boolean;
   readSourceSnapshot(purpose: 'initialization' | 'cleanup'): Promise<ProviderConnectionsSourceSnapshotV1>;
   prepareActivationSource?(source: ProviderConnectionsSourceSnapshotV1): Promise<ProviderConnectionsSourceSnapshotV1>;
-  initializeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
+  initializeCatalog?(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
     Promise<ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>>;
   replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
     Readonly<{ status: 'applied'; settingsVersion: number }> | Readonly<{ status: 'conflict'; currentSettingsVersion: number }>
@@ -45,6 +45,7 @@ type LoadInput = Readonly<{
   beforeActivation?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>;
   onReadyBeforeCleanup?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
+  deferEmptyInitialization?: true;
 }>;
 
 /** A genuine non-Profile import carries domain facts, never source or credential bytes. */
@@ -218,6 +219,13 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     let retained = readRetainedProviderConnectionsCatalogV1(source.raw);
     if (retained.status !== 'ready') return retained.status === 'partial'
       ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
+    if (input.deferEmptyInitialization && !Object.hasOwn(source.raw, 'providerSettingsV1')) {
+      const empty = { status: 'ready', revision: 'absent', catalog: retained.catalog, sourceSettingsVersion: source.version } as const;
+      await input.onReadyBeforeCleanup?.(empty);
+      return empty;
+    }
+    const initializeCatalog = transfer.initializeCatalog;
+    if (!initializeCatalog) return catalog;
     if (input.beforeActivation && Object.hasOwn(source.raw, 'providerSettingsV1')) {
       const projection = { status: 'partial' as const, revision: 'absent' as const, catalog: retained.catalog,
         diagnostics: [{ path: 'providerSettingsV1', reason: 'source_activation_pending' }] };
@@ -238,7 +246,7 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     const sourceVersion = source.version;
     const retainedCatalog = retained.catalog;
     const initialized = await resolveCatalogRowInitializationV1({
-      initialize: () => transfer.initializeCatalog({ catalog: retainedCatalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
+      initialize: () => initializeCatalog({ catalog: retainedCatalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
       onUpdated: revision => ({ status: 'ready' as const, revision, catalog: retainedCatalog }),
       reread: () => readCatalog(input),
       isAborted: () => Boolean(input.signal?.aborted),

@@ -36,6 +36,42 @@ afterEach(async () => {
 });
 
 describe('Prompt catalog captured Account mutation publication', () => {
+  it('opens a fresh library without writing empty rows and creates only the first edited row', async () => {
+    const accountId = 'fresh-prompt-library';
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`;
+    let updated = false;
+    const fixture = await createPlainArtifactHomeFixture('https://fresh-prompt-library.test', {
+      accountId, accountSettingsVersion: 7, handleRequest: async (path, init) => {
+        if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 7 });
+        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+          if (init?.method === 'POST') return Response.json({ status: 'settings-conflict', revision: 7 });
+          return Response.json({ status: 'listed', rows: [] });
+        }
+        if (path === rowPath) {
+          if (init?.method !== 'POST') return Response.json({ status: 'absent' });
+          const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+          expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+          updated = true;
+          return Response.json({ status: 'updated', revision: 1, cursor: 1 });
+        }
+        return null;
+      },
+    });
+    try {
+      await fixture.hydrateAccountSettings();
+      const scope = { serverId: fixture.home.id, accountId };
+      const from = fixture.requests.length;
+      const projection = await readPromptLibraryCatalogProjection(scope);
+      expect(fixture.requests.slice(from).filter(r => r.method === 'POST' && r.path === PROMPT_LIBRARY_ROWS_ROUTE_V1)).toHaveLength(0);
+      expect(projection.catalog).toMatchObject({ status: 'ready', rows: [] });
+      applyPromptLibraryCatalogSnapshot(scope, projection, true);
+      await mutatePromptLibraryRoleOverride(scope, { kind: 'set', override: { roleId: 'builder', workspaceWrites: 'allow' } });
+      expect(updated).toBe(true);
+      expect(fixture.requests.slice(from).filter(r => r.method === 'POST' && r.path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)))
+        .toEqual([{ method: 'POST', path: rowPath }]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('reads two demanded Prompt Library rows with one exact list request', async () => {
     const accountId = 'exact-prompt-library';
     const catalog = createPromptLibraryCatalogBoundary();
@@ -426,7 +462,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
       consumedLegacyEntryIds: ['migrated-stack:account:legacy-skill'] } });
     expect(writes).toHaveLength(2);
   });
-  it.each([false, true])('keeps prompt authority across unrelated Home changes and refreshes actual prompt or Account changes (rejected skill-usage: %s)', async rejectedSkillUsage => {
+  it.each([false, true])('keeps prompt authority across unrelated Home changes and refreshes actual prompt or Account changes (rejected legacy folders: %s)', async rejectedFolders => {
     const accountId = 'account-prompt-change-scope';
     let revision = 1;
     let catalogReads = 0;
@@ -437,22 +473,22 @@ describe('Prompt catalog captured Account mutation publication', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
       if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-      if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+      if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: rejectedFolders ? { promptFoldersV1: { v: 1, folders: [] } } : {} } });
       if (path === '/v1/artifacts') return Response.json([]);
       if (path === '/v1/account/entity-rows/prompt-library' && (init?.method ?? 'GET') === 'GET') {
         catalogReads += 1;
         // A duplicate autonomous read must remain observable even if it forms
         // a microtask loop; fail this HTTP response rather than starving timers.
-        if (catalogReads > demandedRefreshes * (rejectedSkillUsage ? 2 : 1)) return Response.json({ error: 'unexpected_catalog_reread' }, { status: 503 });
-        return Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.filter(key => !rejectedSkillUsage || key !== 'skill-usage').map(key => ({
+        if (catalogReads > demandedRefreshes * (rejectedFolders ? 2 : 1)) return Response.json({ error: 'unexpected_catalog_reread' }, { status: 503 });
+        return Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.filter(key => !rejectedFolders || key !== 'folders').map(key => ({
           key, revision, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
         })) });
       }
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && init?.method === 'POST') {
         const initialization = PromptLibraryRowsInitializationV1Schema.parse(JSON.parse(String(init.body)));
-        expect(initialization.rows.map(row => row.key)).toEqual(['skill-usage']);
+        expect(initialization.rows.map(row => row.key)).toEqual(['folders']);
         initializationAttempts += 1;
         return Response.json({ statusCode: 400, code: 'FST_ERR_VALIDATION', error: 'Bad Request',
           message: 'params/key Value does not match the canonical Protocol schema' }, { status: 400 });
@@ -472,13 +508,13 @@ describe('Prompt catalog captured Account mutation publication', () => {
       await refreshPromptLibraryCatalog(scope);
       const before = getPromptLibraryCatalogValue(scope, 'role-overrides');
       expect(before).toMatchObject({ status: 'ready', revision: 1, stale: false });
-      expect(catalogReads).toBe(rejectedSkillUsage ? 2 : 1);
-      expect(initializationAttempts).toBe(rejectedSkillUsage ? 1 : 0);
+      expect(catalogReads).toBe(rejectedFolders ? 2 : 1);
+      expect(initializationAttempts).toBe(rejectedFolders ? 1 : 0);
       for (let index = 0; index < 20; index += 1) {
         publishHomeAccountChange(home.id, [`session-${index}`, `machine-${index}`]);
       }
       expect(getPromptLibraryCatalogValue(scope, 'role-overrides')).toBe(before);
-      expect(catalogReads).toBe(rejectedSkillUsage ? 2 : 1);
+      expect(catalogReads).toBe(rejectedFolders ? 2 : 1);
 
       for (const changedIds of [[buildPromptLibraryPhysicalKeyV1('role-overrides')], ['self'], undefined]) {
         revision += 1;
@@ -488,10 +524,10 @@ describe('Prompt catalog captured Account mutation publication', () => {
         await refreshPromptLibraryCatalog(scope);
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(getPromptLibraryCatalogValue(scope, 'role-overrides')).toMatchObject({ status: 'ready', revision, stale: false });
-        expect(catalogReads).toBe(demandedRefreshes * (rejectedSkillUsage ? 2 : 1));
-        expect(initializationAttempts).toBe(rejectedSkillUsage ? demandedRefreshes : 0);
+        expect(catalogReads).toBe(demandedRefreshes * (rejectedFolders ? 2 : 1));
+        expect(initializationAttempts).toBe(rejectedFolders ? demandedRefreshes : 0);
       }
-      if (rejectedSkillUsage) {
+      if (rejectedFolders) {
         // Rejection stays retryable on deliberate demand without any revision
         // change; cleanup completion alone must never start another attempt.
         demandedRefreshes += 1;
@@ -504,9 +540,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
     } finally { release(); }
   });
 
-  // A fresh Account's first catalog read (the composer's first `/`) activates every row: one write
-  // with one Account admission, not one write plus its encryption witnesses per row.
-  it('activates every absent row of a fresh Account in one write', async () => {
+  it('copies only retained prompt roots in one write', async () => {
     const accountId = 'account-prompt-first-activation';
     const rows = new Map<PromptLibraryCatalogKeyV1, PromptLibraryRecordV1>();
     const requests: string[] = [];
@@ -515,9 +549,9 @@ describe('Prompt catalog captured Account mutation publication', () => {
       requests.push(`${init?.method ?? 'GET'} ${path}`);
       if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
       if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-      if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+      if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: { promptFoldersV1: { v: 1, folders: [] }, promptExternalLinksV1: { v: 1, links: [] } } } });
       if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
       if (path === '/v1/artifacts') return Response.json([]);
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && (init?.method ?? 'GET') === 'GET') return Response.json({ status: 'listed',
@@ -546,14 +580,11 @@ describe('Prompt catalog captured Account mutation publication', () => {
     requests.length = 0;
     const projection = await readPromptLibraryCatalogProjection(scope);
     expect(projection.catalog.status).toBe('ready');
-    expect([...rows.keys()].sort()).toEqual([...PromptLibraryCatalogKeyV1Schema.options].sort());
+    expect([...rows.keys()].sort()).toEqual(['external-links', 'folders']);
     expect(requests.filter(request => request === `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).toHaveLength(1);
     const initialization = `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`;
     expect(requests.filter(request => request.startsWith('POST '))).toEqual([initialization]);
-    // Measure the write's authority between the source census and its batch receipt.
-    // Account bootstrap and disclosure may each need their own identity read.
-    const authority = requests.slice(requests.indexOf('GET /v2/account/settings'), requests.indexOf(initialization));
-    expect(authority.filter(request => request === 'GET /v1/account/encryption/currentness')).toHaveLength(1);
+    expect(requests.filter(request => request === 'GET /v2/account/settings')).toHaveLength(0);
   });
 
   it('withdraws stale Role authority and publishes the durable receipt despite caller cancellation', async () => {

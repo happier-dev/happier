@@ -13,7 +13,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
-import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
@@ -77,13 +77,36 @@ export async function readProviderCatalogRowInContext(context: LazyActionAccount
     const row = ProviderConnectionsRowReadResponseV1Schema.safeParse(await response.json().catch(() => null));
     context.assertCurrent(); return row.success ? row.data : { status: 'unavailable', reason: 'invalid-stored-content' };
 }
-/** A semantic mutation reads admitted authority without activating or cleaning an inactive source. */
+async function readProviderCatalogSource(context: LazyActionAccountContext, mode: 'plain' | 'e2ee',
+    signal?: AbortSignal, current = false) {
+    const readBaseline = async () => {
+        const { encryption } = await context.resolveAccountEncryption();
+        const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+            request: (path, init) => context.request(path, { ...init, signal }, { retry: 'none' }) });
+        return { raw: source.raw ?? {}, version: source.version };
+    };
+    const source = current ? await readCurrentAccountSettingsRawSnapshot(context.accountLifetime.scope, {
+        credentials: context.credentials, request: context.request, signal, readBaseline,
+    }) : await readBaseline();
+    context.assertCurrent();
+    return source;
+}
+
+/** Semantic mutations never activate or clean an inactive retained source. */
 export async function readProviderCatalogForMutationInContext(context: LazyActionAccountContext,
-    signal?: AbortSignal): Promise<ProviderConnectionsCatalogSnapshotV1> {
+    signal?: AbortSignal, options?: Readonly<{ allowFirstEdit: true }>): Promise<ProviderConnectionsCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => projectCatalogForCurrentMode(context,
             await loadProviderConnectionsCatalogV1({ mode, material, signal,
-                readRow: () => readProviderCatalogRowInContext(context, signal) }), mode));
+                readRow: () => readProviderCatalogRowInContext(context, signal),
+                ...(options?.allowFirstEdit ? {
+                    deferEmptyInitialization: true,
+                    transfer: {
+                        needsSourceCleanup: () => false,
+                        readSourceSnapshot: () => readProviderCatalogSource(context, mode, signal, true),
+                    },
+                } : {}),
+            }), mode));
     } catch (error) { return failure(error, signal); }
 }
 export function readProviderCatalogInContext(context: LazyActionAccountContext, signal: AbortSignal | undefined,
@@ -100,13 +123,7 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
             const scope = { serverId: context.serverId, accountId: context.accountId };
             const project = <TCatalog extends ProviderConnectionsCatalogSnapshotV1>(catalog: TCatalog) =>
                 projectCatalogForCurrentMode(context, catalog, mode);
-            const readSource = async () => {
-                const { encryption } = await context.resolveAccountEncryption();
-                const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-                    request: (path, init) => context.request(path, init, { retry: 'none' }) });
-                context.assertCurrent();
-                return { raw: source.raw ?? {}, version: source.version };
-            };
+            const readSource = () => readProviderCatalogSource(context, mode, signal);
             const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
                 listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
                     .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
@@ -123,6 +140,7 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
             };
             const loadInput: Omit<ProviderConnectionsCatalogImportInputV1, 'importConnection'> = { mode, material, signal,
                 readRow: () => readProviderCatalogRowInContext(context, signal),
+                ...(!publication?.importConnection ? { deferEmptyInitialization: true } : {}),
                 hasPendingCleanup: publication?.hasPendingCleanup,
                 ...(publication?.onReady && !publication.importConnection && !isLaunchUsable() ? {
                     beforeActivation: async catalog => {
@@ -144,7 +162,7 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
                     needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
                         rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: publication?.sourceCleanupPending === true }),
                     readSourceSnapshot: async purpose => {
-                        const source = await readSource();
+                        const source = await readProviderCatalogSource(context, mode, signal, true);
                         return purpose === 'cleanup' ? prepareSource(source) : source;
                     },
                     prepareActivationSource: prepareSource,
