@@ -267,11 +267,7 @@
 .ar__tabs canvas { display: block; flex: none; width: 16px; height: 16px; }
 .ar__tabs button[aria-selected="true"] { background: var(--fill-2); color: var(--fg); box-shadow: 0 0 0 1px var(--line-2) inset; }
 .ar__tabs button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
-.ar__stage { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); padding: clamp(22px, 3.2vw, 44px); }
-/* The live scenario sits over invisible copies of all three (engines/reserve.js), so the stage keeps the height of the
-   tallest one when a tab or an answer is pressed. */
-.ar__stage > .ar__live, .ar__stage > .ed-ghost { grid-area: 1 / 1; display: grid; }
-.ar__set { display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) 28px minmax(0, 1.15fr); align-items: stretch; gap: 14px; }
+.ar__stage { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) 28px minmax(0, 1.15fr); align-items: stretch; gap: 14px; padding: clamp(22px, 3.2vw, 44px); }
 .ar__arrow { position: relative; z-index: 2; display: grid; place-items: center; color: var(--fg-3); }
 .ar__arrow svg { width: 18px; height: 18px; }
 /* Cards take the shared top-lit glass (.ed-glass in editorial.css); inner wells are fills, not outlined boxes. */
@@ -304,8 +300,7 @@
 .ed--agents .ed-spot__fact a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; transition: text-decoration-color .2s; }
 .ed--agents .ed-spot__fact a:hover { text-decoration-color: var(--fg); }
 @media (max-width: 960px) {
-  .ar__stage { padding: 20px 14px; }
-  .ar__set { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; }
+  .ar__stage { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 20px 14px; }
   .ar__arrow { padding: 2px 0; }
   .ar__arrow svg { transform: rotate(90deg); }
 }
@@ -551,11 +546,6 @@
   .ed--agents .sx__scene--ses .aui-comp { display: none; }
   .ed--agents .sx__scene--ses .aui { height: 206px; }
   .ed--agents .sx__scene--ses .sx__link, .ed--agents .sx__scene--ses .sx__wire { height: 40px; }
-  /* Replay keeps its icon beside the three modes (as #terminal-mirror does), so the walkthrough fits one screen. */
-  .ed--agents .sx__top { flex-wrap: nowrap; margin-bottom: 12px; }
-  .ed--agents .sx__modes { flex: 1; min-width: 0; width: auto; }
-  .ed--agents .sx__top .ed-bars__replay { width: 34px; padding: 0; justify-content: center; }
-  .ed--agents .sx__top .ed-bars__replay span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 720px) and (prefers-reduced-motion: reduce) {
   .ed--agents .sx[data-step] .sx__scene--wf .sx__side { animation: none; }
@@ -572,8 +562,7 @@
   .ar__tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ar__tabs button { justify-content: center; min-height: 34px; padding: 6px; font-size: 11.5px; line-height: 1.2; text-align: center; }
   .ar__tabs canvas { display: none; }
-  .ar__stage { padding: 14px 10px; }
-  .ar__set { gap: 6px; }
+  .ar__stage { gap: 6px; padding: 14px 10px; }
   .ar__card { gap: 8px; padding: 14px 14px 12px; }
   .ar__arrow { padding: 0; }
   .ar__arrow svg { width: 14px; height: 14px; }

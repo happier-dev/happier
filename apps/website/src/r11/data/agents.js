@@ -37,7 +37,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { pickerOrbitHTML } from '../engines/machine-picker.js';
 import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
-import { toolsHubHTML, mountToolsHub, wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
+import { toolsHubHTML, mountToolsHub, wireStage, armTabKeys, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
 import { codeModeHTML, mountCodeMode } from '../engines/code-mode.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
@@ -257,7 +257,7 @@ const providersHTML = () => `${TOOLS_HUB_CSS}<div class="ts ph" data-ph data-tab
     </div>
     <div class="ed-plate ts__stage" id="ph-panel" role="tabpanel" aria-labelledby="ph-tab-subs" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <svg class="ts__wires" aria-hidden="true"></svg>
-      ${srcColHTML(Object.keys(PH), 'subs', (k) => `<ul class="ts__list">${phSourcesHTML(k)}</ul>`)}
+      <div class="ts__col ts__src"><ul class="ts__list" data-ph-list>${phSourcesHTML('subs')}</ul></div>
       <div class="ts__hub">${dotIcon('branch', 34)}<b>Happier Router</b><small><span>Encrypted keys ·</span> <span>Effort presets ·</span> <span>Per-session model</span></small></div>
       <div class="ts__col ts__dst"><ul class="ts__list">${PH_AGENTS.map(([m, name], i) => `<li class="ts__item ts__agent" data-ts-dst style="--i:${i}">${dotMark(m, 22)}<span><b>${name}</b></span></li>`).join('')}</ul></div>
     </div>
@@ -265,7 +265,7 @@ const providersHTML = () => `${TOOLS_HUB_CSS}<div class="ts ph" data-ph data-tab
 
 function mountProviders(sec) {
   const root = sec.querySelector('[data-ph]');
-  const stage = root.querySelector('.ts__stage'), set = root.querySelector('[data-ts-set]'), list = set.querySelector('.ts__list');
+  const stage = root.querySelector('.ts__stage'), list = root.querySelector('[data-ph-list]');
   const tabs = [...root.querySelectorAll('[data-ph-tab]')];
   const { draw, pulse } = wireStage(root);
   let tab = 'subs';
@@ -275,7 +275,6 @@ function mountProviders(sec) {
     tabs.forEach((b) => { const on = b.dataset.phTab === k; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
     stage.setAttribute('aria-labelledby', `ph-tab-${k}`);
     root.dataset.tab = k;
-    set.dataset.k = k;
     list.innerHTML = phSourcesHTML(k);
     paintMarks(list, theme()); paintIcons(list);
     requestAnimationFrame(() => { draw(); pulse(); });
@@ -522,7 +521,7 @@ const AR = {
     outSurfaceTone: 'ok',
     outSurfaceBody: 'The decision is recorded with the reviewer as the one who allowed it, so you can see every step it cleared.',
     outNote: 'You can still answer first: the first valid answer wins.',
-    status: 'Turn on Approval reviewer in Settings → Subagents to answer routine permission prompts while you are away, never beyond the session’s permissions.',
+    status: 'Turn on Approval reviewer in Settings → Subagents and routine permission prompts can be answered while you are away. It cannot exceed the session’s permissions.',
   },
   risky: {
     tab: 'Push or deploy',
@@ -586,7 +585,7 @@ const arPanelHTML = (k) => {
   const actionsHTML = S.actions
     ? `<div class="ar__actions" role="group" aria-label="Approval response">${S.actions.map((a) => `<button type="button" class="ar__btn${a.primary ? ' ar__btn--primary' : ''}${a.deny ? ' ar__btn--deny' : ''}" data-ar-act="${a.id}" aria-pressed="false">${esc(a.label)}</button>`).join('')}</div>`
     : '';
-  return `<div class="ar__set">
+  return `
     <div class="ar__card ar__card--in">
       <span class="ar__kicker">${dotIcon(S.inIcon, 14)}${esc(S.inKicker)}</span>
       <h4>${esc(S.inTitle)}</h4>
@@ -610,11 +609,9 @@ const arPanelHTML = (k) => {
         <p>${S.outSurfaceBody}</p>
         ${actionsHTML}
       </div>
-      <span class="ar__note ed-reserve"><span data-ar-note>${esc(S.outNote)}</span>${reserveHTML((S.actions || []).map((a) => esc(a.reply)))}</span>
-    </div></div>`;
+      <span class="ar__note" data-ar-note>${esc(S.outNote)}</span>
+    </div>`;
 };
-// Every status line the demo can show (each scenario's, then each answer's), reserved under the live one.
-const AR_SAYS = Object.values(AR).flatMap((S) => [S.status, ...(S.actions || []).map((a) => a.reply)]).map(esc);
 
 const attentionRoutingHTML = () => `<div class="ar" data-ar data-tab="routine">
     <div class="ar__top" data-quiet>
@@ -622,14 +619,13 @@ const attentionRoutingHTML = () => `<div class="ar" data-ar data-tab="routine">
         ${Object.entries(AR).map(([k, S], i) => `<button type="button" role="tab" id="ar-tab-${k}" aria-selected="${i === 0}" aria-controls="ar-panel"${i ? ' tabindex="-1"' : ''} data-ar-tab="${k}">${dotIcon(S.icon, 16)}${esc(S.tab)}</button>`).join('')}
       </div>
     </div>
-    <div class="ed-plate ar__stage" id="ar-panel" role="tabpanel" aria-labelledby="ar-tab-routine" data-palette="aurora" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas><div class="ar__live" data-ar-live>${arPanelHTML('routine')}</div>${reserveHTML(Object.keys(AR).map(arPanelHTML), 'div')}</div>
-    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve"><span aria-live="polite" data-ar-status>${esc(AR.routine.status)}</span>${reserveHTML(AR_SAYS)}</p></div>
+    <div class="ed-plate ar__stage" id="ar-panel" role="tabpanel" aria-labelledby="ar-tab-routine" data-palette="aurora" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>${arPanelHTML('routine')}</div>
+    <div class="tm__foot" data-quiet><p class="tm__status" aria-live="polite" data-ar-status>${esc(AR.routine.status)}</p></div>
   </div>`;
 
 function mountAttentionRouting(sec) {
   const root = sec.querySelector('[data-ar]');
   const stage = root.querySelector('.ar__stage');
-  const live = root.querySelector('[data-ar-live]');
   const status = root.querySelector('[data-ar-status]');
   const tabs = [...root.querySelectorAll('[data-ar-tab]')];
   let tab = 'routine';
@@ -646,19 +642,21 @@ function mountAttentionRouting(sec) {
     });
     stage.setAttribute('aria-labelledby', `ar-tab-${k}`);
     root.dataset.tab = k;
-    live.innerHTML = arPanelHTML(k);
-    paintIcons(live);
+    const artCanvas = stage.querySelector('canvas.art');
+    stage.innerHTML = arPanelHTML(k);
+    if (artCanvas) stage.prepend(artCanvas);
+    paintIcons(stage);
     status.textContent = S.status;
   };
 
-  live.addEventListener('click', (e) => {
+  stage.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-ar-act]');
     if (!btn) return;
     const S = AR[tab];
     const act = S.actions?.find((a) => a.id === btn.dataset.arAct);
     if (!act) return;
-    live.querySelectorAll('[data-ar-act]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-    const note = live.querySelector('[data-ar-note]');
+    stage.querySelectorAll('[data-ar-act]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    const note = stage.querySelector('[data-ar-note]');
     if (note) note.textContent = act.reply;
     status.textContent = act.reply;
   });

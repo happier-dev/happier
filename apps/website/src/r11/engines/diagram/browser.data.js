@@ -23,17 +23,17 @@ export default {
     modes: [{ id: 'auto', label: 'Claude drives' }, { id: 'ask', label: 'You take a turn' }],
     modeLabel: 'In the Browser',
     actors: {
-      agent: { fig: 'mark:claude', size: 66, sizeN: 40, at: [170, 310], atN: [52, 275], label: 'Claude Code', sub: 'your session', subN: 'session' },
+      agent: { fig: 'mark:claude', size: 66, sizeN: 40, at: [170, 310], atN: [52, 340], label: 'Claude Code', sub: 'your session', subN: 'session' },
       server: { fig: 'icon:server', size: 54, sizeN: 34, at: [450, 96], atN: [180, 52], label: 'web', sub: 'localhost:5173', subN: ':5173' },
-      browser: { fig: 'icon:browser', size: 76, sizeN: 46, at: [520, 340], atN: [180, 198], label: 'Browser', sub: 'Lumen · Sign in', subN: 'Sign in page', from: 1 },
+      browser: { fig: 'icon:browser', size: 76, sizeN: 46, at: [520, 340], atN: [180, 214], label: 'Browser', sub: 'Lumen · Sign in', subN: 'Sign in page', from: 1 },
       you: { fig: 'person:you@happier', size: 66, sizeN: 40, at: [850, 100], atN: [302, 52], label: 'You' },
-      phone: { fig: 'icon:phone', size: 50, sizeN: 32, at: [850, 440], atN: [300, 290], label: 'Your phone', labelN: 'Phone', from: 2 },
+      phone: { fig: 'icon:phone', size: 50, sizeN: 32, at: [850, 440], atN: [300, 372], label: 'Your phone', labelN: 'Phone', from: 2 },
     },
     links: {
       las: { a: 'agent', b: 'server', bend: -0.08, bendN: -0.12 },
       lsb: { a: 'server', b: 'browser', bend: 0.04 },
       lab: { a: 'agent', b: 'browser', bend: 0.06, bendN: -0.08 },
-      lbp: { a: 'browser', b: 'phone', bend: 0.06, bendN: 0.3 },
+      lbp: { a: 'browser', b: 'phone', bend: 0.06, bendN: 0.1 },
       lyp: { a: 'you', b: 'phone', bend: -0.06, bendN: -0.08 },
     },
     steps: [

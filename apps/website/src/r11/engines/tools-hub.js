@@ -7,7 +7,6 @@
 import { paintDotIcon, DOT_ICONS } from './doticon.js';
 import { paintMarks } from './marks-r11.js';
 import { theme } from './runtime.ts';
-import { reserveHTML } from './reserve.js';
 
 export const TOOLS_HUB_CSS =
   '<link rel="stylesheet" href="/r11/styles/components/tools-hub.css">';
@@ -176,36 +175,6 @@ const tsAgentsHTML = (k) =>
     return `<li class="ts__item ts__agent" data-ts-dst${g.why ? ' data-ts-why' : ''} style="--i:${i}">${dotMark(a.id, 22)}<span><b>${a.name}</b><small>${esc(g.why || a.where)}</small></span><em class="ts__got" data-ts-got>${esc(g.got)}</em></li>`;
   }).join('');
 
-/* The stage keeps the height of its tallest tab: the live tab's set (`data-ts-set`) sits over invisible copies of every
-   tab's set (engines/reserve.js), and so do the hub's counts and the status line. Ghost rows carry no `data-ts-src`, so
-   wires reach only the live rows. `setHTML(k)` is one tab's heading and list. */
-export const srcColHTML = (keys, live, setHTML) =>
-  `<div class="ts__col ts__src ed-reserve"><div class="ts__set" data-ts-set data-k="${live}">${setHTML(live)}</div>${reserveHTML(
-    keys.map((k) => `<div class="ts__set" data-k="${k}">${setHTML(k).replaceAll(' data-ts-src', '')}</div>`),
-    'div',
-  )}</div>`;
-const reserved = (attr, now, all, tag = 'span') =>
-  `<${tag} class="ed-reserve"><span ${attr}>${now}</span>${reserveHTML(all)}</${tag}>`;
-const tsSetHTML = (k) =>
-  `<p class="ts__h">${TS[k].head}</p><ul class="ts__list">${tsSourcesHTML(k)}</ul>`;
-const TS_KEYS = Object.keys(TS);
-// Every status line: each tab's, then each tool permission's and each Adopt's (see the list's click handler).
-const permSay = (name, tool, v) =>
-  ({
-    off: `${name} ${tool} is Off: no agent sees it.`,
-    ask: `${name} ${tool} asks first: every agent waits for your tap before it runs.`,
-    allow: `${name} ${tool} is allowed: it runs without asking, in every agent.`,
-  })[v];
-const adoptSay = (name) =>
-  `${name} adopted. Claude Code, Codex, Antigravity and OpenCode get it on every machine.`;
-const TS_SAYS = TS_KEYS.flatMap((k) => [
-  TS[k].status,
-  ...TS[k].items.flatMap((it) => [
-    ...(it.perm ? ['off', 'ask', 'allow'].map((v) => permSay(it.name, it.meta.split(' ')[0], v)) : []),
-    ...(it.adopt ? [adoptSay(it.name)] : []),
-  ]),
-]).map(esc);
-
 export const toolsHubHTML =
   () => `${TOOLS_HUB_CSS}<div class="ts" data-ts data-tab="mcp">
     <div class="ts__top" data-quiet>
@@ -220,11 +189,11 @@ export const toolsHubHTML =
     </div>
     <div class="ed-plate ts__stage" id="ts-panel" role="tabpanel" aria-labelledby="ts-tab-mcp" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <svg class="ts__wires" aria-hidden="true" data-ts-wires></svg>
-      ${srcColHTML(TS_KEYS, 'mcp', tsSetHTML)}
-      <div class="ts__hub" data-ts-hub>${dotIcon('homes', 34)}<b>Happier</b>${reserved('data-ts-hubn', TS.mcp.hub, TS_KEYS.map((k) => TS[k].hub), 'strong')}${reserved('data-ts-hubsub', TS.mcp.hubSub, TS_KEYS.map((k) => TS[k].hubSub), 'small')}<p class="ts__rule"><b>Where it’s on</b>${reserved('data-ts-rule', TS.mcp.rule, TS_KEYS.map((k) => TS[k].rule))}</p></div>
+      <div class="ts__col ts__src"><p class="ts__h" data-ts-head>${TS.mcp.head}</p><ul class="ts__list" data-ts-list>${tsSourcesHTML('mcp')}</ul></div>
+      <div class="ts__hub" data-ts-hub>${dotIcon('homes', 34)}<b>Happier</b><strong data-ts-hubn>${TS.mcp.hub}</strong><small data-ts-hubsub>${TS.mcp.hubSub}</small><p class="ts__rule"><b>Where it’s on</b><span data-ts-rule>${TS.mcp.rule}</span></p></div>
       <div class="ts__col ts__dst"><p class="ts__h">What each session gets</p><ul class="ts__list" data-ts-dsts>${tsAgentsHTML('mcp')}</ul></div>
     </div>
-    <p class="ts__status ed-reserve" data-quiet><span aria-live="polite" data-ts-status>${TS.mcp.status}</span>${reserveHTML(TS_SAYS)}</p>
+    <p class="ts__status" aria-live="polite" data-quiet data-ts-status>${TS.mcp.status}</p>
   </div>`;
 
 /* The dotted-wire stage: sources (`.ts__src [data-ts-src]`) → hub (`.ts__hub`) → destinations (`.ts__dst [data-ts-dst]`),
@@ -371,8 +340,7 @@ export function mountToolsHub(sec) {
   const q = (s) => root.querySelector(s),
     qa = (s) => [...root.querySelectorAll(s)];
   const stage = q('.ts__stage'),
-    set = q('[data-ts-set]'),
-    list = set.querySelector('.ts__list'),
+    list = q('[data-ts-list]'),
     dsts = q('[data-ts-dsts]');
   const tabs = qa('[data-ts-tab]');
   const { draw, pulse } = wireStage(root);
@@ -390,8 +358,7 @@ export function mountToolsHub(sec) {
     });
     stage.setAttribute('aria-labelledby', `ts-tab-${k}`);
     root.dataset.tab = k;
-    set.dataset.k = k;
-    set.querySelector('.ts__h').textContent = T.head;
+    q('[data-ts-head]').textContent = T.head;
     list.innerHTML = tsSourcesHTML(k);
     dsts.innerHTML = tsAgentsHTML(k);
     q('[data-ts-hubn]').textContent = T.hub;
@@ -421,7 +388,11 @@ export function mountToolsHub(sec) {
           .closest('.ts__item')
           .querySelector('small')
           .textContent.split(' ')[0];
-      q('[data-ts-status]').textContent = permSay(name, tool, p.dataset.tsPerm);
+      q('[data-ts-status]').textContent = {
+        off: `${name} ${tool} is Off: no agent sees it.`,
+        ask: `${name} ${tool} asks first: every agent waits for your tap before it runs.`,
+        allow: `${name} ${tool} is allowed: it runs without asking, in every agent.`,
+      }[p.dataset.tsPerm];
       return;
     }
     const a = e.target.closest('[data-ts-adopt]');
@@ -432,9 +403,8 @@ export function mountToolsHub(sec) {
       qa('[data-ts-got]').forEach((g) => {
         g.textContent = `${n} adopted`;
       });
-      q('[data-ts-status]').textContent = adoptSay(
-        a.closest('.ts__item').querySelector('b').textContent,
-      );
+      q('[data-ts-status]').textContent =
+        `${a.closest('.ts__item').querySelector('b').textContent} adopted. Claude Code, Codex, Antigravity and OpenCode get it on every machine.`;
       pulse();
     }
   });

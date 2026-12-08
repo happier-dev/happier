@@ -288,29 +288,6 @@ const PG_DRAFT = {
   frame: 'Check this against the brand guide.',
 };
 const optLabel = (t, o) => o.l ?? String(o.v);
-/** Everything the note under the canvas can say. Each one is reserved under the live note, so the demo keeps its height. */
-const PG_MSG = {
-  select: 'Select a layer. Its values are your project’s tokens.',
-  comment: 'Comment tool: press any layer to pin a note to it.',
-  dark: 'Dark mode: ink, paper and surface take their dark values. Every frame follows.',
-  light: 'Light mode: the tokens take their light values again.',
-  layer: (l) => `${l.name}: ${l.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`,
-  pinned: (name) => `Pinned to ${name}. Everyone on the design sees it on the canvas and in Comments.`,
-  token: (key, o, rev) => {
-    const t = PG_TOKENS[key];
-    const layer = PG_LAYERS.find((l) => l.props.some((p) => p[1] === key));
-    return `${t.name} is now ${optLabel(t, o)}. That changes ${layer.used[key]}. Saved as revision ${rev}.`;
-  },
-};
-const PG_MSGS = [
-  PG_MSG.select,
-  PG_MSG.comment,
-  PG_MSG.dark,
-  PG_MSG.light,
-  ...PG_LAYERS.map(PG_MSG.layer),
-  ...[...PG_LAYERS.map((l) => l.name), 'Pricing'].map(PG_MSG.pinned),
-  ...PG_LAYERS.flatMap((l) => l.props.flatMap(([, key]) => PG_TOKENS[key].opts.map((o) => PG_MSG.token(key, o, 99)))),
-].map(esc);
 /** The Project tokens list under the inspector: one row per token, its live value. */
 const PG_TOKROWS = ['acc', 'h1', 'r', 'pad', 'gap'];
 const pgOpts = (key) => {
@@ -387,7 +364,7 @@ const PG_HTML = `<div class="dz-pg" data-dz-pg data-tool="select" data-mode="lig
       </div>
     </div>
   </div>
-  <p class="dz-note ed-reserve"><span aria-live="polite" data-dz-pg-say>${esc(PG_MSG.select)}</span>${reserveHTML(PG_MSGS)}</p>
+  <p class="dz-note" aria-live="polite" data-dz-pg-say>Select a layer. Its values are your project’s tokens.</p>
 </div>`;
 
 function mountPlayground(sec) {
@@ -439,7 +416,8 @@ function mountPlayground(sec) {
     }
     rev += 1;
     if (revEl) revEl.textContent = String(rev);
-    say(PG_MSG.token(key, o, rev));
+    const layer = PG_LAYERS.find((l) => l.props.some((p) => p[1] === key));
+    say(`${t.name} is now ${optLabel(t, o)}. That changes ${layer.used[key]}. Saved as revision ${rev}.`);
   };
   const closeDraft = (keep) => {
     if (!draft) return;
@@ -450,7 +428,7 @@ function mountPlayground(sec) {
       if (countEl) countEl.textContent = String(comments);
       pins.push(draft.pin);
       if (pins.length > 3) pins.shift().remove();
-      say(PG_MSG.pinned(draft.name));
+      say(`Pinned to ${draft.name}. Everyone on the design sees it on the canvas and in Comments.`);
     } else draft.pin.remove();
     draft.box.remove();
     draft = null;
@@ -459,7 +437,7 @@ function mountPlayground(sec) {
     closeDraft(false);
     root.dataset.tool = tool;
     root.querySelectorAll('[data-dz-tool]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.dzTool === tool)));
-    say(tool === 'comment' ? PG_MSG.comment : PG_MSG.select);
+    say(tool === 'comment' ? 'Comment tool: press any layer to pin a note to it.' : 'Select a layer. Its values are your project’s tokens.');
   };
   const hit = (target) => {
     for (const id of PG_PICK) {
@@ -503,7 +481,7 @@ function mountPlayground(sec) {
     b.addEventListener('click', () => {
       select(b.dataset.dzPick);
       const l = PG_LAYERS.find((x) => x.id === b.dataset.dzPick);
-      say(PG_MSG.layer(l));
+      say(`${l.name}: ${l.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`);
     }),
   );
   root.querySelectorAll('[data-dz-tok]').forEach((b) => b.addEventListener('click', () => setTok(b.dataset.dzTok, b.dataset.v)));
@@ -514,7 +492,7 @@ function mountPlayground(sec) {
       if (root.dataset.mode === b.dataset.dzMode) return;
       radio(modes, b);
       root.dataset.mode = b.dataset.dzMode;
-      say(b.dataset.dzMode === 'dark' ? PG_MSG.dark : PG_MSG.light);
+      say(b.dataset.dzMode === 'dark' ? 'Dark mode: ink, paper and surface take their dark values. Every frame follows.' : 'Light mode: the tokens take their light values again.');
     }),
   );
   canvas.querySelectorAll('.dz-frame__box').forEach((box) => {
@@ -527,7 +505,7 @@ function mountPlayground(sec) {
       const found = hit(ev.target);
       if (found) {
         select(found.layer.id);
-        say(PG_MSG.layer(found.layer));
+        say(`${found.layer.name}: ${found.layer.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`);
       }
     });
     box.addEventListener('pointermove', (ev) => {
@@ -723,24 +701,6 @@ const vpList = (ids) => {
   const names = VPS.filter((v) => ids.includes(v.id)).map((v) => `<b>${v.name}</b>`);
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 };
-/** Everything the note above the viewports can say, each reserved under the live note so nothing moves when it changes. */
-const VP_MSG = {
-  start: 'Change it once. Every width updates together.',
-  last: 'One viewport stays open.',
-  space: (v) => `space.section is ${v}. Every open width moved with it.`,
-  opened: (v) => `${v.name} ${v.size.split(' ')[0]} opened beside the others. Same frame, same tokens.`,
-  closed: (v, rest) => `${v.name} closed. ${rest.map((x) => x.name).join(' and ')} still update together.`,
-};
-const VP_MSGS = [
-  VP_MSG.start,
-  VP_MSG.last,
-  ...SPACES.map((s) => VP_MSG.space(s.v)),
-  ...VPS.map(VP_MSG.opened),
-  ...VPS.flatMap((v) => {
-    const others = VPS.filter((x) => x !== v);
-    return [others, ...others.map((x) => [x])].map((rest) => VP_MSG.closed(v, rest));
-  }),
-].map(esc);
 const VP_HTML = `<div class="dz-vp" data-dz-vp style="--sp:56">
   <div class="dz-ctl">
     <div class="dz-ctl__tok"><code>space.section</code>
@@ -748,7 +708,7 @@ const VP_HTML = `<div class="dz-vp" data-dz-vp style="--sp:56">
         ${SPACES.map((s) => `<button type="button" role="radio" aria-checked="${s.v === 56}" data-dz-sp="${s.v}"><span class="tnum">${s.l}</span></button>`).join('')}
       </div>
     </div>
-    <p class="dz-note dz-vp__note ed-reserve"><span aria-live="polite" data-dz-vp-say>${esc(VP_MSG.start)}</span>${reserveHTML(VP_MSGS)}</p>
+    <p class="dz-note dz-vp__note" aria-live="polite" data-dz-vp-say>Change it once. Every width updates together.</p>
   </div>
   <div class="ed-plate dz-stage" data-palette="sand" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <div class="aui dz-win dz-vp__win" aria-label="The Northwind pricing page open in linked viewports, with the list of viewports beside them.">
@@ -788,7 +748,7 @@ function mountVp(sec) {
     b.addEventListener('click', () => {
       btns.forEach((x) => x.setAttribute('aria-checked', String(x === b)));
       root.style.setProperty('--sp', b.dataset.dzSp);
-      if (sayEl) sayEl.textContent = VP_MSG.space(b.dataset.dzSp);
+      if (sayEl) sayEl.textContent = `space.section is ${b.dataset.dzSp}. Every open width moved with it.`;
     }),
   );
   toggles.forEach((b) =>
@@ -797,7 +757,7 @@ function mountVp(sec) {
       const v = VPS.find((x) => x.id === id);
       if (on.has(id)) {
         if (on.size === 1) {
-          if (sayEl) sayEl.textContent = VP_MSG.last;
+          if (sayEl) sayEl.textContent = 'One viewport stays open.';
           return;
         }
         on.delete(id);
@@ -808,7 +768,9 @@ function mountVp(sec) {
       const ids = VPS.filter((x) => on.has(x.id)).map((x) => x.id);
       if (capEl) capEl.innerHTML = `Captured ${vpList(ids)}`;
       if (sayEl)
-        sayEl.textContent = on.has(id) ? VP_MSG.opened(v) : VP_MSG.closed(v, VPS.filter((x) => on.has(x.id)));
+        sayEl.textContent = on.has(id)
+          ? `${v.name} ${v.size.split(' ')[0]} opened beside the others. Same frame, same tokens.`
+          : `${v.name} closed. ${VPS.filter((x) => on.has(x.id)).map((x) => x.name).join(' and ')} still update together.`;
     }),
   );
 }
