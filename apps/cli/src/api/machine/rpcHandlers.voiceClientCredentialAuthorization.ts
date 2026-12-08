@@ -1,5 +1,4 @@
 import { DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema, DaemonVoiceClientRawCredentialAuthorizationRequestResponseV1Schema, DaemonVoiceClientRawCredentialAuthorizationRequestV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
-import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { pluginPermissionSubjectsEqualV1 } from '@happier-dev/protocol/plugins/permissions/grants';
 import type { DaemonVoiceClientRawCredentialAuthorizationRequestV1, DaemonVoiceClientRawCredentialReviewV1, PluginContributionIdentityV1, PluginMachineMaterializationRefV1, PluginPermissionGrantRequestV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -238,21 +237,7 @@ export function createMachineVoiceClientCredentialAuthorizationService(
         authorization,
         review,
         inspectAgain: () => inspector.inspectAuthorization(rawGrant.request, { signal }),
-        readCurrentCaller: () => {
-          const caller = PluginMachineMaterializationRefV1Schema.safeParse(
-            lease?.registry.resolveCurrentPluginMaterializationRef?.(
-              authorization.pluginId,
-            ),
-          );
-          if (
-            !caller.success
-            || caller.data.pluginId !== authorization.pluginId
-            || !lifecycle.isCurrent()
-          ) {
-            return null;
-          }
-          return caller.data;
-        },
+        readCurrentCaller: () => lifecycle.readCredentialReviewMaterialization?.() ?? null,
       }));
     } finally {
       await lease?.release();

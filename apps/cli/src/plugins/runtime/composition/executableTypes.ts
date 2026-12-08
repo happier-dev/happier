@@ -81,6 +81,8 @@ export type PluginContributionRuntimeLifecycle = Readonly<{
     occurrenceId: string;
     isCurrent(): boolean;
     retirementSignal: AbortSignal;
+    /** The admitted occurrence may request credential review before it starts running. */
+    readCredentialReviewMaterialization?(): PluginMachineMaterializationRefV1 | null;
 }>;
 
 export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{

@@ -1702,8 +1702,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const resolveCurrentPluginMaterializationRef = (
         pluginId: string,
     ): PluginMachineMaterializationRefV1 | null => {
-        // Effect callers still require an active runtime. Only the private
-        // source-demand read below consumes an admitted cold declaration.
+        // Effect callers require an active runtime. Host review and demand
+        // reads can resolve the admitted declaration without starting it.
         return activatedRegistry.activatedPluginIds.has(pluginId)
             ? resolveAdmittedPluginMaterializationRef(pluginId)
             : null;
@@ -4827,14 +4827,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return null;
         }
         const lifecycle = resolveRuntimeConsumerLifecycle(identity.pluginId);
+        const isCurrent = () => {
+            const refreshed = resolveCurrentFinalPolicyRuntime(identity.pluginId);
+            return lifecycle.isCurrent()
+                && refreshed?.occurrenceId === current.occurrenceId;
+        };
         return Object.freeze({
             occurrenceId: current.occurrenceId,
-            isCurrent: () => {
-                const refreshed = resolveCurrentFinalPolicyRuntime(identity.pluginId);
-                return lifecycle.isCurrent()
-                    && refreshed?.occurrenceId === current.occurrenceId;
-            },
+            isCurrent,
             retirementSignal: lifecycle.retirementSignal,
+            readCredentialReviewMaterialization: () => isCurrent()
+                ? resolveAdmittedPluginMaterializationRef(identity.pluginId)
+                : null,
         });
     };
     const revalidateStableMcpFinalPolicy = async (

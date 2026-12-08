@@ -23,6 +23,8 @@ import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntime
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createRegistryInstallReviewPrincipalReader } from '@/plugins/runtime/credentials/registryInstallReviewPrincipalReader';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { persistInstallationStateRevision, readInstallationStateRevision } from '@/plugins/store/registry/generationStore';
 import { replacePluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
@@ -168,16 +170,26 @@ async function createHarness(overrides: Readonly<{
   omitPrincipal?: boolean;
   accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
   mediatedOnly?: boolean;
+  cold?: boolean;
 }> = {}) {
   const exactManifest = manifest(overrides.mediatedOnly);
   const requesterRequest = vi.fn<(input: PluginPermissionGrantRequestActionInputV1) => void>();
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
+    coldStart: overrides.cold,
+    async resolveContributes(happyHomeDir) {
+      return createResolvedContributionRegistry(await resolvePluginContributes({
+        happyHomeDir,
+        pluginIds: [contribution.pluginId],
+      }));
+    },
     runtimeOptions: { resolveCurrentMachineId: () => overrides.materializationUnavailable ? null : 'machine-1' },
     plugins: [{ manifest: exactManifest, files: { 'daemon.mjs': 'export function activate() {}' } }],
   });
   admittedFixtures.push(fixture);
-  await fixture.registry.activateContributionsOnDemand([{ pluginId: contribution.pluginId, family: 'voiceProviders', localId: contribution.localId }]);
+  if (!overrides.cold) {
+    await fixture.registry.activateContributionsOnDemand([{ pluginId: contribution.pluginId, family: 'voiceProviders', localId: contribution.localId }]);
+  }
   const commit = fixture.committed.commit;
   if (!commit) throw new Error('Expected committed authored installation');
   const paths = resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir });
@@ -271,10 +283,10 @@ async function createHarness(overrides: Readonly<{
 }
 
 describe('Voice client raw credential authorization RPC', () => {
-  it('uses the existing inspect and request RPCs for a mediated-only recipient with the same custodian subject', async () => {
+  it.each([false, true])('uses the existing inspect and request RPCs for a mediated-only recipient with the same custodian subject (cold: %s)', async (cold) => {
     const resourceId = 'mediated-custodian-secret';
     const secretRef = `happier:shared-secret:v1:${resourceId}`;
-    const { service, requesterRequest } = await createHarness({ mediatedOnly: true,
+    const { service, requesterRequest, fixture } = await createHarness({ mediatedOnly: true, cold,
       accountSettingsSnapshot: { source: 'network', scopeKey: 'account-scope', settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: {
@@ -295,11 +307,18 @@ describe('Voice client raw credential authorization RPC', () => {
       RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_INSPECT)(input));
     expect(inspected).toMatchObject({ ok: true, authorization: { grantRequirement: 'approval_required' } });
     if (!inspected.ok) throw new Error('Expected the existing custodian review');
+    if (cold) expect(fixture.registry.resolveCurrentPluginMaterializationRef?.(contribution.pluginId)).toBeNull();
+    expect(requesterRequest).not.toHaveBeenCalled();
     const requested = DaemonVoiceClientRawCredentialAuthorizationRequestResponseV1Schema.parse(await handlers.get(
       RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_REQUEST)(input));
     expect(requested).toMatchObject({ ok: true, pendingRequest: {
       subject: inspected.authorization.subject, capability: 'credentials.materialize.raw', status: 'pending' } });
     expect(requesterRequest.mock.calls[0]?.[0].subject).toEqual(inspected.authorization.subject);
+    const caller = requesterRequest.mock.calls[0]?.[0].caller;
+    expect(caller).toMatchObject({ machineId: 'machine-1', pluginId: contribution.pluginId });
+    const activeMaterialization = fixture.registry.resolveCurrentPluginMaterializationRef?.(contribution.pluginId);
+    if (cold) expect(activeMaterialization).toBeNull();
+    else expect(caller).toEqual(activeMaterialization);
     expect(JSON.stringify({ inspected, requested })).not.toContain('custodian-secret-never-disclosed');
   });
 
