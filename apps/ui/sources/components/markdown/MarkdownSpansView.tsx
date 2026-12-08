@@ -15,7 +15,7 @@ export type MarkdownSpansViewProps = {
     baseStyle?: StyleProp<TextStyle>;
     onLinkPress?: (url: string) => boolean | void;
     variant?: 'default' | 'thinking';
-    inlineTextSelectable?: boolean;
+    parentTextSelectable?: boolean;
     streamingReveal?: boolean;
     streamingRevealPreset?: StreamingTextRevealPreset;
 };
@@ -23,7 +23,9 @@ export type MarkdownSpansViewProps = {
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
     const resolveSpanStyle = (name: MarkdownSpan['styles'][number]) =>
         props.variant === 'thinking' && name === 'code' ? styles.thinkingInlineCode : styles[name];
-    const inlineTextSelectable = props.inlineTextSelectable ?? true;
+    const isWeb = Platform.OS === 'web';
+    // Native selection belongs to the enclosing Text root. Web spans need its setting explicitly.
+    const inlineTextSelectable = props.parentTextSelectable === undefined || (isWeb && props.parentTextSelectable);
 
     return (
         <>
@@ -55,7 +57,6 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                             </Text>
                         );
                     }
-                    const isWeb = Platform.OS === 'web';
                     return (
                         <Link
                             key={index}

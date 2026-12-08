@@ -177,7 +177,7 @@ function MarkdownTableCellContent(props: Readonly<{
                     spans={spans}
                     variant={markdownProfileToLegacyVariant(props.profile)}
                     onLinkPress={props.onLinkPress}
-                    inlineTextSelectable={false}
+                    parentTextSelectable={props.selectable}
                     streamingReveal={props.streamingReveal}
                     streamingRevealPreset={props.streamingRevealPreset}
                 />

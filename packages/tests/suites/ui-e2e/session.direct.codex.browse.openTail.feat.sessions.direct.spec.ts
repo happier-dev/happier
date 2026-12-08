@@ -35,6 +35,28 @@ async function expectTableUrlWithinColumn(table: Locator): Promise<void> {
   expect(bounds.urlRight).toBeLessThanOrEqual(bounds.cellRight);
 }
 
+async function expectFormattedTableCellSelectable(table: Locator): Promise<void> {
+  const cellText = table.getByText('Website', { exact: true });
+  await cellText.scrollIntoViewIfNeeded();
+  const { left, right, y } = await cellText.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const bounds = range.getBoundingClientRect();
+    return { left: bounds.left, right: bounds.right, y: bounds.top + bounds.height / 2 };
+  });
+  const page = table.page();
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 1, y, { steps: 10 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => {
+    const selection = document.getSelection();
+    const text = selection?.toString();
+    selection?.removeAllRanges();
+    return text;
+  })).toBe('Website');
+}
+
 function jsonlLine(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
 }
@@ -249,6 +271,7 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
     await expect(table.getByText('Website', { exact: true })).toBeVisible();
     await expect(table.getByText('**Website**', { exact: true })).toHaveCount(0);
     await expectTableUrlWithinColumn(table);
+    await expectFormattedTableCellSelectable(table);
 
     await page.context().route('https://happier.dev/', (route) => route.fulfill({ body: 'Happier link destination' }));
     const [destination] = await Promise.all([
@@ -263,6 +286,7 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
     await expect(viewer.getByText('Website', { exact: true })).toBeVisible();
     await expect(viewer.getByRole('link', { name: 'Happier', exact: true })).toBeVisible();
     await expectTableUrlWithinColumn(viewer);
+    await expectFormattedTableCellSelectable(viewer);
     await viewer.getByTestId('modal-card-close').click();
 
     await appendFile(

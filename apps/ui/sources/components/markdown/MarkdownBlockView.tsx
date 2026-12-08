@@ -112,7 +112,7 @@ function RenderTextBlock(props: { spans: MarkdownSpan[], first: boolean, last: b
                 baseStyle={baseStyle}
                 onLinkPress={props.onLinkPress}
                 variant={props.variant}
-                inlineTextSelectable={false}
+                parentTextSelectable={props.selectable}
                 streamingReveal={props.streamingReveal}
                 streamingRevealPreset={props.streamingRevealPreset}
             />
@@ -130,7 +130,7 @@ function RenderHeaderBlock(props: { level: 1 | 2 | 3 | 4 | 5 | 6, spans: Markdow
                 baseStyle={headerStyle}
                 onLinkPress={props.onLinkPress}
                 variant={props.variant}
-                inlineTextSelectable={false}
+                parentTextSelectable={props.selectable}
                 streamingReveal={props.streamingReveal}
                 streamingRevealPreset={props.streamingRevealPreset}
             />
@@ -152,7 +152,7 @@ function RenderListBlock(props: { items: { depth: number, spans: MarkdownSpan[] 
                                 baseStyle={listStyle}
                                 onLinkPress={props.onLinkPress}
                                 variant={props.variant}
-                                inlineTextSelectable={false}
+                                parentTextSelectable={props.selectable}
                                 streamingReveal={props.streamingReveal}
                                 streamingRevealPreset={props.streamingRevealPreset}
                             />
@@ -178,7 +178,7 @@ function RenderNumberedListBlock(props: { items: { depth: number, number: number
                                 baseStyle={listStyle}
                                 onLinkPress={props.onLinkPress}
                                 variant={props.variant}
-                                inlineTextSelectable={false}
+                                parentTextSelectable={props.selectable}
                                 streamingReveal={props.streamingReveal}
                                 streamingRevealPreset={props.streamingRevealPreset}
                             />

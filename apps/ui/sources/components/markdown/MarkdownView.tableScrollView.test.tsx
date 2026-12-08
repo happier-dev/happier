@@ -125,6 +125,23 @@ describe('MarkdownView (tables)', () => {
         }
     }, 60_000);
 
+    it('uses the table selection setting for formatted text and links on web', async () => {
+        mockPlatform('web');
+        const { MarkdownView } = await import('./MarkdownView');
+        const markdown = '| **Item** | Link |\n| --- | --- |\n| **Website** | [Happier](https://happier.dev) |';
+
+        for (const selectable of [true, false]) {
+            const screen = await renderScreen(
+                <MarkdownView markdown={markdown} selectable={selectable} onLinkPress={() => true} />,
+            );
+
+            for (const text of ['Item', 'Website', 'Happier']) {
+                const span = screen.findAllByType('Text').find((node) => node.props.children === text);
+                expect(span?.props.selectable, text).toBe(selectable);
+            }
+        }
+    }, 60_000);
+
     it('copies the table as markdown from its copy button, preserving alignment, escaped pipes and the rendered column count', async () => {
         mockPlatform('android');
         setStringAsyncSpy.mockClear();
