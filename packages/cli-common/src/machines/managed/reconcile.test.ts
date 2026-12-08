@@ -196,6 +196,64 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
 }
 
 describe('portable managed reconciliation', () => {
+    it.each(['native', 'ssh'] as const)('hands the scoped registration to %s bootstrap only', async kind => {
+        const credentialRef = { kind: 'shared_resource', resourceId: 'bootstrap-key' } as const;
+        const run = boundary({ ...machine, allocation: 'bound', resource,
+            ...(kind === 'ssh' ? { bootstrapCredentialRef: credentialRef } : {}) });
+        const registration = { managedId: machine.id, installationId: 'guest-installation', token: 'registration-test-secret' };
+        const signal = new AbortController().signal;
+        const publicOutput: unknown[] = [];
+        const guestDelivery: unknown[] = [];
+        const result = await reconcileManagedMachine({ ...run.input, signal, bootstrapRegistration: registration,
+            onProgress: progress => publicOutput.push(progress),
+            home: { ...run.input.home, row: async (path, body, signal) => {
+                publicOutput.push(body);
+                return await run.input.home.row(path, body, signal);
+            } },
+            createNative: (...args) => {
+                const native = run.input.createNative(...args);
+                return { ...native, invoke: async (role, body, io) => {
+                    publicOutput.push(body);
+                    if (role === 'exec') {
+                        expect(body).toMatchObject({ resource: resource.value, argv: ['sh', '-c', 'guest-bootstrap'] });
+                        expect(io?.signal).toBe(signal);
+                        guestDelivery.push(role);
+                        return { stdoutBase64: '', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false,
+                            termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } };
+                    }
+                    if (role === 'bootstrap' && kind === 'ssh') {
+                        return { kind, address: 'guest.example.test', user: 'root', credentialRef };
+                    }
+                    return await native.invoke(role, body, io);
+                } };
+            },
+            bootstrap: { ...run.input.bootstrap, enroll: async (enrollment, privateRegistration) => {
+                publicOutput.push(enrollment);
+                expect(enrollment.correlation.managedId).toBe(registration.managedId);
+                expect(privateRegistration).toEqual(registration);
+                expect(enrollment.signal).toBe(signal);
+                if (enrollment.native) {
+                    expect(await enrollment.native.exec({ command: 'guest-bootstrap', signal: enrollment.signal })).toMatchObject({ status: 0 });
+                } else {
+                    expect(enrollment.carrier).toMatchObject({ kind: 'ssh', address: 'guest.example.test', user: 'root', credentialRef });
+                    guestDelivery.push('ssh');
+                }
+                return await run.input.bootstrap.enroll(enrollment);
+            } },
+        });
+        expect(guestDelivery).toEqual([kind === 'native' ? 'exec' : 'ssh']);
+        expect(result).toMatchObject({ enrolledMachineId: 'guest', observation: { availability: 'present' } });
+        expect(JSON.stringify([...publicOutput, result])).not.toContain(registration.token);
+    });
+
+    it('does not deliver a registration issued for another managed machine', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        await expect(reconcileManagedMachine({ ...run.input, bootstrapRegistration: {
+            managedId: 'another-managed-machine', installationId: 'guest-installation', token: 'another-registration-test-secret',
+        } })).rejects.toMatchObject({ code: 'enrollment_retired' });
+        expect(run.events).not.toContain('enroll');
+    });
+
     it('binds a local Session resource without guest enrollment or enrollment preflight', async () => {
         const run = boundary();
         let prepared = false;

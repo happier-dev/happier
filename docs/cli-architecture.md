@@ -3056,6 +3056,13 @@ SSH/native install and ordinary pairing recipe; CLI source-payload upload remain
 an installation IO strategy, not another recipe. These source contracts do not
 by themselves establish a complete app-host creation journey.
 
+`reconcileManagedMachine` accepts a `ManagedReconciliationTransport` from the host.
+Enrollment receives resource-bound native exec and file I/O or the selected SSH
+carrier. A hosted caller can supply a worker-issued `bootstrapRegistration`
+scoped to the managed machine and guest installation. The transport receives it
+as a separate private argument for guest delivery. The worker and authenticated
+socket path own issuance, consumption and readiness.
+
 The same portable owner validates submitted and recovered native identity facts
 against their captured Home row and provisioner schemas before factual reporting.
 It also joins each host's selected role-purpose declarations to the admitted

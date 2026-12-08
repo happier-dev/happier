@@ -9,7 +9,7 @@ import { generateKeyPair, randomBytes, randomUUID } from 'node:crypto';
 import { readManagedGuestHomeWarning, resolveManagedGuestHome } from './homeQualification';
 import { join } from 'node:path';
 import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileManagedAcquisitionIdentity as reconcileManagedAcquisitionIdentityShared,
-    createManagedNativeBootstrapIO, createManagedBootstrapSshCredential, readManagedBootstrapCredential, bindManagedMachineRoleCredentials,
+    createManagedBootstrapSshCredential, readManagedBootstrapCredential, bindManagedMachineRoleCredentials,
     createManagedOpaquePresetReviewedChildPortV1, buildManagedBootstrapInput, type ManagedReconciliationEnrollment } from '@happier-dev/cli-common/machines/managed';
 import tweetnacl from 'tweetnacl';
 import { sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -879,10 +879,9 @@ function createManagedBootstrapProgress(params: Pick<ManagedMachineReconciliatio
 async function runManagedEnrollment(params: ManagedMachineReconciliationInput, enrollmentInput: ManagedReconciliationEnrollment,
     invocation: ReturnType<typeof createManagedNativeInvocation>): Promise<ManagedMachineFullV1> {
     let machine = enrollmentInput.machine;
-    const { carrier, correlation, homeCorrelation, invoke } = enrollmentInput;
+    const { carrier, correlation, homeCorrelation, native, signal } = enrollmentInput;
     const { target, contribution, occurrenceId } = invocation;
     const { runManagedMachineEnrollment } = await import('./enrollment');
-    const native = carrier.kind === 'native' ? createManagedNativeBootstrapIO(correlation, invoke) : undefined;
     const operationId = params.options.context?.operationAcceptance?.operationId;
     const reportsSignIn = operationId && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
     let enrollmentLifetime: HomeOperationRetry | undefined;
@@ -890,7 +889,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const preset = params.hydrator?.readPresetDefinition(machine);
     const preparation = preset?.preparationExecution;
     try {
-        const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal: params.options.signal,
+        const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal,
             supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
             ...(params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && !enrollmentInput.resumeSetup
                 ? { replacePayload: true, guestCli: params.guestCli } : {}),
