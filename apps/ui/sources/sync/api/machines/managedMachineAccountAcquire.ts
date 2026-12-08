@@ -462,7 +462,7 @@ normalizer?: UiManagedAccountMachineNormalizer) {
                         ...(enrollment.guestHostPublicKey ? { guestHostPublicKey: enrollment.guestHostPublicKey } : {}),
                     }, {
                         readCurrentManagedRow: () => client.home.row('current', client.home.correlation(enrollment.machine)),
-                        native: createManagedNativeBootstrapIO(enrollment.correlation, enrollment.invoke),
+                        ...(enrollment.carrier.kind === 'native' ? { native: enrollment.native } : {}),
                         readBootstrapCredential: async () => (await credential.read(enrollment.machine, enrollment.credentialRevision)).value,
                         ...(params.installNativePayload ? { installNativePayload: params.installNativePayload } : {}),
                     });

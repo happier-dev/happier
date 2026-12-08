@@ -1,6 +1,7 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
 import { MachinePoolCreateInputV1Schema } from '@happier-dev/protocol/machines/pools';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -268,6 +269,77 @@ describe('Happier SDK client', () => {
       expect(physicalEffects).toEqual([
         { actionId: 'machines.terminal.open', input: open }, { actionId: 'machines.terminal.restart', input: open },
       ]);
+    } finally { await client.close(); }
+  });
+  it('still requires review for Machine terminal package-script launches when projects.script.run is not waived', async () => {
+    const target = { serverId: 'home', machineId: 'machine' };
+    const workspace = { ...target, workspaceId: 'accepted', rootPath: '/repo' };
+    const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
+      'machines.terminal.open': ['api' as const],
+    } };
+    const physicalEffects: Array<Readonly<{ actionId: string; input: unknown }>> = [];
+    const approvalRequests: unknown[] = [];
+    const executor = createActionExecutor({
+      machineTerminalAction: async ({ actionId, input }) => {
+        physicalEffects.push({ actionId, input });
+        return { ok: true, terminalId: 'pty', reused: false };
+      },
+      approvalsCreate: async ({ request }) => {
+        approvalRequests.push(request);
+        return { artifactId: 'terminal-script-review' };
+      },
+      approvalsUpdate: async () => ({ ok: true }),
+      isApprovalExecutionOriginCurrent: async () => true,
+      actionAutomations: {
+        select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [], notices: [] }),
+        settle: async () => {},
+      },
+      readActionsSettings: () => settings,
+    } as Pick<ActionExecutorDeps, 'machineTerminalAction' | 'approvalsCreate' | 'approvalsUpdate' | 'isApprovalExecutionOriginCurrent' | 'actionAutomations' | 'readActionsSettings'> as ActionExecutorDeps);
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as { input: unknown };
+      const actionId = ActionIdSchema.parse(decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1)!));
+      const execution = await executor.execute(PublicActionIdSchema.parse(actionId), request.input, {
+        surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' },
+        serverId: target.serverId, serverIdentityId: target.serverId, runtimeAccountId: 'account-1',
+        actionRequestId: 'open-review',
+        externalActionTarget: { kind: 'machine', machineId: target.machineId },
+        externalActionCredential: {
+          accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1', grant: API_TOKEN_FULL_GRANT_V1,
+        },
+        externalActionExecutionAuthorization: {
+          v: 1,
+          token: 'auth-token-1',
+          binding: {
+            accountId: 'account-1',
+            custodianAccountId: 'account-1',
+            principalId: 'principal-1',
+            credentialId: 'credential-1',
+            grant: API_TOKEN_FULL_GRANT_V1,
+            serverIdentityId: target.serverId,
+            machineId: target.machineId,
+            installationId: 'install-1',
+            actionId: 'machines.terminal.open',
+            requestId: 'open-review',
+            requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: target.machineId },
+          },
+        },
+        signExternalActionApprovalInput: () => 's'.repeat(86),
+      });
+      return responseForRequest(init, { v: 1, actionId, execution });
+    }));
+    const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
+    const open = { ...target, terminalKey: 'member', workspace,
+      launch: { kind: 'package_script', runTargetId: 'script:test' } } as const;
+    try {
+      await expect(client.actions.machines.terminal.open(open)).resolves.toEqual({
+        kind: 'approval_request_created',
+        artifactId: 'terminal-script-review',
+        actionId: 'machines.terminal.open',
+      });
+      expect(approvalRequests).toHaveLength(1);
+      expect(physicalEffects).toEqual([]);
     } finally { await client.close(); }
   });
   it('executes generated qualified Machine sharing methods while the canonical host rejects public physical grant authority', async () => {

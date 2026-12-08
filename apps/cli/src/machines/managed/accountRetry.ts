@@ -1,5 +1,5 @@
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { captureManagedPendingNativeIdentity, readManagedIssuedNativeFact, createManagedNativeBootstrapIO, createManagedNativeObservationWait,
+import { captureManagedPendingNativeIdentity, readManagedIssuedNativeFact, createManagedNativeObservationWait,
     ManagedMachineControllerError, reconcileManagedMachine } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -71,7 +71,7 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                 return { revision: material.revision, guestHostPublicKey: material.guestHostPublicKey,
                     ...(bootstrapCredentialKind === 'ssh' ? { publicKey: sshPublicKey(material.value) } : {}) };
             },
-            enroll: async ({ machine: current, carrier, correlation, homeCorrelation, invoke, onInstalled, resumeSetup, guestHostPublicKey, credentialRevision }) => {
+            enroll: async ({ machine: current, carrier, native, correlation, homeCorrelation, onInstalled, resumeSetup, guestHostPublicKey, credentialRevision }) => {
                 const initializePolicy = (!current.enrolledMachineId || resumeSetup)
                     && (resolveManagedMachineEnrollmentAdminAccessV1(current.enrollmentIdentity)
                         || resolveManagedMachineEnrollmentAgentIsolationV1(current.enrollmentIdentity));
@@ -101,7 +101,7 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                     presetCredentialBroker: preset?.credentialBroker, guestHostPublicKey, operationId, signal,
                 }, {
                     readCurrentManagedRow,
-                    native: carrier.kind === 'native' ? createManagedNativeBootstrapIO(correlation, invoke) : undefined,
+                    ...(native ? { native } : {}),
                     materializeBootstrapCredential: async reference => {
                         if (!pluginJsonValuesEqual(reference, current.bootstrapCredentialRef)) throw new ManagedMachineControllerError('credential_unavailable');
                         return materializeBootstrapCredential({ occurrenceId: selected.custodyId, operationId, signal }, current,
