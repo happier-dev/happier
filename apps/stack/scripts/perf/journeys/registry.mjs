@@ -324,7 +324,10 @@ export const journeys = Object.freeze({
     steps: ['POST /v1/teams/usage with teamId as Team admin', 'observe aggregate usage'] },
   providerOffers: { justification: providerOffersMinimum, browser: route('/settings/plan/funded', '[data-testid="plan-funding-screen"]'),
     steps: ['GET /v1/provider-offers', 'observe available offers'] },
-  referralClaim: { steps: ['POST /v1/account/referral-attribution with a disposable referral code', 'observe attribution result'] },
+  referralClaim: { steps: [
+    'start an authenticated web plan checkout with a disposable affonso_referral cookie and a web return URL',
+    'observe the first-touch affonso_referral in the test Polar checkout metadata',
+  ] },
   homePlansPreview: { steps: ['read Home Plans Editor state', 'preview a change without applying it', 'observe account impact'] },
   homePlansEditorRead: { browser: { path: '/settings/home/', option: 'server-id', query: '/plans',
     readiness: '[data-testid="home-plans-editor"]' },
