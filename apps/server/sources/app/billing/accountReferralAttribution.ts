@@ -4,6 +4,7 @@ import { db, isPrismaErrorCode } from '@/storage/db';
 
 /** Affonso's script stores an opaque referral ID in this browser cookie. */
 export const accountReferralCodeSchema = z.string().check(z.minLength(1), z.maxLength(191));
+const AFFILIATE_ATTRIBUTION_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 export function readAffonsoReferralCookie(headers: Readonly<{ cookie?: unknown }>): string | null {
     if (typeof headers.cookie !== 'string') return null;
@@ -31,7 +32,8 @@ export async function claimAccountReferral(accountId: string, referralCode: stri
 
 export async function readAccountReferral(accountId: string): Promise<string | null> {
     const attribution = await db.accountReferralAttribution.findUnique({
-        where: { accountId }, select: { referralCode: true },
+        where: { accountId, createdAt: { gt: new Date(Date.now() - AFFILIATE_ATTRIBUTION_WINDOW_MS) } },
+        select: { referralCode: true },
     });
     return attribution?.referralCode ?? null;
 }

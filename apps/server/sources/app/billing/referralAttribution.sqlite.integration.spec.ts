@@ -69,6 +69,18 @@ describe('first-touch web subscription referral attribution', () => {
             expect((await post(account.id, '/v1/billing/checkout', { product: 'supporter:once', amountCents: 500,
                 returnUrl: 'https://app.happier.dev/settings/plan' })).status).toBe(200);
             expect(checkouts[2]?.metadata).toEqual({ reference_id: account.id });
+
+            const dayMs = 24 * 60 * 60 * 1000;
+            const setClaimAge = (days: number) => db.accountReferralAttribution.update({
+                where: { accountId: account.id },
+                data: { createdAt: new Date(Date.now() - days * dayMs) },
+            });
+            await setClaimAge(89);
+            expect((await checkout('plan:pro:month')).status).toBe(200);
+            expect(checkouts[3]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'first-cookie-id' });
+            await setClaimAge(91);
+            expect((await checkout('plan:pro:month')).status).toBe(200);
+            expect(checkouts[4]?.metadata).toEqual({ reference_id: account.id });
         } finally {
             await app.close();
         }
