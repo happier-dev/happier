@@ -770,7 +770,8 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await fire("workflow-request", workflowTurnId);
         expect(await db.automationRun.count({ where: { triggerId: origin.id } })).toBe(1);
         expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: origin.id } })).remainingOccurrences).toBe(1);
-        expect(await db.automationRun.count({ where: { triggerId: unrelated.id } })).toBe(1);
+        // Under OD-D3-1, all userActionRequired -> userActionRequired cascades across different triggers are suppressed.
+        expect(await db.automationRun.count({ where: { triggerId: unrelated.id } })).toBe(0);
         await applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
             v: 1, sessionId: current.sessionId, turnId: workflowTurnId, action: "complete",
             mutationId: `complete-workflow-${current.suffix}`, observedAt: Date.now(),
@@ -782,6 +783,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         } });
         await fire("user-request", userTurnId);
         expect(await db.automationRun.count({ where: { triggerId: origin.id } })).toBe(2);
+        expect(await db.automationRun.count({ where: { triggerId: unrelated.id } })).toBe(1);
         if (clearHistory === true) {
             await applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
                 v: 1, sessionId: current.sessionId, turnId: userTurnId, action: "complete",

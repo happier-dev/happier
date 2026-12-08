@@ -1,0 +1,446 @@
+import Fastify from "fastify";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+
+import {
+    getActionSpec,
+    listActionSpecMcpToolBindings,
+    PublicActionIdSchema,
+} from "@happier-dev/protocol/actions/actionSpecs";
+import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
+import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from "@happier-dev/protocol/reports/reportDigestActionV1";
+import {
+    MCP_PROTOCOL_VERSION_2025_11_25,
+    MCP_PROTOCOL_VERSION_2026_07_28,
+} from "@happier-dev/protocol/mcp/protocol2026V1";
+
+import { auth } from "@/app/auth/auth";
+import type { Fastify as AppFastify } from "@/app/api/types";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { registerCommunityIndexRoutes } from "@/app/api/routes/communityIndex/registerCommunityIndexRoutes";
+import { db } from "@/storage/db";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import {
+    prepareE2eeAccountApiTokenLabel,
+    preparePlainAccountApiTokenLabel,
+} from "@/testkit/privateLabelFixture";
+
+import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
+
+function createComposedParityApp(dispatch?: ExternalActionDaemonDispatcher): AppFastify {
+    const app = Fastify({ logger: false });
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    enableAuthentication(typed);
+    registerCommunityIndexRoutes(typed);
+    registerExternalActionRoutes(typed, dispatch ? { dispatch } : {});
+    registerRemoteMcpRoutes(typed, dispatch ? { dispatch } : {});
+    return typed;
+}
+
+describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-cross-surface-parity-",
+            initAuth: true,
+            initEncrypt: true,
+            env: {
+                AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+                HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: "1",
+            },
+        });
+    }, 120_000);
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        harness.resetEnv();
+    });
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it("verifies canonical spec, standalone MCP tools/list, and safety annotations across all landed 0.3 feature families", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Parity"),
+        });
+
+        const app = createComposedParityApp();
+        await app.ready();
+        try {
+            const listResponse = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${pat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+            });
+            expect(listResponse.statusCode).toBe(200);
+            const tools: Array<{
+                name: string;
+                annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+                inputSchema: Record<string, unknown>;
+            }> = listResponse.json().result.tools;
+            const byName = new Map(tools.map((t) => [t.name, t]));
+
+            const expectedStandaloneMcpActions: ReadonlyArray<Readonly<{
+                actionId: ActionId;
+                toolName: string;
+                readOnlyHint: boolean;
+                destructiveHint: boolean;
+            }>> = [
+                // Side Chats Anywhere
+                { actionId: "ui.side_chat.open", toolName: "side_chat_open", readOnlyHint: false, destructiveHint: false },
+                { actionId: "ui.side_chat.close", toolName: "side_chat_close", readOnlyHint: false, destructiveHint: false },
+                { actionId: "ui.side_chat.focus", toolName: "side_chat_focus", readOnlyHint: false, destructiveHint: false },
+                { actionId: "ui.side_chat.switch", toolName: "side_chat_switch", readOnlyHint: false, destructiveHint: false },
+                { actionId: "ui.side_chat.list", toolName: "side_chat_list", readOnlyHint: true, destructiveHint: false },
+                // Workflows v2
+                { actionId: "workflow.run.start", toolName: "workflow_run_start", readOnlyHint: false, destructiveHint: false },
+                { actionId: "workflow.definition.edit", toolName: "workflow_definition_edit", readOnlyHint: false, destructiveHint: false },
+                { actionId: "workflow.trigger.list", toolName: "workflow_trigger_list", readOnlyHint: true, destructiveHint: false },
+                { actionId: "workflow.trigger.add", toolName: "workflow_trigger_add", readOnlyHint: false, destructiveHint: true },
+                { actionId: "workflow.trigger.update", toolName: "workflow_trigger_update", readOnlyHint: false, destructiveHint: true },
+                { actionId: "workflow.trigger.remove", toolName: "workflow_trigger_remove", readOnlyHint: false, destructiveHint: true },
+                { actionId: "workflow.trigger.run_now", toolName: "workflow_trigger_run_now", readOnlyHint: false, destructiveHint: true },
+                { actionId: "workflow.trigger.test", toolName: "workflow_trigger_test", readOnlyHint: true, destructiveHint: false },
+                // Plan B Store publication (explicit mcp: true + canonical bindings.mcpToolName)
+                { actionId: "store.publish", toolName: "store_publish", readOnlyHint: false, destructiveHint: true },
+                { actionId: "store.listing.publish_version", toolName: "store_listing_publish_version", readOnlyHint: false, destructiveHint: true },
+                { actionId: "store.listing.update_metadata", toolName: "store_listing_update_metadata", readOnlyHint: false, destructiveHint: true },
+                { actionId: "store.withdraw", toolName: "store_withdraw", readOnlyHint: false, destructiveHint: true },
+                // Plan B Folders
+                { actionId: "artifact.folders.list", toolName: "artifact_folders_list", readOnlyHint: true, destructiveHint: false },
+                { actionId: "artifact.folders.read", toolName: "artifact_folders_read", readOnlyHint: true, destructiveHint: false },
+                { actionId: "artifact.folders.create", toolName: "artifact_folders_create", readOnlyHint: false, destructiveHint: false },
+                { actionId: "artifact.folders.rename", toolName: "artifact_folders_rename", readOnlyHint: false, destructiveHint: false },
+                { actionId: "artifact.folders.move", toolName: "artifact_folders_move", readOnlyHint: false, destructiveHint: false },
+                { actionId: "artifact.folders.delete", toolName: "artifact_folders_delete", readOnlyHint: false, destructiveHint: false },
+                { actionId: "artifact.folder.set", toolName: "artifact_folder_set", readOnlyHint: false, destructiveHint: false },
+                // Session Attention & Policy (read-only is public/standalone MCP; set/reset are permissionChanging + present_user and intentionally excluded from PublicActionIdSchema & Remote MCP)
+                { actionId: "actions.policy.get", toolName: "actions_policy_get", readOnlyHint: true, destructiveHint: false },
+            ];
+
+            for (const expected of expectedStandaloneMcpActions) {
+                const spec = getActionSpec(expected.actionId);
+                expect(PublicActionIdSchema.safeParse(expected.actionId).success, expected.actionId).toBe(true);
+                expect(isActionExecutableFromStandaloneMcp(spec), expected.actionId).toBe(true);
+                const tool = byName.get(expected.toolName);
+                expect(tool, `missing ${expected.toolName} (${expected.actionId}) from POST /mcp tools/list`).toBeDefined();
+                expect(tool?.annotations).toMatchObject({
+                    readOnlyHint: expected.readOnlyHint,
+                    destructiveHint: expected.destructiveHint,
+                });
+            }
+
+            // Permission-changing policy mutations are intentionally excluded from PublicActionIdSchema and Remote MCP
+            for (const [excludedActionId, excludedToolName] of [
+                ["actions.policy.set", "actions_policy_set"],
+                ["actions.policy.reset", "actions_policy_reset"],
+            ] as const) {
+                expect(PublicActionIdSchema.safeParse(excludedActionId).success, excludedActionId).toBe(false);
+                expect(byName.has(excludedToolName), `${excludedToolName} excluded from POST /mcp`).toBe(false);
+            }
+
+            // Plan B Community Index Home-domain actions:
+            // Non-publication actions intentionally leave surfaces.mcp = false (Home-domain default).
+            for (const nonMcpPublicActionId of [
+                "community.following.list",
+                "store.use",
+                "store.listing.like",
+                "store.creator.follow",
+            ] as const) {
+                const spec = getActionSpec(nonMcpPublicActionId);
+                expect(isHomeDomainActionIdV1(nonMcpPublicActionId), nonMcpPublicActionId).toBe(true);
+                expect(PublicActionIdSchema.safeParse(nonMcpPublicActionId).success, nonMcpPublicActionId).toBe(true);
+                expect(spec.surfaces.mcp, nonMcpPublicActionId).toBe(false);
+            }
+
+            // Present-user report/appeal actions: approval-proposal reachable on agent/mcp (presentUserRequestable),
+            // intentionally excluded from PublicActionIdSchema & Remote MCP (no autonomous PAT execution)
+            for (const presentUserReportId of [
+                "store.listing.report",
+                "store.listing.appeal",
+            ] as const) {
+                const spec = getActionSpec(presentUserReportId);
+                expect(isHomeDomainActionIdV1(presentUserReportId), presentUserReportId).toBe(true);
+                expect(PublicActionIdSchema.safeParse(presentUserReportId).success, presentUserReportId).toBe(false);
+                expect(spec.surfaces.agent, presentUserReportId).toBe(true);
+                expect(spec.surfaces.mcp, presentUserReportId).toBe(true);
+            }
+
+            // Operator moderation actions are intentionally excluded from agent & MCP surfaces
+            for (const operatorId of [
+                "operator.community_index.reports.list",
+                "operator.community_index.listing.restrict",
+                "operator.community_index.listing.restore",
+                "operator.community_index.report.dismiss",
+            ] as const) {
+                const spec = getActionSpec(operatorId);
+                expect(isHomeDomainActionIdV1(operatorId), operatorId).toBe(true);
+                expect(spec.surfaces.mcp, operatorId).toBe(false);
+                expect(spec.surfaces.agent, operatorId).toBe(false);
+            }
+
+            // Record observed MCP binding parity for Store publication actions (surfaces.mcp: true)
+            const mcpBindings = new Map(listActionSpecMcpToolBindings().map(([name, id]) => [id, name]));
+            for (const pubActionId of [
+                "store.publish",
+                "store.listing.publish_version",
+                "store.listing.update_metadata",
+                "store.withdraw",
+            ] as const) {
+                const spec = getActionSpec(pubActionId);
+                expect(isHomeDomainActionIdV1(pubActionId), pubActionId).toBe(true);
+                expect(spec.surfaces.mcp, pubActionId).toBe(true);
+                // If a named MCP tool binding exists, POST /mcp tools/list MUST expose it.
+                const boundToolName = mcpBindings.get(pubActionId);
+                if (boundToolName) {
+                    expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
+                }
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("executes Workflows v2, Folders, Side Chat, and Policy actions end-to-end across External Remote MCP and HTTP API, and enforces E2EE + present_user boundaries", async () => {
+        const plainAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+        const plainPat = await auth.createApiToken({
+            accountId: plainAccount.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(plainAccount.id, "Plain Parity"),
+        });
+        const plainAccountToken = await auth.createToken(plainAccount.id, undefined, {
+            kind: "account",
+            authority: "present_user",
+            signIn: "new",
+        });
+
+        const e2eeAccount = await db.account.create({
+            data: {
+                encryptionMode: "e2ee",
+                ...createSignedAccountContentBinding(),
+            },
+        });
+        const e2eeTokenId = crypto.randomUUID();
+        const e2eePat = await auth.createApiToken({
+            accountId: e2eeAccount.id,
+            tokenId: e2eeTokenId,
+            label: await prepareE2eeAccountApiTokenLabel(e2eeAccount.id, e2eeTokenId, "E2EE Parity"),
+        });
+
+        const dispatchedCalls: Array<{ actionId: string; input: unknown; target?: unknown }> = [];
+        const dispatch: ExternalActionDaemonDispatcher = async (request) => {
+            dispatchedCalls.push({ actionId: request.actionId, input: request.envelope.v === 1 ? request.envelope.input : undefined,
+                ...(request.envelope.target === undefined ? {} : { target: request.envelope.target }) });
+            return {
+                kind: "response",
+                prepared: prepareExternalActionResponseEnvelopeV1({
+                    v: 1,
+                    actionId: request.actionId,
+                    requestId: request.envelope.requestId,
+                    execution: {
+                        ok: true,
+                        result: {
+                            dispatchedActionId: request.actionId,
+                            echoedInput: request.envelope.v === 1 ? request.envelope.input : null,
+                        },
+                    },
+                }),
+            };
+        };
+
+        const app = createComposedParityApp(dispatch);
+        await app.ready();
+        try {
+            // 1. External Remote MCP tools/call on plain account (2025-11-25 & 2026-07-28)
+            const cases: ReadonlyArray<Readonly<{
+                toolName: string;
+                actionId: ActionId;
+                args: Record<string, unknown>;
+                protocolVersion: string;
+            }>> = [
+                {
+                    toolName: "reports_board_digest",
+                    actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+                    args: { boardId: "board-1", machineId: "machine-1" },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                {
+                    toolName: "side_chat_list",
+                    actionId: "ui.side_chat.list",
+                    args: {},
+                    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                {
+                    toolName: "artifact_folders_list",
+                    actionId: "artifact.folders.list",
+                    args: { artifactIds: ["art_1", "art_2"] },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                {
+                    toolName: "workflow_run_start",
+                    actionId: "workflow.run.start",
+                    args: {
+                        runId: "11111111-1111-4111-8111-111111111111",
+                        source: {
+                            kind: "inline",
+                            definition: {
+                                version: 1,
+                                blocks: [{ kind: "step", id: "check", name: "Check", document: { text: "Check", references: [], attachments: [] } }],
+                            },
+                            testStep: {
+                                fromOccurrencePath: [{ kind: "step", id: "check" }],
+                                mockOutputs: [{ occurrencePath: [{ kind: "step", id: "check" }], output: { status: "ok" } }],
+                            },
+                        },
+                    },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+                },
+                {
+                    toolName: "actions_policy_get",
+                    actionId: "actions.policy.get",
+                    args: { profiles: true },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+            ];
+
+            for (const testCase of cases) {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: {
+                        authorization: `Bearer ${plainPat.token}`,
+                        "mcp-protocol-version": testCase.protocolVersion,
+                    },
+                    payload: {
+                        jsonrpc: "2.0",
+                        id: testCase.toolName,
+                        method: "tools/call",
+                        params: { name: testCase.toolName, arguments: testCase.args },
+                    },
+                });
+                expect(response.statusCode, testCase.toolName).toBe(200);
+                expect(response.headers["mcp-protocol-version"]).toBe(testCase.protocolVersion);
+                expect(response.json(), response.body).toHaveProperty("result.content");
+                const result = response.json().result;
+                expect(result.isError, testCase.toolName).toBeUndefined();
+                const parsed = JSON.parse(result.content[0].text);
+                expect(parsed).toMatchObject({
+                    dispatchedActionId: testCase.actionId,
+                    echoedInput: testCase.args,
+                });
+            }
+            expect(dispatchedCalls).toContainEqual({
+                actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+                input: { boardId: "board-1", machineId: "machine-1" },
+                target: { kind: "machine", machineId: "machine-1" },
+            });
+
+            // 2. Permission-changing policy mutation (`actions_policy_set`) is excluded from External Remote MCP (-32602)
+            const policySetRefusal = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${plainPat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: "policy-set",
+                    method: "tools/call",
+                    params: {
+                        name: "actions_policy_set",
+                        arguments: { actionId: "session.spawn_new", audience: "agent", mode: "ask_first" },
+                    },
+                },
+            });
+            expect(policySetRefusal.statusCode).toBe(200);
+            expect(policySetRefusal.json().error).toMatchObject({
+                code: -32602,
+            });
+
+            // 3. E2EE account calling daemon-dispatched tools via External Remote MCP returns e2ee_machine_required
+            for (const toolName of ["side_chat_list", "artifact_folders_list", "workflow_run_start", "reports_board_digest"] as const) {
+                const e2eeResponse = await app.inject({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: {
+                        authorization: `Bearer ${e2eePat.token}`,
+                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                    },
+                    payload: {
+                        jsonrpc: "2.0",
+                        id: `e2ee-${toolName}`,
+                        method: "tools/call",
+                        params: { name: toolName, arguments: {} },
+                    },
+                });
+                expect(e2eeResponse.statusCode).toBe(200);
+                expect(e2eeResponse.json().result.isError).toBe(true);
+                expect(JSON.parse(e2eeResponse.json().result.content[0].text)).toMatchObject({
+                    errorCode: "e2ee_machine_required",
+                });
+            }
+
+            // 4. HTTP API: POST /v1/actions/:actionId for workflow.run.start, artifact.folders.list, ui.side_chat.list, actions.policy.get
+            for (const [actionId, input] of [
+                ["ui.side_chat.list", {}],
+                ["artifact.folders.list", { artifactIds: ["art_1"] }],
+                ["actions.policy.get", { profiles: true }],
+            ] as const) {
+                const httpResponse = await app.inject({
+                    method: "POST",
+                    url: `/v1/actions/${actionId}`,
+                    headers: { authorization: `Bearer ${plainPat.token}` },
+                    payload: { v: 1, requestId: crypto.randomUUID(), input },
+                });
+                expect(httpResponse.statusCode, `POST /v1/actions/${actionId}`).toBe(200);
+                expect(httpResponse.json()).toMatchObject({
+                    v: 1,
+                    actionId,
+                    execution: {
+                        ok: true,
+                        result: { dispatchedActionId: actionId, echoedInput: input },
+                    },
+                });
+            }
+
+            // 5. HTTP API: Plan B Community Index REST endpoint (GET /v1/community-index/following)
+            const followingRes = await app.inject({
+                method: "GET",
+                url: "/v1/community-index/following",
+                headers: { authorization: `Bearer ${plainAccountToken}` },
+            });
+            expect(followingRes.statusCode).toBe(200);
+            expect(followingRes.json()).toEqual({ listings: [] });
+
+            // And verify present_user guard on Community Index following route rejects API tokens
+            const followingWithPat = await app.inject({
+                method: "GET",
+                url: "/v1/community-index/following",
+                headers: { authorization: `Bearer ${plainPat.token}` },
+            });
+            expect(followingWithPat.statusCode).toBe(403);
+            expect(followingWithPat.json()).toMatchObject({ error: "present_user_required" });
+        } finally {
+            await app.close();
+        }
+    });
+});
