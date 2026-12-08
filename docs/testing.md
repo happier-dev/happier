@@ -958,6 +958,12 @@ no matching fault sends the packet to ordinary publication. A worker refusal
 releases the publication lock before retrying at the same arrival. Generated
 outputs still run through the normal off-queue producer replay.
 
+The gate's proof decides priority, not closure. A `Restores-HEAD` repair closes
+its finding only when the check that reported the failure passes, with its exact
+command, on a HEAD that contains the repair (or on a `git worktree add` of that
+HEAD with its own install). A green result on a private index or tree does not
+close the finding, because a second fault can still fail the landed HEAD.
+
 An exact replay that clears working dependency-input drift blocking fleet reload preflight
 also gets priority. The gate verifies that agreement at publication. Expired
 repairs use ordinary publication. A writer holding a priority ticket gets the
