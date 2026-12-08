@@ -264,15 +264,23 @@ describe('workspace source consumers', () => {
     } finally { await dispose(); }
   });
 
-  it('preserves the target bytes when a guarded write conflicts', async () => {
+  it('uses the admitted target preimage for read and guarded write', async () => {
     const target = createFakeTargetSource(visibleRoot, backingRoot);
-    const { write, dispose } = registerSelected(target.source);
+    const { call, write, dispose } = registerSelected(target.source);
     try {
-      const result = await write({ rootPath: visibleRoot, path: join(visibleRoot, 'same.txt'),
-        content: Buffer.from('CLOBBER').toString('base64'), expectedHash: 'f'.repeat(64) });
+      const request = { rootPath: visibleRoot, path: join(visibleRoot, 'same.txt') };
+      const decoyHash = createHash('sha256').update(await fs.readFile(request.path)).digest('hex');
+      const content = Buffer.from('EDITED').toString('base64');
+      const result = await write({ ...request, content, expectedHash: decoyHash });
       expect(result).toMatchObject({ ok: true, result: { success: false, errorCode: 'hash_mismatch' } });
       await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('TARGET');
-      expect(target.calls).toContain('replaceFile');
+
+      const read = await call('daemon.filesystem.readFile', request) as { success: boolean; content: string };
+      expect(read.success).toBe(true);
+      const expectedHash = createHash('sha256').update(Buffer.from(read.content, 'base64')).digest('hex');
+      await expect(write({ ...request, content, expectedHash })).resolves.toMatchObject({ ok: true, result: { success: true } });
+      await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('EDITED');
+      await expect(fs.readFile(request.path, 'utf8')).resolves.toBe('LOCAL');
     } finally { await dispose(); }
   });
 
