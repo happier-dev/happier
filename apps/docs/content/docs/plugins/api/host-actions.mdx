@@ -559,8 +559,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
@@ -573,8 +573,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
@@ -4481,7 +4481,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **List followed Store creators** — Read live Community listings from creators you follow.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `not_required` result; `deferred` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `cli`, `api`.
@@ -11580,6 +11580,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text, required): Machine
 - `enabled` (boolean, required): Enable Always-On
+- `termsAcceptance` (json): Terms acceptance
 
 ## `machines.capabilities.detect`
 
@@ -12966,6 +12967,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `change` (json): Proposed change
 - `homeRelay` (json): Home relay
+- `reviewCurrentPosture` (boolean): Review current posture
 
 ## `machines.reboot`
 
@@ -14607,6 +14609,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `message` (textarea, required): Message
 - `title` (text): Title
+- `html` (textarea): HTML body
+- `attachments` (json): Attachments
 - `open` (json): Open — Optional Session or Workflow run link.
 - `channels` (multiselect): Send to
 
@@ -18866,6 +18870,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `target` (json, required): Exact local tunnel target
 - `clientId` (text): Client id
+
+## `reports.board.digest`
+
+**Send board digest** — Freeze the current machine-readable declarative Widgets on a Board, render one report Artifact, and deliver it to the selected notification channels.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `boardId` (text, required): Board id
+- `channels` (multiselect): Send to
+- `discloseSnapshotToHomeForRender` (boolean): Allow one-time Home rendering — Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.
 
 ## `repository.upload.pick`
 
@@ -26156,6 +26176,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialOwnerAccountId` (text): Initial owner Account ID
 - `v` (number): V
 - `requestKey` (text, required): Request key
+- `termsAcceptance` (json): Terms acceptance
 
 ## `teams.credentials.activity.list`
 
@@ -27867,7 +27888,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `cli`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -27883,7 +27904,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `cli`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -27898,7 +27919,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `cli`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -30078,6 +30099,26 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger id
 - `machineId` (text): Machine id
 - `includeRunDisplay` (boolean): Include run display
+
+## `workflow.anomaly.backtest`
+
+**Backtest metric anomaly** — Evaluate thirty days of complete Data View periods using the Workflow anomaly policy.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `viewRef` (json, required): Pinned Data View
+- `previewTo` (number, required): Preview end (UTC milliseconds)
+- `granularity` (text, required): Period granularity
+- `seasonality` (text, required): Seasonality
+- `robustScoreThreshold` (number, required): Robust score threshold
+- `minAbsoluteChange` (number, required): Minimum absolute change
+- `minPercentChange` (number, required): Minimum percent change
 
 ## `workflow.authoring.conversation.bind`
 

@@ -4144,11 +4144,15 @@ compiler externalizes exactly `isPluginUiHostRuntimeExternalSpecifierV1`
 subpath inventory across desktop, web, iOS, Android and the CLI.
 
 A new RN-loadable module joins the set when authoring preparation regenerates it.
-A Node-only one stays bundled into artifacts that import it. Verification-only
-callers (CI, target execution, publication) accept a set that lacks newer
-modules, because the compiler and the hosts read the same files. A listed module
-that later reaches a Node-only import fails the generator, which names the
-import chain, because existing artifacts rely on the host providing it.
+A Node-only one stays bundled into artifacts that import it. A required module
+that reaches a Node-only import fails the generator, which names the import chain.
+During 0.3 development, verifier revisions that also read ignored plugin
+`dist/happier-plugin-ui/ui-artifacts.json` files can report missing Protocol
+modules from a previous source tree on worker mirrors. Check which source built
+the descriptor before treating that error as a current source dependency. The
+source-only preparation fix removes that compiled input from Protocol export
+verification. Runtime admission still checks the descriptor of the artifact it
+actually loads.
 
 Each executable artifact records what it left external in
 `ui-artifacts.json` as `executable.hostModules`. Current-host admission
@@ -15249,9 +15253,13 @@ an existing publication; a cold required-package failure still refuses the build
 Check mode still rejects failures, and release preparation still requires its complete
 runtime closure. No batch revision is shared across plugin manifests.
 
-To republish Triage through this same owner without preparing unrelated plugins,
-run `node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/build-owned/generateBundledPluginEntries.ts --mode write --package-artifacts --workspace plugins-triage`.
-The lifecycle owner then reloads the consuming stack before a live replay.
+Use the [bundled-plugin publisher](../apps/cli/scripts/build-owned/generateBundledPluginEntries.ts)
+to regenerate tracked manifests and catalog projections. For a change confined to
+one enrolled package, pass its workspace name with `--workspace`. The writer
+validates the selection against the admitted projections of its peers. Add
+`--package-artifacts` when a packaged `plugin.json` or executable artifact also
+needs rebuilding. Reload the consuming stack after publication before a live
+replay, so it opens the new outputs.
 
 The lane changing a generator's inputs runs its canonical writer under the
 writer's publication lease. Integration owns package-wide validation, rather
