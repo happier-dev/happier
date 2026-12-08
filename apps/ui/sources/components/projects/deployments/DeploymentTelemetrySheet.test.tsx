@@ -46,6 +46,8 @@ afterEach(standardCleanup);
 
 const { showDeploymentTelemetrySheet } =
   await import('./DeploymentTelemetrySheet');
+const { showDeploymentSheet } = await import('./deploymentSheet');
+const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
 const { Modal, ModalProvider } = await import('@/modal');
 const { View } = await import('react-native');
 
@@ -151,6 +153,72 @@ describe('Environment Telemetry tab', () => {
 });
 
 describe('Environment telemetry sheet', () => {
+  it('forwards an optional subtitle through showDeploymentSheet to card chrome', () => {
+    const Dummy = () => null;
+    showDeploymentSheet({
+      component: Dummy,
+      props: {},
+      title: 'Sheet title',
+      subtitle: 'Sheet purpose line',
+      testID: 'dummy.sheet',
+    });
+    expect(Modal.show).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chrome: expect.objectContaining({
+          kind: 'card',
+          title: 'Sheet title',
+          subtitle: 'Sheet purpose line',
+          testID: 'dummy.sheet',
+        }),
+      }),
+    );
+
+    showDeploymentSheet({
+      component: Dummy,
+      props: {},
+      title: 'Plain title',
+      testID: 'dummy.sheet.plain',
+    });
+    const lastCall = vi.mocked(Modal.show).mock.lastCall?.[0];
+    expect(lastCall?.chrome).toMatchObject({ kind: 'card', title: 'Plain title', testID: 'dummy.sheet.plain' });
+    expect(lastCall?.chrome && 'subtitle' in lastCall.chrome ? lastCall.chrome.subtitle : undefined).toBeUndefined();
+  });
+
+  it('passes the purpose line as chrome subtitle and puts the storage line in the footer note', async () => {
+    const { t } = await import('@/text');
+    const screen = await open(vi.fn(), vi.fn());
+    try {
+      const purpose = t('deploymentTelemetry.sheet.purpose');
+      expect(Modal.show).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          chrome: expect.objectContaining({
+            kind: 'card',
+            title: t('deploymentTelemetry.sheet.title', { name: 'Production' }),
+            subtitle: purpose,
+            testID: 'project-deployments.telemetry.sheet',
+          }),
+        }),
+      );
+      const body = screen.findByTestId('project-deployments.telemetry.sheet-body');
+      expect(body).not.toBeNull();
+      const bodyTexts = body!
+        .findAll(node => typeof node.props?.children === 'string')
+        .map(node => node.props.children as string);
+      expect(bodyTexts).not.toContain(purpose);
+      expect(body!.findAll(node => node.props?.testID === 'project-deployments.telemetry.kept')).toHaveLength(0);
+
+      const footerActions = screen.findByType(ModalCardFooterActions);
+      expect(footerActions.props.note).toBe(
+        t('deploymentTelemetry.sheet.keptEncrypted', { machine: t('projects.deployments.aMachine') }),
+      );
+      expect(footerActions.props.noteTestID).toBe('project-deployments.telemetry.kept');
+      expect(screen.findByTestId('project-deployments.telemetry.kept')).not.toBeNull();
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+    }
+  });
+
   it('writes the explicit trace sampler through the current Environment bindings revision', async () => {
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.prompt).mockResolvedValueOnce('25');

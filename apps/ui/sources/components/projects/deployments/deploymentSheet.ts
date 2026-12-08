@@ -18,6 +18,7 @@ export function showDeploymentSheet<C extends CustomModalComponentType<any>>(
     component: C;
     props: CustomModalCallerProps<React.ComponentProps<C>>;
     title: string;
+    subtitle?: string;
     testID: string;
     /** A sheet whose step has an effect in flight (Restore) keeps the backdrop from closing it. */
     closeOnBackdrop?: boolean;
@@ -32,6 +33,7 @@ export function showDeploymentSheet<C extends CustomModalComponentType<any>>(
     chrome: {
       kind: 'card',
       title: input.title,
+      ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }),
       testID: input.testID,
       phonePresentation: 'sheet',
       scrollHost: input.scrollHost ?? 'bounded',

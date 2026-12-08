@@ -273,6 +273,12 @@ export function DeploymentTelemetrySheet(
     ? t('deploymentTelemetry.sheet.deleteAndSave')
     : t('deploymentTelemetry.sheet.save');
   const saveDisabled = saving || !ready || !canManage;
+  // D30: raw telemetry stays on the collector; native issue metadata is Account data, said by Account mode.
+  const keptNote = requests && exceptions && collectorName
+    ? (accountMode === 'plain'
+      ? t('deploymentTelemetry.sheet.keptPlain', { machine: collectorName })
+      : t('deploymentTelemetry.sheet.keptEncrypted', { machine: collectorName }))
+    : null;
   const footer = React.useMemo(() => (
     <ModalCardFooterActions
       cancel={{
@@ -280,6 +286,8 @@ export function DeploymentTelemetrySheet(
         disabled: saving,
         testID: 'project-deployments.telemetry.cancel',
       }}
+      note={keptNote}
+      noteTestID="project-deployments.telemetry.kept"
     >
       <RoundButton
         testID="project-deployments.telemetry.save"
@@ -290,7 +298,7 @@ export function DeploymentTelemetrySheet(
         onPress={onSave}
       />
     </ModalCardFooterActions>
-  ), [props.onClose, saving, saveTitle, saveDisabled, onSave]);
+  ), [props.onClose, saving, saveTitle, saveDisabled, onSave, keptNote]);
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(props.setChrome, chrome);
   React.useEffect(() => () => props.setChrome?.(null), [props.setChrome]);
@@ -309,9 +317,6 @@ export function DeploymentTelemetrySheet(
         testID="project-deployments.telemetry.sheet-body"
         style={deploymentSheetStyles.body}
       >
-        <Text style={deploymentSheetStyles.lead}>
-          {t('deploymentTelemetry.sheet.purpose')}
-        </Text>
         {canManage ? null : (
           <SurfaceStateCard
             testID="project-deployments.telemetry.no-access"
@@ -504,21 +509,6 @@ export function DeploymentTelemetrySheet(
                 ?? readDeploymentFailureRecovery(refusal.error, refusal.details).remedy : undefined}
           />
         ) : null}
-        {/* D30: raw telemetry stays on the collector; native issue metadata is Account data, said by Account mode. */}
-        {requests && exceptions && collectorName ? (
-          <Text
-            testID="project-deployments.telemetry.kept"
-            style={deploymentSheetStyles.lead}
-          >
-            {accountMode === 'plain'
-              ? t('deploymentTelemetry.sheet.keptPlain', {
-                  machine: collectorName,
-                })
-              : t('deploymentTelemetry.sheet.keptEncrypted', {
-                  machine: collectorName,
-                })}
-          </Text>
-        ) : null}
         {props.setChrome ? null : footer}
       </View>
     </ListPresentationProvider>
@@ -625,6 +615,7 @@ export function showDeploymentTelemetrySheet(
     title: t('deploymentTelemetry.sheet.title', {
       name: input.environmentName,
     }),
+    subtitle: t('deploymentTelemetry.sheet.purpose'),
     testID: 'project-deployments.telemetry.sheet',
   });
 }
