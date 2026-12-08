@@ -2004,19 +2004,18 @@ new grant writes reject the historical name-addressed arm. `MachineSecretGrant`
 has no separate row id: its subject digest is the primary key, while one private
 binding reference is authored before sealing to each recipient installation.
 
-Session grants (unreleased 0.3, Restricted Machines) are a separate subject family
-on the same table. A grant names its installation, its Session and one selected
-credential: an exact Saved Secret revision, or one qualified connected-service
-account whose content carries its refresh token when the service refreshes. The
-Session owner writes them from a device holding the Account key; only the named
-installation, with a `sessionSecretGrant` installation proof, reads them, and only
-by exact Session, so a second Session on the same Machine gets its own grants and
-cannot read the first one's. Archive, Session deletion and Machine revoke delete
-them; idle Sessions and runtime exits keep them so wake and resume still work.
-A Machine that refreshes such a credential re-seals only its own Session grant and
-returns the refreshed credential write-only, sealed to the Account X-Wing key
-under the same subject; a trusted device imports it as the only writer of the
-Account copy and clears it compare-and-clear.
+Session grants for Restricted Machines reserve a separate subject family on the
+same table in 0.3 development. Home leaves the Session grant and Account refresh
+routes unmounted until Session start has a trusted issuer, the runtime can open
+its grants, and a trusted device can import refreshes into the connected-service
+owner. Grant issuance currently refuses requests at the storage owner.
+
+The planned flow binds each grant to the Session's admitted installation and an
+exact Saved Secret revision or qualified connected-service Account. The Machine
+proves its installation for reads and refreshes. It returns a rotated credential
+sealed to the Account X-Wing key for trusted import and compare-and-clear.
+Archive, Session deletion and Machine revoke retire the grants. Idle and runtime
+exit preserve them for wake and resume.
 
 Template reviews (including catalog Create and Machine Setup) and Adopt Apply
 inputs carry authored variable bindings, so `grantRef` may be absent there.

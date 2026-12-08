@@ -52,6 +52,18 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
         );
     }
 
+    it('keeps the unfinished Session secret grant transport unmounted', async () => {
+        await withApp(async app => {
+            for (const [method, url] of [
+                ['POST', '/v1/sessions/session-1/machine-secret-grants'],
+                ['GET', '/v1/account/machine-secret-grant-refreshes'],
+                ['POST', '/v1/account/machine-secret-grant-refreshes/settle'],
+            ] as const) {
+                expect((await app.inject({ method, url })).statusCode).toBe(404);
+            }
+        });
+    });
+
     it('pages only the Account owner’s waiting activation authorizations for reconnect recovery', async () => {
         const [owner, other] = await Promise.all(['owner', 'other'].map(label => db.account.create({ data: {
             publicKey: `pending-recovery-${label}-${crypto.randomUUID()}`, encryptionMode: 'plain',

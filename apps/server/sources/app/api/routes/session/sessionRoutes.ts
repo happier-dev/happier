@@ -22,7 +22,6 @@ import { registerSessionFollowSourceRoutes } from "./registerSessionFollowSource
 import { registerSessionManagerRoutes } from "./registerSessionManagerRoutes";
 import { registerSessionLegacyStateRoutes } from "./registerSessionLegacyStateRoutes";
 import { registerSessionBoardRoutes } from "./registerSessionBoardRoutes";
-import { registerSessionSecretGrantRoutes } from "./registerSessionSecretGrantRoutes";
 
 export function sessionRoutes(app: Fastify) {
     registerSessionAccessGrantRoutes(app);
@@ -48,5 +47,4 @@ export function sessionRoutes(app: Fastify) {
     registerSessionReadStateRoutes(app);
     registerSessionResponsibilityRoutes(app);
     registerSessionDeleteRoute(app);
-    registerSessionSecretGrantRoutes(app);
 }
