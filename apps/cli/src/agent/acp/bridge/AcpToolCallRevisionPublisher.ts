@@ -28,7 +28,8 @@ export type AcpToolCallRevisionPublisher = Readonly<{
   readonly finalizedSize: number;
 }>;
 
-function isStreamingResult(output: unknown): boolean {
+/** A streamed chunk (`_stream`) keeps its tool call open; any other result closes it. */
+export function isStreamingToolResultOutput(output: unknown): boolean {
   return !!output
     && typeof output === 'object'
     && !Array.isArray(output)
@@ -154,7 +155,7 @@ export function createAcpToolCallRevisionPublisher(params: Readonly<{
           ...(result.meta ? { meta: result.meta } : {}),
         },
       );
-      if (!isStreamingResult(result.output)) {
+      if (!isStreamingToolResultOutput(result.output)) {
         activeCallIds.delete(result.callId);
         rememberFinalized(result.callId, activeRevision);
       }

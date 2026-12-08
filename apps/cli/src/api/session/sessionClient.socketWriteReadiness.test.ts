@@ -211,6 +211,58 @@ describe('ApiSessionClient socket write readiness', () => {
       expect(Object.keys((sent.at(-1)?.completedRequests ?? {}) as object).sort()).toEqual(['fresh', 'sessionGrant']);
     });
 
+    it('retires a published decision once its tool call closes, without waiting for the turn to end', async () => {
+      const { client, sent } = await startOnlineClient('s-history-tool-close', { completedRequests: {} });
+      client.sendAgentMessage('agy', { type: 'task_started', id: 'turn-1' } as never);
+      await client.updateAgentState((state) => ({
+        ...state,
+        completedRequests: { closedCall: decided(Date.now()) as never, liveCall: decided(Date.now()) as never },
+      }));
+      client.sendAgentMessage('agy', { type: 'tool-call', callId: 'closedCall', name: 'execute', input: {}, id: 'tc-1' } as never);
+      client.sendAgentMessage('agy', { type: 'tool-result', callId: 'closedCall', output: { ok: true }, id: 'tr-1' } as never);
+      client.sendAgentMessage('agy', { type: 'tool-call', callId: 'liveCall', name: 'execute', input: {}, id: 'tc-2' } as never);
+      client.sendAgentMessage('agy', { type: 'tool-result', callId: 'liveCall', output: { _stream: true }, id: 'tr-2' } as never);
+
+      await client.updateAgentState((state) => ({
+        ...state,
+        completedRequests: { ...state.completedRequests, next: decided(Date.now() + 1_000) as never },
+      }));
+
+      expect(Object.keys((sent.at(-1)?.completedRequests ?? {}) as object).sort()).toEqual(['liveCall', 'next']);
+    });
+
+    it('recovers a write over the relay packet budget by retiring every published plain decision', async () => {
+      const { configuration } = await import('@/configuration');
+      const budget = configuration.rpcResponseMaxBytes;
+      const { client, sent } = await startOnlineClient('s-history-overflow', { completedRequests: {} });
+      client.sendAgentMessage('agy', { type: 'task_started', id: 'turn-1' } as never);
+      // One continuous turn: ~3,200 decisions of ~3.4 KB each, none of whose tool calls closed yet.
+      const count = 3_184;
+      const packetBytes = (state: unknown) => Buffer.byteLength(JSON.stringify({ agentState: JSON.stringify(state) }), 'utf8');
+      const build = (commandBytes: number) => {
+        const completedRequests: Record<string, unknown> = {
+          sessionGrant: decided(Date.now(), { decision: 'approved_for_session' }),
+        };
+        for (let index = 0; index < count; index += 1) {
+          completedRequests[`call-${index}`] = decided(Date.now(), { arguments: { command: `${index}:${'x'.repeat(commandBytes)}` } });
+        }
+        return completedRequests;
+      };
+      const perEntry = packetBytes({ completedRequests: build(0) });
+      const history = build(Math.floor((budget - 20_000 - perEntry) / count));
+      expect(packetBytes({ completedRequests: history })).toBeLessThan(budget);
+      await client.updateAgentState((state) => ({ ...state, completedRequests: history as never }));
+      const latest = decided(Date.now() + 1_000, { arguments: { command: 'y'.repeat(40_000) } });
+      expect(packetBytes({ completedRequests: { ...history, latest } })).toBeGreaterThan(budget);
+
+      await client.updateAgentState((state) => ({
+        ...state,
+        completedRequests: { ...state.completedRequests, latest: latest as never },
+      }));
+
+      expect(Object.keys((sent.at(-1)?.completedRequests ?? {}) as object).sort()).toEqual(['latest', 'sessionGrant']);
+    });
+
     it('retires published decisions once their turn has ended and keeps later ones', async () => {
       const { client, sent } = await startOnlineClient('s-history-turn', { completedRequests: {} });
       await client.updateAgentState((state) => ({

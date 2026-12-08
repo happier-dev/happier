@@ -534,10 +534,14 @@ Messages are encrypted as `MessageContent` and then base64 encoded:
 Agent state is sent whole in every `update-state` packet, so `completedRequests` is not a log.
 The CLI write path (`ApiSessionClient.updateAgentState` through
 `retireCompletedRequestHistory`) drops a plain permission decision once it is already on the
-server and settled before the latest turn ended (or before this runner started). It keeps grants
+server and either settled before the latest turn ended (or before this runner started) or its
+tool call has since closed (a non-streaming `tool-result`/`tool-call-result` for the request id).
+Readers need a decision only while its tool call is live; a single continuous turn, such as an
+agy turn kept open by steers and wakes, therefore no longer accumulates history. It keeps grants
 that later allowlists read, response claims, user-action entries such as questions, and any id
 that is outstanding again. A write whose packet would exceed the relay packet budget
-(`HAPPIER_RPC_RESPONSE_MAX_BYTES`) fails with `agent_state_too_large` instead of being sent.
+(`HAPPIER_RPC_RESPONSE_MAX_BYTES`) is re-derived once with every published plain decision retired;
+if it still does not fit it fails with `agent_state_too_large` instead of being sent.
 
 ### Machine metadata (encrypted)
 ```json

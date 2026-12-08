@@ -2891,6 +2891,13 @@ in the existing dead-letter file, preserving its encrypted bytes and allowing la
 mutations to proceed. Missing credentials or an undecryptable payload remain
 retryable so restoring the correct credentials can recover the entry. Both failures
 are reported in the normal file log without request contents.
+A settlement that still exceeds the relay packet budget after the Agent-state write
+path retired all published plain decisions (`agent_state_too_large`) is quarantined
+the same way, so the transcript and turn mutations ordered behind it keep delivering.
+On restart the journal replays through the same write path. When the outbox drops an
+authoritative mutation, or one keeps blocking later mutations past the retry budget
+(including thrown delivery failures, logged with their error code), it reports the
+issue to the session client, which posts a session event message in the transcript.
 Envelope markers are parsed explicitly. An older reader that does not recognize
 the marker uses its existing journal quarantine path rather than another key.
 Released CLI v0.2.15 does not recognize this private mutation kind; its existing

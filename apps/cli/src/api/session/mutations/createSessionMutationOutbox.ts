@@ -132,6 +132,17 @@ type SessionMutationOutboxInstance = Omit<SessionMutationOutbox, 'enqueueSession
     enqueueSessionTurn(mutation: SessionTurnMutationV1): Promise<SessionMutationEnqueueResult>;
 }>;
 
+/**
+ * An authoritative mutation that blocks the ordered journal or was dropped from it. Reported to
+ * the session owner so the failure is visible in the session, not only in the runner log.
+ */
+export type SessionMutationDeliveryIssue = Readonly<{
+    mutationId: string;
+    mutationKind: QueuedSessionMutation['kind'];
+    disposition: 'blocking' | 'dropped';
+    reason: string;
+}>;
+
 export type CreateSessionMutationOutboxParams = Readonly<{
     token: string;
     sessionId: string;
@@ -139,6 +150,7 @@ export type CreateSessionMutationOutboxParams = Readonly<{
     requestReconnect: (reason: string) => void;
     onSessionTurnDelivered?: (mutation: SessionTurnMutationV1) => void;
     deliverAgentStateRequestSettlement?: (mutation: AgentStateRequestSettlementMutationV1) => Promise<SessionMutationDeliveryOutcome>;
+    onAuthoritativeMutationDeliveryIssue?: (issue: SessionMutationDeliveryIssue) => void;
 }>;
 
 export type CreateSessionMutationJournalParams = Readonly<{
@@ -154,6 +166,7 @@ export type CreateSessionMutationJournalParams = Readonly<{
     deliverRuntimeActivitySnapshot?: (
         mutation: RuntimeActivitySnapshotMutationV1,
     ) => Promise<SessionMutationDeliveryOutcome>;
+    onAuthoritativeMutationDeliveryIssue?: (issue: SessionMutationDeliveryIssue) => void;
 }>;
 
 type SessionMutationOutboxSharedEntry = Readonly<{
@@ -167,6 +180,19 @@ type SessionMutationOutboxSharedEntry = Readonly<{
 const sharedSessionMutationOutboxes = new Map<string, SessionMutationOutboxSharedEntry>();
 
 const loggedUnsupportedSessionTurnMutationDiagnostics = new Set<string>();
+
+function readDeliveryErrorCode(error: unknown): string | null {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    return typeof code === 'string' && code.length > 0 ? code : null;
+}
+
+function readDeliveryIssueReason(diagnostic: Readonly<Record<string, unknown>>): string {
+    for (const key of ['errorCode', 'reason'] as const) {
+        const value = diagnostic[key];
+        if (typeof value === 'string' && value.length > 0) return value;
+    }
+    return 'unknown';
+}
 
 function isSessionTurnMutationParkedForReleasedServer(
     mutation: QueuedSessionMutation,
@@ -263,6 +289,19 @@ export function createSessionMutationJournal(params: CreateSessionMutationJourna
                 return await selected.deliverRuntimeActivitySnapshot(mutation);
             },
             getSocket: () => selectActiveOutboxHandle(handles).getSocket(),
+            onAuthoritativeMutationDeliveryIssue: (issue) => {
+                const reporting = new Map([...handles].filter(([, handle]) => handle.onAuthoritativeMutationDeliveryIssue));
+                if (reporting.size === 0) return;
+                try {
+                    selectActiveOutboxHandle(reporting).onAuthoritativeMutationDeliveryIssue?.(issue);
+                } catch (error) {
+                    logger.infoFile('[API] Session mutation delivery issue observer failed', {
+                        sessionId: params.sessionId,
+                        mutationId: issue.mutationId,
+                        error: serializeAxiosErrorForLog(error),
+                    });
+                }
+            },
             onSessionTurnDelivered: (mutation) => {
                 for (const handle of handles.values()) {
                     try {
@@ -578,43 +617,49 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     const runtimeActivityTailWaiters = new Set<() => void>();
     const reportedPersistentlyBlockingMutationIds = new Set<string>();
 
-    function reportPersistentlyBlockingMutation(params: Readonly<{
+    function reportPersistentlyBlockingMutation(report: Readonly<{
         mutation: QueuedSessionMutation;
         blockedMutations: readonly QueuedSessionMutation[];
         diagnostic: Readonly<Record<string, unknown>>;
     }>): void {
-        if (!isAuthoritativeSessionMutation(params.mutation)) return;
-        if (params.blockedMutations.length === 0) return;
-        if (params.mutation.attempts < resolveSessionMutationMaxAttempts()) return;
-        if (reportedPersistentlyBlockingMutationIds.has(params.mutation.mutationId)) return;
-        reportedPersistentlyBlockingMutationIds.add(params.mutation.mutationId);
+        if (!isAuthoritativeSessionMutation(report.mutation)) return;
+        if (report.blockedMutations.length === 0) return;
+        if (report.mutation.attempts < resolveSessionMutationMaxAttempts()) return;
+        if (reportedPersistentlyBlockingMutationIds.has(report.mutation.mutationId)) return;
+        reportedPersistentlyBlockingMutationIds.add(report.mutation.mutationId);
 
         const blockedMutationKinds: Record<string, number> = {};
-        for (const blocked of params.blockedMutations) {
+        for (const blocked of report.blockedMutations) {
             blockedMutationKinds[blocked.kind] = (blockedMutationKinds[blocked.kind] ?? 0) + 1;
         }
-        const turn = params.mutation.kind === 'session_turn' ? params.mutation.payload : null;
+        const turn = report.mutation.kind === 'session_turn' ? report.mutation.payload : null;
         logger.infoFile(
             '[API] Authoritative session mutation remains queued and is blocking later mutations',
             {
-                sessionId: params.mutation.payload.sessionId,
-                mutationId: params.mutation.mutationId,
-                mutationKind: params.mutation.kind,
-                attempts: params.mutation.attempts,
-                ageMs: Math.max(0, Date.now() - params.mutation.createdAt),
+                sessionId: report.mutation.payload.sessionId,
+                mutationId: report.mutation.mutationId,
+                mutationKind: report.mutation.kind,
+                attempts: report.mutation.attempts,
+                ageMs: Math.max(0, Date.now() - report.mutation.createdAt),
                 ...(turn ? {
                     action: turn.action,
                     ...(turn.turnId ? { turnId: turn.turnId } : {}),
                     ...(turn.provider ? { provider: turn.provider } : {}),
                 } : {}),
-                ...params.diagnostic,
-                blockedMutationCount: params.blockedMutations.length,
+                ...report.diagnostic,
+                blockedMutationCount: report.blockedMutations.length,
                 blockedMutationKinds,
                 serverContractMode: sessionSyncPendingInputServerContract?.mode ?? 'unknown',
                 runtimeActivityServerContract: sessionSyncPendingInputServerContract?.runtimeActivity ?? 'unknown',
                 pendingInputServerContract: sessionSyncPendingInputServerContract?.pendingInput ?? 'unknown',
             },
         );
+        params.onAuthoritativeMutationDeliveryIssue?.({
+            mutationId: report.mutation.mutationId,
+            mutationKind: report.mutation.kind,
+            disposition: 'blocking',
+            reason: readDeliveryIssueReason(report.diagnostic),
+        });
     }
 
     function publishRuntimeActivityTail(next: Omit<RuntimeActivitySnapshotTail, 'sequence'>): void {
@@ -967,6 +1012,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 if (mutation.kind === 'transcript_message_append') {
                     transcriptDeliveriesThisFlush += 1;
                 }
+                let deliveryErrorCode: string | null = null;
                 try {
                     const outcome = await withSessionMutationDeliverySlot(() => deliver(mutation));
                     if (outcome.status === 'delivered' || outcome.status === 'ignored_lossy') {
@@ -1016,6 +1062,14 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                                 : 'retry_exhausted',
                             diagnostic: createDeliveryDiagnostic(outcome),
                         }));
+                        if (isAuthoritativeSessionMutation(failedMutation)) {
+                            params.onAuthoritativeMutationDeliveryIssue?.({
+                                mutationId: failedMutation.mutationId,
+                                mutationKind: failedMutation.kind,
+                                disposition: 'dropped',
+                                reason: outcome.reason,
+                            });
+                        }
                         const nextIndex = deadLetterDependentMutations({
                             batch,
                             startIndex: index + 1,
@@ -1049,6 +1103,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                         didChange = true;
                         break;
                     }
+                    deliveryErrorCode = readDeliveryErrorCode(error);
                     const reportDeliveryFailure = mutation.kind === 'agent_state_request_settlement'
                         ? logger.infoFile.bind(logger) : logger.debug.bind(logger);
                     reportDeliveryFailure('[API] Durable session mutation delivery failed', {
@@ -1092,6 +1147,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                     diagnostic: {
                         deliveryStatus: 'retryable',
                         reason: 'delivery_exception',
+                        ...(deliveryErrorCode ? { errorCode: deliveryErrorCode } : {}),
                     },
                 });
                 remaining.push(failedMutation);

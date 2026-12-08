@@ -393,6 +393,42 @@ describe('retireCompletedRequestHistory', () => {
         expect(retireCompletedRequestHistory(state, { settledBeforeMs: 100, published: state })).toBe(state);
     });
 
+    it('retires published decisions whose tool call closed during one long turn and keeps live ones', () => {
+        // One continuous multi-hour turn: the turn-end cutoff never advances past these decisions.
+        const turnStartedAt = 1_000;
+        const completedRequests: Record<string, unknown> = {};
+        const toolCallClosedAtMs = new Map<string, number>();
+        for (let index = 0; index < 3_184; index += 1) {
+            const completedAt = turnStartedAt + 10 + index * 5;
+            completedRequests[`call-${index}`] = decided(completedAt);
+            toolCallClosedAtMs.set(`call-${index}`, completedAt + 2);
+        }
+        completedRequests.liveTool = decided(turnStartedAt + 20_000);
+        completedRequests.sessionGrant = decided(turnStartedAt + 30, { decision: 'approved_for_session' });
+        toolCallClosedAtMs.set('sessionGrant', turnStartedAt + 40);
+        // A re-prompt under a closed id is a new occurrence its old close does not cover.
+        completedRequests.repromptedAfterClose = decided(turnStartedAt + 50);
+        toolCallClosedAtMs.set('repromptedAfterClose', turnStartedAt + 45);
+        const state = { completedRequests } as unknown as AgentState;
+
+        const next = retireCompletedRequestHistory(state, {
+            settledBeforeMs: turnStartedAt,
+            published: state,
+            toolCallClosedAtMs,
+        });
+
+        expect(Object.keys(next.completedRequests ?? {}).sort()).toEqual(['liveTool', 'repromptedAfterClose', 'sessionGrant']);
+    });
+
+    it('keeps an unpublished decision even when its tool call already closed', () => {
+        const published = { completedRequests: {} } as unknown as AgentState;
+        const state = { completedRequests: { fresh: decided(10) } } as unknown as AgentState;
+
+        expect(retireCompletedRequestHistory(state, {
+            settledBeforeMs: 0, published, toolCallClosedAtMs: new Map([['fresh', 20]]),
+        })).toBe(state);
+    });
+
     it('delivers a decision this write adds even when it settled before the cutoff', () => {
         const published = { completedRequests: { old: decided(10) } } as unknown as AgentState;
         const state = { completedRequests: { old: decided(10), replayed: decided(11) } } as unknown as AgentState;

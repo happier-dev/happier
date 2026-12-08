@@ -45,6 +45,7 @@ import {
     buildAgentStateRequestSettlement,
 } from './agentStateRequestSettlement';
 import { retireCompletedRequestHistory } from '@/agent/permissions/agentStateRequestStore';
+import { isStreamingToolResultOutput } from '@/agent/acp/bridge/AcpToolCallRevisionPublisher';
 import { AsyncLock } from '@/utils/lock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
@@ -165,6 +166,7 @@ function hasClearedConnectedServiceTransitionConstraint(metadata: Metadata | nul
     return readExplicitUserRecoveryStatus(metadata) === 'paused';
 }
 import {
+    isAgentStateTooLargeError,
     updateSessionAgentStateWithAck,
     updateSessionMetadataWithAck,
     updateSessionMetadataWithAckResult,
@@ -320,6 +322,7 @@ import {
     createSessionMutationOutbox,
     SessionMutationJournalAdmissionBlockedError,
     type RuntimeActivitySnapshotTail,
+    type SessionMutationDeliveryIssue,
     type SessionMutationOutbox,
 } from './mutations/createSessionMutationOutbox';
 import {
@@ -698,6 +701,8 @@ export class ApiSessionClient extends EventEmitter {
     private localActiveTurnStartedAtMs: number | null = null;
     /** Decisions settled before this (the latest turn's end, else this runner's start) are history. */
     private completedRequestHistoryCutoffMs = Date.now();
+    /** Tool calls closed in the current turn; a decision settled before its call closed is history. */
+    private readonly completedRequestToolCallClosedAtMs = new Map<string, number>();
     private lastLocalActiveTurnProgressAtMs: number | null = null;
     private runtimeActivityProjection: RuntimeActivityProjectionForPendingDrain = {};
     private lastTurnStatusRefreshPendingVersion: number | null = null;
@@ -1167,9 +1172,19 @@ export class ApiSessionClient extends EventEmitter {
                     });
                     return { status: 'permanent_invalid_payload', reason: 'invalid_agent_state_request_settlement' };
                 }
-                await this.updateAgentState((state) => applyAgentStateRequestSettlement(state, settlement.data));
+                try {
+                    await this.updateAgentState((state) => applyAgentStateRequestSettlement(state, settlement.data));
+                } catch (error) {
+                    // updateAgentState already retired all published history; a settlement that still
+                    // cannot fit would otherwise hold every later ordered mutation forever.
+                    if (isAgentStateTooLargeError(error)) {
+                        return { status: 'permanent_invalid_payload', reason: 'agent_state_too_large' };
+                    }
+                    throw error;
+                }
                 return { status: 'delivered', path: 'socket' };
             },
+            onAuthoritativeMutationDeliveryIssue: (issue) => this.reportDurableMutationDeliveryIssue(issue),
         });
         this.runtimeActivitySnapshotPublisher = createRuntimeActivitySnapshotSessionMutationPublisher({
             sessionId: this.sessionId,
@@ -2256,6 +2271,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (!isTerminalTurnLifecycleEvent(event) || this.closed) return;
         this.completedRequestHistoryCutoffMs = observedAtMs;
+        this.completedRequestToolCallClosedAtMs.clear();
         this.localActiveTurnStartedAtMs = null;
         this.lastLocalActiveTurnProgressAtMs = null;
         logger.debug('[pendingQueue] turn-end drain trigger', {
@@ -4437,6 +4453,7 @@ export class ApiSessionClient extends EventEmitter {
         if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
             throw new Error('Pending localId must not be blank');
         }
+        this.observeToolCallClosedForRequestHistory(normalizedBody);
         const localId = readPendingLocalId(params.localId) ?? randomUUID();
         const sidechainId = (() => {
             const raw = normalizedBody.sidechainId;
@@ -4524,6 +4541,19 @@ export class ApiSessionClient extends EventEmitter {
             } catch (error) {
                 logger.debug('[SOCKET] Failed to send token_count usage report (non-fatal)', serializeAxiosErrorForLog(error));
             }
+        }
+    }
+
+    private observeToolCallClosedForRequestHistory(body: ACPMessageData): void {
+        if (body.type !== 'tool-result' && body.type !== 'tool-call-result') return;
+        if (typeof body.callId !== 'string' || isStreamingToolResultOutput(body.output)) return;
+        const closed = this.completedRequestToolCallClosedAtMs;
+        closed.delete(body.callId);
+        closed.set(body.callId, Date.now());
+        // A decision retires on the next state write after its call closes, so a short window suffices.
+        if (closed.size > SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES) {
+            const oldest = closed.keys().next().value;
+            if (oldest !== undefined) closed.delete(oldest);
         }
     }
 
@@ -5172,6 +5202,27 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
+    /** Durable-journal failures surface in the session; the outbox owns when they are reported. */
+    private reportDurableMutationDeliveryIssue(issue: SessionMutationDeliveryIssue): void {
+        const subject = issue.mutationKind === 'agent_state_request_settlement'
+            ? 'A permission decision'
+            : 'A session update';
+        const cause = issue.reason === 'agent_state_too_large'
+            ? ' because this session\'s agent state exceeds the relay size limit'
+            : '';
+        const message = issue.disposition === 'dropped'
+            ? `${subject} could not be saved${cause} and was skipped; later messages keep syncing.`
+            : `${subject} keeps failing to save${cause}; new messages from this session may not appear until it clears.`;
+        logger.infoFile('[API] session_mutation_delivery_issue_reported', {
+            sessionId: this.sessionId,
+            mutationId: issue.mutationId,
+            mutationKind: issue.mutationKind,
+            disposition: issue.disposition,
+            reason: issue.reason,
+        });
+        this.sendSessionEvent({ type: 'message', message }, `session-mutation-issue:${issue.disposition}:${issue.mutationId}`);
+    }
+
     async sendSessionEventCommitted(
         event: SessionEventMessage,
         opts: { localId: string },
@@ -5799,35 +5850,51 @@ export class ApiSessionClient extends EventEmitter {
         const update = this.agentStateLock.inLock(async () => {
             let captured: ReturnType<typeof buildAgentStateRequestSettlement> = { v: 1, entries: [] };
             let handlerInvoked = false;
+            // Over the relay packet budget, every published plain decision is history: the write
+            // is whole-state, so re-deriving it after that retirement is the correct retry.
+            let retireAllPublishedHistory = false;
             const capture = (state: AgentState) => {
                 handlerInvoked = true;
                 const updated = retireCompletedRequestHistory(handler(state), {
-                    settledBeforeMs: this.completedRequestHistoryCutoffMs,
+                    settledBeforeMs: retireAllPublishedHistory
+                        ? Number.POSITIVE_INFINITY
+                        : this.completedRequestHistoryCutoffMs,
                     published: state,
+                    toolCallClosedAtMs: this.completedRequestToolCallClosedAtMs,
                 });
                 if (options?.retainPermissionCompletionsOnFailure) {
                     captured = buildAgentStateRequestSettlement(state, updated, { automaticHistory: true });
                 }
                 return updated;
             };
+            const write = () => updateSessionAgentStateWithAck({
+                socket: this.socket,
+                getSocket: () => this.socket,
+                sessionId: this.sessionId,
+                sessionEncryptionMode: this.sessionEncryptionMode,
+                encryptionKey: this.encryptionKey,
+                encryptionVariant: this.encryptionVariant,
+                getAgentState: () => this.agentState,
+                setAgentState: (agentState) => { this.agentState = agentState; },
+                getAgentStateVersion: () => this.agentStateVersion,
+                setAgentStateVersion: (version) => { this.agentStateVersion = version; },
+                syncSessionSnapshotFromServer: async () => {
+                    await this.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
+                },
+                handler: capture,
+            });
             try {
                 await this.waitForSessionSocketOnlineForAckWrite('update-state');
-                await updateSessionAgentStateWithAck({
-                    socket: this.socket,
-                    getSocket: () => this.socket,
-                    sessionId: this.sessionId,
-                    sessionEncryptionMode: this.sessionEncryptionMode,
-                    encryptionKey: this.encryptionKey,
-                    encryptionVariant: this.encryptionVariant,
-                    getAgentState: () => this.agentState,
-                    setAgentState: (agentState) => { this.agentState = agentState; },
-                    getAgentStateVersion: () => this.agentStateVersion,
-                    setAgentStateVersion: (version) => { this.agentStateVersion = version; },
-                    syncSessionSnapshotFromServer: async () => {
-                        await this.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
-                    },
-                    handler: capture,
-                });
+                try {
+                    await write();
+                } catch (error) {
+                    if (!isAgentStateTooLargeError(error)) throw error;
+                    retireAllPublishedHistory = true;
+                    logger.infoFile('[API] session_agent_state_history_retired_for_packet_budget', {
+                        sessionId: this.sessionId, operation: 'update-state',
+                    });
+                    await write();
+                }
             } catch (error) {
                 if (options?.retainPermissionCompletionsOnFailure) {
                     retentionAdmission = (async () => {
