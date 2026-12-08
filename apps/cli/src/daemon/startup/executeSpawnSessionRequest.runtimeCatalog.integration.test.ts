@@ -1825,6 +1825,11 @@ describe('executeSpawnSessionRequest', () => {
   it('defers managed Provider sessionDemand to a current runner bootstrap without daemon allocation', async () => {
     const events: string[] = [];
     const connectionId = ProviderConnectionIdSchema.parse('pc_managed_gateway');
+    await setAccountSnapshot({ settings: {} });
+    const projectionTransport = await import('@/session/transport/rpc/machineRpc');
+    const projectionResponse = { status: 'success' as const, agentTargetKey: 'agent:happier.agent.codex/codex', groups: [] };
+    const projectProviderModelsForAccount = vi.fn(async () => projectionResponse);
+    const machineRpc = vi.spyOn(projectionTransport, 'callExactMachineRpc').mockResolvedValue(projectionResponse);
     const providerIdentity = {
       pluginId: 'happier.provider.cliproxyapi',
       localId: 'cliproxyapi',
@@ -2058,8 +2063,11 @@ describe('executeSpawnSessionRequest', () => {
         return cleanupOnExit;
       },
     };
-    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockImplementationOnce(async () => {
+    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockImplementationOnce(async (input) => {
       events.push('provider-authorize');
+      await input.readModelProjection?.({ machineId: 'machine-a', agentTargetKey: projectionResponse.agentTargetKey,
+        mode: 'management', sourceCatalog: true,
+        providerConnection: { connectionId, expectedConnectionSecurityFingerprint: 'connection-security' } }, new AbortController().signal);
       return { ok: true, attempt: managedAttempt };
     });
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
@@ -2136,6 +2144,10 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      machineId: 'machine-a',
+      projectProviderModelsForAccount,
+      organizationPolicy: { status: 'absent' },
+      resolveManagedPurposeBindingIntent: async ({ purpose, target }) => ({ purpose, target }),
       connectedAccountRequestAuthHttpPort: 18_765,
       resolveProvidersFeatureEnabled: async () => true,
       activateSessionPurposeBindings: vi.fn((input: Parameters<ReturnType<typeof createSpawnPurposeBindingOwner>['activateSessionPurposeBindings']>[0]) => {
@@ -2170,6 +2182,9 @@ describe('executeSpawnSessionRequest', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: 'fixture launch refusal after runner handoff',
     });
+    expect(machineRpc).not.toHaveBeenCalled();
+    expect(projectProviderModelsForAccount).toHaveBeenCalledTimes(1);
+    machineRpc.mockRestore();
     expect(events).toEqual([
       'provider-authorize',
       'connected-services',

@@ -63,12 +63,16 @@ function denyClaudeCliUnavailable(errorMessage: string): ClaudeDaemonSpawnPrereq
 }
 
 export async function resolveClaudeDaemonSpawnPrerequisites(
-    _event: unknown,
+    event: unknown,
     context?: ClaudeDaemonSpawnHookContext,
 ): Promise<ClaudeDaemonSpawnPrerequisiteResult> {
     const tools = context?.tools;
     if (!tools) {
         return denyClaudeCliUnavailable('Claude daemon spawn requires the daemon tool-resolution context.');
+    }
+    const runtimeSelection = readRecord(readHookPayload(event).runtimeSelection);
+    if (runtimeSelection?.providerToolPrerequisitesAdmitted === true) {
+        return { decision: 'allow' };
     }
 
     const resolvedTool = await tools.resolveSystemTool({

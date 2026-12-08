@@ -7,6 +7,16 @@ import {
 } from './spawnHooks.js';
 
 describe('resolveClaudeDaemonSpawnPrerequisites', () => {
+    it('reuses the daemon tool lookup admitted during Provider preflight', async () => {
+        const resolveSystemTool = vi.fn(async () => ({ ok: true as const, command: 'claude', args: [] }));
+        const context = { tools: { resolveSystemTool } };
+        await expect(resolveClaudeDaemonSpawnPrerequisites({}, context)).resolves.toEqual({ decision: 'allow' });
+        await expect(resolveClaudeDaemonSpawnPrerequisites({ payload: { runtimeSelection: {
+            providerToolPrerequisitesAdmitted: true, env: { CLAUDE_CONFIG_DIR: 'materialized' },
+        } } }, context)).resolves.toEqual({ decision: 'allow' });
+        expect(resolveSystemTool).toHaveBeenCalledTimes(1);
+    });
+
     it('resolves Claude through the daemon tool-resolution context', async () => {
         const resolveSystemTool = vi.fn(async () => ({
             ok: true as const,

@@ -13,12 +13,18 @@ const agentId = `${pluginId}/${localAgentId}`;
 async function createProviderOrderingFixture(params: Readonly<{
   events: string[];
   prerequisiteEnvironments: unknown[];
+  toolAdmissions: unknown[];
 }>) {
   const createHookHandler = (eventId: 'agent.resolvePrerequisites' | 'agent.spawnEnv.augment') => async (payload: unknown): Promise<ProtocolJsonValue> => {
     params.events.push(eventId);
     if (eventId === 'agent.resolvePrerequisites') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Expected the SDK hook payload');
       const runtimeSelection = Reflect.get(payload, 'runtimeSelection');
+      params.toolAdmissions.push(
+        runtimeSelection && typeof runtimeSelection === 'object'
+          ? Reflect.get(runtimeSelection, 'providerToolPrerequisitesAdmitted')
+          : undefined,
+      );
       params.prerequisiteEnvironments.push(
         runtimeSelection && typeof runtimeSelection === 'object' && !Array.isArray(runtimeSelection)
           ? Reflect.get(runtimeSelection, 'env')
@@ -74,6 +80,7 @@ describe('resolveSpawnChildEnvironment provider authorization ordering', () => {
   it('re-runs plugin decision prerequisites with final materialized environment during composition', async () => {
     const events: string[] = [];
     const prerequisiteEnvironments: unknown[] = [];
+    const toolAdmissions: unknown[] = [];
     const resolveRuntimePrerequisites = vi.fn(async () => {
       events.push('agent-runtime-prerequisite');
       return { ok: true as const };
@@ -81,6 +88,7 @@ describe('resolveSpawnChildEnvironment provider authorization ordering', () => {
     const fixture = await createProviderOrderingFixture({
       events,
       prerequisiteEnvironments,
+      toolAdmissions,
     });
     try {
       await fixture.registry.activateContributionsOnDemand([
@@ -115,12 +123,14 @@ describe('resolveSpawnChildEnvironment provider authorization ordering', () => {
         providerBindingPrerequisitesOnly: true,
       });
       expect(prerequisite, JSON.stringify(prerequisite)).toMatchObject({ ok: true });
+      if (!prerequisite.ok) throw new Error('Expected Provider prerequisites to succeed');
       expect(events).toEqual(['agent-runtime-prerequisite', 'agent.resolvePrerequisites']);
 
       events.push('provider-authorized');
       const full = await resolveSpawnChildEnvironment({
         ...common,
         runtimePrerequisitesAlreadyResolved: true,
+        providerToolPrerequisitesAdmitted: prerequisite.providerToolPrerequisitesAdmitted,
         connectedServiceAuth: {
           env: { PI_CODING_AGENT_DIR: 'C:\\materialized\\pi-agent' },
           cleanupOnFailure: null,
@@ -139,6 +149,7 @@ describe('resolveSpawnChildEnvironment provider authorization ordering', () => {
         undefined,
         { PI_CODING_AGENT_DIR: 'C:\\materialized\\pi-agent' },
       ]);
+      expect(toolAdmissions).toEqual([undefined, true]);
       expect(resolveRuntimePrerequisites).toHaveBeenCalledTimes(1);
     } finally {
       await fixture.dispose();

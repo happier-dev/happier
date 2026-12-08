@@ -66,6 +66,12 @@ import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managed
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
+export type AdmittedProviderToolPrerequisites = (basis: Readonly<{
+  agentId: string | null;
+  registry?: ResolvedExecutablePluginRuntimeRegistry;
+  processEnv: NodeJS.ProcessEnv;
+}>) => boolean;
+
 type ResolveSpawnChildEnvironmentSuccess = {
   ok: true;
   expandedEnvironmentVariables: Record<string, string>;
@@ -75,6 +81,7 @@ type ResolveSpawnChildEnvironmentSuccess = {
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   /** Exact non-secret built-in Agent CLI launch admitted for this spawn. */
   agentCliLaunchSpec?: AgentCliLaunchSpec;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
   materializationDiagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
@@ -276,6 +283,7 @@ export async function resolveSpawnChildEnvironment(params: {
   materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
@@ -324,6 +332,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
@@ -345,10 +354,10 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     : null;
   const resolvedAgentId = normalizedResolvedAgentId
     ?? (backendTarget?.sourceKind === 'built_in' ? backendTarget.backendId : null);
-  const selectedAgentCredentialEnvironmentVariables = resolvedAgentId
-    ? params.pluginRuntimeRegistry?.contributes.agentDefinitionsById
-      .get(resolvedAgentId)?.cliMetadata?.auth.environmentVariables ?? []
-    : [];
+  const selectedAgent = resolvedAgentId
+    ? params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)
+    : undefined;
+  const selectedAgentCredentialEnvironmentVariables = selectedAgent?.cliMetadata?.auth.environmentVariables ?? [];
   const explicitResumeId = readNonBlankOpaqueIdentifier(params.options.resume);
   const runtimeDescriptorV1 = readCanonicalSpawnRuntimeSelection(params.options).runtimeDescriptorV1;
   const connectedServices = projectDaemonSpawnConnectedServices(
@@ -380,9 +389,14 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   let runtimeSelectionEnv: Record<string, string> = {};
 
   function buildRuntimeSelectionPayload() {
+    const admission = params.providerToolPrerequisitesAdmitted;
+    const providerToolPrerequisitesAdmitted = params.providerBindingContext
+      && !params.memberAgentCliLaunch
+      && admission?.({ agentId: resolvedAgentId, registry: params.pluginRuntimeRegistry, processEnv: params.processEnv });
     return {
       ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
       ...(params.providerBindingContext ? { hasExternalModelBinding: true as const } : {}),
+      ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted: true as const } : {}),
       ...(params.options.directory ? { cwd: params.options.directory, directory: params.options.directory } : {}),
       ...(Object.keys(runtimeSelectionEnv).length > 0 ? { env: runtimeSelectionEnv } : {}),
       ...(connectedServices ? { connectedServices } : {}),
@@ -399,6 +413,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   async function readPluginSpawnDecision(): Promise<Readonly<{
     allowed: boolean;
     errorMessage: string | null;
+    agentPluginAllowed?: boolean;
   }>> {
     if (!params.happyHomeDir) {
       return { allowed: true, errorMessage: null };
@@ -443,6 +458,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       return {
         allowed: true,
         errorMessage: null,
+        agentPluginAllowed: params.providerBindingPrerequisitesOnly === true
+          && !!selectedAgent?.pluginId && result.outcomes.some(outcome =>
+          outcome.pluginId === selectedAgent.pluginId && outcome.status === 'fulfilled'
+          && outcome.result !== null && typeof outcome.result === 'object'
+          && Reflect.get(outcome.result, 'decision') === 'allow'),
       };
     }
 
@@ -625,6 +645,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     || !params.runtimePrerequisitesAlreadyResolved
     || params.pluginRuntimeRegistry !== undefined
     || params.providerBindingContext !== undefined);
+  let agentPluginAllowed = false;
   if (shouldResolvePluginPrerequisites) {
     const pluginSpawnDecision = await readPluginSpawnDecision();
     if (!pluginSpawnDecision.allowed) {
@@ -638,10 +659,16 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
       };
     }
+    agentPluginAllowed = pluginSpawnDecision.agentPluginAllowed === true;
   }
 
   recordEnvironmentPhase('plugin_prerequisites');
   if (params.providerBindingPrerequisitesOnly) {
+    const providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined =
+      agentPluginAllowed && resolvedAgentId && params.pluginRuntimeRegistry
+      ? basis => basis.agentId === resolvedAgentId && basis.registry === params.pluginRuntimeRegistry
+        && basis.processEnv === params.processEnv
+      : undefined;
     return {
       ok: true,
       expandedEnvironmentVariables: extraEnv,
@@ -649,6 +676,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       unsetEnvKeys: [],
       providerEnvKeys: [],
       ...(agentCliLaunchSpec ? { agentCliLaunchSpec } : {}),
+      ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted } : {}),
       cleanupOnFailure,
       cleanupOnExit,
       ...(materializationDiagnostics ? { materializationDiagnostics } : {}),

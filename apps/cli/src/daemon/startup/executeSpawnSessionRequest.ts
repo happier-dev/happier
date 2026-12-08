@@ -223,6 +223,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     options: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     readRequesterModelProjection?: import('@/providers/spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
+    projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
     retainedTerminalRecovery?: 'adopt';
     persistedTakeoverAdmissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'getRegistration'>;
     credentials: SpawnCredentials;
@@ -828,6 +829,25 @@ export async function executeSpawnSessionRequest(
             // file, but it cannot un-create the workspace or un-activate a
             // runtime, so every refusal this owner can already establish is
             // established first.
+            const installedAccountIsCurrent = () =>
+                getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
+                && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials);
+            const { projectProviderModelsForAccount, resolveManagedPurposeBindingIntent } = params;
+            const localAdmittedProjection = !requesterRuntime && params.machineId
+                && projectProviderModelsForAccount && resolveManagedPurposeBindingIntent
+                ? {
+                    machineId: params.machineId,
+                    read: (request, signal, admittedPrimaryCredential) => projectProviderModelsForAccount(request, {
+                        getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+                        resolveManagedPurposeBindingIntent,
+                        resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection,
+                        observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
+                        admittedPrimaryCredential,
+                        signal,
+                        isCurrent: installedAccountIsCurrent,
+                    }),
+                } satisfies NonNullable<Parameters<typeof createAccountScopedProviderModelProjectionReader>[0]['localAdmittedProjection']>
+                : undefined;
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
@@ -840,8 +860,8 @@ export async function executeSpawnSessionRequest(
                         : getActiveAccountSettingsSnapshot(),
                     isCurrent: async () => requesterRuntime
                         ? await requesterRuntime.isCurrent()
-                        : getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
-                            && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials),
+                        : installedAccountIsCurrent(),
+                    localAdmittedProjection,
                 }),
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
@@ -1601,6 +1621,7 @@ export async function executeSpawnSessionRequest(
             }
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 admittedAgentCliLaunch,
+                providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
                 memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connectedServices.agentLaunchMaterials,
                     managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
                         connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath), signal: params.signal }),

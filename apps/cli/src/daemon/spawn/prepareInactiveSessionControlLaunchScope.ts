@@ -157,6 +157,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       }
     }
     const child = await prepareDaemonSpawnChildEnvironment({
+      providerToolPrerequisitesAdmitted: provider.providerToolPrerequisitesAdmitted,
       memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connected.agentLaunchMaterials,
         managedHappierBinaryPath: selectManagedHappierBinaryPath(admission.agentIsolation,
           connected.agentLaunchMaterials?.memberIdentity, admission.agentIsolation?.managedHappierBinaryPath), signal }),

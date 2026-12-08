@@ -36,7 +36,7 @@ import type {
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
-import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
+import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites } from './resolveSpawnChildEnvironment';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
@@ -48,6 +48,7 @@ type PreparedDaemonProviderLaunch = Readonly<{
     managedPurpose?: PreparedManagedPurposeLaunch;
     agentTargetKey: string | null;
     providerSessionId: string | null;
+    providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
 }>;
 
 type DaemonProviderLaunchRefusal = Readonly<{
@@ -148,6 +149,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         backendTarget: input.effectiveBackendTarget,
     };
     const providerSessionId = input.normalizedExistingSessionId || null;
+    let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
     const prepared = await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
@@ -198,6 +200,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                     onExit: providerPrerequisites.cleanupOnExit ?? (() => {}),
                 });
             }
+            if (providerPrerequisites.ok) providerToolPrerequisitesAdmitted = providerPrerequisites.providerToolPrerequisitesAdmitted;
             return providerPrerequisites.ok
                 ? { ok: true as const }
                 : {
@@ -279,5 +282,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         attempt: prepared.attempt,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,
+        providerToolPrerequisitesAdmitted,
     };
 }

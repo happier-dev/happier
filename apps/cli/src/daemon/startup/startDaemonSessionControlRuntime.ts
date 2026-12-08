@@ -4637,7 +4637,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(requesterRuntime
                   ? { requesterSessionRuntimeContext: requesterRuntime,
                       readRequesterModelProjection: createRequesterLaunchModelProjectionReader(requesterRuntime) }
-                  : {}),
+                  : { projectProviderModelsForAccount: params.projectProviderModelsForAccount }),
                 retainedTerminalRecovery,
                 credentials: spawnParams.credentials,
                 // Called at spawn time only: the managed adapter is built later in this runtime.

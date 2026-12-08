@@ -51,6 +51,7 @@ import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMa
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
+    providerToolPrerequisitesAdmitted?: import('./resolveSpawnChildEnvironment').AdmittedProviderToolPrerequisites;
     memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
@@ -115,6 +116,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         memberAgentCliLaunch: input.memberAgentCliLaunch,
         // A member's executable is admitted in its own native scope.
         admittedAgentCliLaunch: input.memberAgentCliLaunch ? undefined : input.admittedAgentCliLaunch,
+        providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,
         savedSecretOperationContext: input.savedSecretOperationContext,
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
