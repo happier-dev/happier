@@ -10,6 +10,8 @@ import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol
 import { isMachineSetupCombinedActionIdV1, isOrdinaryMachineSetupNativeActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isManagedControllerCodecActionV1, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
@@ -84,6 +86,13 @@ export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<boolean>;
+
+function isQuotaRefreshPreparation(input: Parameters<CliMachineActionCall>[0]): boolean {
+  if (input.method !== CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return false;
+  const parsed = ConnectedAccountControlCommandRequestSchema.safeParse(input.request);
+  return parsed.success && parsed.data.machineId === input.machineId
+    && parsed.data.command.operation === 'describeService' && parsed.data.command.requiredOperation === 'quota_refresh';
+}
 
 export function createCliMachineActionServerScopeCurrent(
   params: Pick<CliActionDepsParams, 'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'machineActionDirectTargetTransport'>,
@@ -335,12 +344,20 @@ export function createCliMachineActionTransport(
     const effectSpec = input.effectActionId ? ActionIdSchema.safeParse(input.effectActionId) : undefined;
     const guardUndoWayBack = managedBinding?.actionId === 'machines.guard.activity.undo' && effectSpec?.success === true
       && effectSpec.data !== managedBinding.actionId && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
+    // The quota refresh Action runs its capability check on the receiving daemon.
+    // Only this command belongs to the admitted root; the generic control RPC
+    // remains on authenticated custodian ingress for other commands.
+    const admittedQuotaRefreshPreparation = managedBinding?.actionId === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1
+      && managedBinding.accountId === managedBinding.custodianAccountId
+      && managedBinding.target.kind === 'machine' && managedBinding.target.machineId === input.machineId
+      && isQuotaRefreshPreparation(input);
     const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
+        : admittedMoveStatusRead || admittedQuotaRefreshPreparation
+          || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
     // a self-RPC would lose that private receiver authority. A foreign requester

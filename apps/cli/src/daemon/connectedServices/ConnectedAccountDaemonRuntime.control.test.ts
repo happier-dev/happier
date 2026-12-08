@@ -3,7 +3,16 @@ import {
   assertConnectedAccountOperationTransportV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
+import { registerMachineConnectedAccountRpcHandlers } from '@/api/machine/rpcHandlers.connectedAccounts';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
@@ -1310,6 +1319,12 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       revision: 'configuration-6',
       values: { endpoint: 'https://stale.example.test' },
     });
+    deleteCredential.mockClear();
+    await expect(runtime.control({
+      operation: 'revokeAccount', account, cleanupGroupReferences: true,
+      remoteOnlyForErasure: true,
+    })).resolves.toEqual({ status: 'remoteOnly', account, remoteStatus: 'remoteUnsupported' });
+    expect(deleteCredential).not.toHaveBeenCalled();
     await expect(runtime.control({
       operation: 'revokeAccount',
       account,
@@ -1529,6 +1544,46 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         }
         expect(activations).toEqual([service.localId]);
       } finally {
+        daemon.dispose();
+      }
+    });
+
+    it('reuses the receiving Account admission only for its own quota refresh preparation', async () => {
+      const { daemon } = createDaemonOverRealRegistry({ published: true, quota: true, generationCurrent: () => true });
+      const machineId = 'installed-machine';
+      const installationId = 'installed-revision';
+      const actionId = 'connectedServices.quota.refresh';
+      const target = { kind: 'machine' as const, machineId };
+      const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32),
+        encryptionVariant: 'dataKey', logger: () => {} });
+      registerMachineConnectedAccountRpcHandlers({ machineId, rpcHandlerManager: rpc, getRuntime: () => daemon });
+      // The Home socket boundary cannot spend the root's Action admission as a new control RPC proof.
+      const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new RpcError('Forbidden', 'RPC_FORBIDDEN'));
+      const transport = createCliMachineActionTransport({
+        credentials: { token: 'installed-credential', encryption: null, credentialProvenance: 'stored_session' },
+        serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid',
+        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: new Uint8Array(64),
+        machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+      });
+      const call = (actorAccountId: string, command: Readonly<Record<string, unknown>>) => {
+        const machineAdmission = { actorAccountId, custodianAccountId: 'owner', machineId, installationId,
+          role: 'manage' as const, encryptionMode: 'e2ee' as const };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'receiving-admission',
+          binding: { accountId: actorAccountId, custodianAccountId: 'owner', principalId: 'api-principal', credentialId: 'api-token', grant: API_TOKEN_FULL_GRANT_V1,
+            accountEncryptionMode: 'e2ee', machineId, installationId, actionId, requestId: 'quota-refresh', target,
+            serverIdentityId: 'home-identity', requestEnvelopeDigest: 'a'.repeat(43) } });
+        const context = { surface: 'api', authority: 'account_automation', serverId: 'home', actionRequestId: 'quota-refresh',
+          machineAdmission, externalActionExecutionAuthorization: authorization, externalActionTarget: target } satisfies RpcActionExecutorContext;
+        return transport.callMachineAction({ machineId, serverId: 'home', method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+          effectActionId: actionId, request: { v: 1, machineId, command }, context, exactMachine: true });
+      };
+      const description = { operation: 'describeService', service, requiredOperation: 'quota_refresh' };
+      try {
+        await expect(call('owner', description)).resolves.toMatchObject({ status: 'described', service, operationTransport: { kind: 'v4' } });
+        await expect(call('another-person', description)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+        await expect(call('owner', { operation: 'listPendingAttempts', service })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+      } finally {
+        home.mockRestore();
         daemon.dispose();
       }
     });

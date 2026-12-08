@@ -15,6 +15,7 @@ export const CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1 = 'connectedServices.
 export const CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 = 'connectedServices.accounts.list' as const;
 
 export const CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 = 'connectedServices.quota.get' as const;
+export const CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 = 'connectedServices.quota.refresh' as const;
 export const CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 = 'connectedServices.catalog.list' as const;
 
 /** Closed configuration vocabulary, independent of payload and Account encryption schemas. */
@@ -45,7 +46,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   'connectedServices.pools.reorder',
   'connectedServices.pools.default.set',
   'connectedServices.quota.reset',
-  'connectedServices.quota.refresh',
+  CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1,
   CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1,
   'connectedServices.pools.selection.get',
   'connectedServices.identityPrivacy.set',
