@@ -32,7 +32,8 @@ afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTes
 
 function createRuntime(happyHomeDir: string, pluginId: string,
   reconcileConnectedAccountPurposePublication?: Parameters<typeof createDaemonPluginRuntimeOwner>[0]['reconcileConnectedAccountPurposePublication'],
-  invalidateProjection?: () => void) {
+  invalidateProjection?: () => void,
+  runtimeOptions: Pick<Parameters<typeof createDaemonPluginRuntimeOwner>[0], 'accountStorageDependencies' | 'awaitInitialRuntimeActivation'> = {}) {
   const reloadController = createPluginReloadController({
     happyHomeDir,
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({
@@ -45,6 +46,7 @@ function createRuntime(happyHomeDir: string, pluginId: string,
     reloadController,
     resolveCurrentMachineId: () => 'machine-development-lifecycle',
     connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
+    ...runtimeOptions,
     ...(reconcileConnectedAccountPurposePublication ? { reconcileConnectedAccountPurposePublication } : {}),
     ...(invalidateProjection ? {
       onDurableRegistryApplied: invalidateProjection,
@@ -457,6 +459,98 @@ it.each([
     await expect(runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
       pluginId, localId: 'identity', input: {}, surface: 'cli',
     })).resolves.toMatchObject({ status: 'executed', value: { revision: sourceChanged ? 2 : 1 } });
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('carries selected Resource Account storage through development adoption and first publication after restart', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-resource-selection-')));
+  const pluginId = 'acme.development-resource-selection';
+  const peerPluginId = 'acme.development-resource-selection-peer';
+  const entryPath = join(root, 'plugin.ts');
+  const peerEntryPath = join(root, 'peer.ts');
+  const observedPath = join(root, 'resource-observation.json');
+  const storageRequest = {
+    id: 'resource-storage', capability: 'storage.account', reason: 'Read Account-scoped Resource state',
+    scope: { enabled: true },
+  } as const;
+  const accountStorageDependencies = {
+    readCredentials: async () => null,
+    resolveAccountScopeKey: () => 'development-resource-account',
+  };
+  let runtime = createRuntime(root, pluginId, undefined, undefined, { accountStorageDependencies });
+  const readAndWatch = async (subscriptionId: string) => {
+    const active = runtime.reloadController.getState().activeRegistry!;
+    const expectedCallerOccurrenceId = runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId);
+    expect(expectedCallerOccurrenceId).toBeTruthy();
+    const request = { expectedCallerOccurrenceId: expectedCallerOccurrenceId!, callerPluginId: pluginId, resourceId: 'status' };
+    const resource = await active.readUiResource!(request);
+    expect.soft(JSON.parse(new TextDecoder().decode(resource.bytes)), subscriptionId).toEqual({ storageAvailable: true });
+    await expect(active.openUiResourceWatch!({ ...request, subscriptionId })).resolves.toMatchObject({ subscriptionId });
+    expect.soft(JSON.parse(await readFile(observedPath, 'utf8')), subscriptionId).toBe(true);
+    active.closeUiResourceWatch!({ callerPluginId: pluginId, subscriptionId });
+  };
+  try {
+    await writeFile(entryPath, [
+      "import { writeFile } from 'node:fs/promises';",
+      `export const manifest = ${JSON.stringify(createPluginManifestV2Fixture({
+        id: pluginId, entrypoints: undefined, hostAccess: { required: [], optional: [storageRequest] },
+        contributes: { resources: [{
+          id: 'status', source: 'dynamic', kind: 'config', contentType: 'application/json', hostAccess: [storageRequest.id],
+        }] },
+      }))};`,
+      "export function activate(api) { api.resources.registerDynamicResource('status', {",
+      '  read: ({ accountStorage }) => JSON.stringify({ storageAvailable: accountStorage !== undefined }),',
+      '  async observe(_invalidate, { accountStorage }) {',
+      `    await writeFile(${JSON.stringify(observedPath)}, JSON.stringify(accountStorage !== undefined));`,
+      '    return { dispose() {} };',
+      '  },',
+      '}); }',
+    ].join('\n'));
+    const initial = await runtime.reloadController.acquireRuntimeRegistry();
+    await initial.release();
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const [pending] = (await runtime.owner.changeService.listPendingPluginChanges()).changes;
+    expect(pending).toBeDefined();
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending!.pendingChangeId, decision: 'installAndTrust',
+      optionalSelections: [{ accessId: storageRequest.id, selected: true }],
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    const installed = await createPluginRegistryStateStore({ happyHomeDir: root }).read();
+    expect(installed.plugins[pluginId]?.install.optionalAccess).toEqual([
+      expect.objectContaining({ pluginId, accessId: storageRequest.id, capability: storageRequest.capability }),
+    ]);
+    await readAndWatch('adopted-development');
+
+    await writeFile(peerEntryPath, [
+      `export const manifest = ${JSON.stringify(createPluginManifestV2Fixture({ id: peerPluginId, entrypoints: undefined }))};`,
+      'export function activate() {}',
+    ].join('\n'));
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: peerEntryPath });
+    const [peerReview] = (await runtime.owner.changeService.listPendingPluginChanges()).changes;
+    expect(peerReview).toBeDefined();
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: peerReview!.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId: peerPluginId });
+    await readAndWatch('after-peer-adoption');
+    await expect(runtime.owner.changeService.controlPluginDevelopment!({ kind: 'unregisterExplicit', rootPath: peerEntryPath }))
+      .resolves.toMatchObject({ kind: 'status' });
+    expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(peerPluginId)).toBeNull();
+    await readAndWatch('after-peer-removal');
+
+    await runtime.dispose();
+    await rm(observedPath);
+    runtime = createRuntime(root, pluginId, undefined, undefined, {
+      accountStorageDependencies,
+      awaitInitialRuntimeActivation: async () => {
+        const firstRegistry = runtime.reloadController.getState().activeRegistry!;
+        expect.soft(firstRegistry.resolveOptionalAccess?.(pluginId)).toEqual(installed.plugins[pluginId]!.install.optionalAccess);
+      },
+    });
+    await runtime.owner.initialize();
+    await readAndWatch('restarted-development');
   } finally {
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });

@@ -7,6 +7,7 @@ import {
   createLocalPathPluginDistributionIdentity,
   createPluginTrustRecord,
 } from '../install/trustIdentity';
+import type { PluginAccessSelection } from '../install/accessScopeRegistry';
 import { ensurePluginStoreDirectories, PLUGIN_MANIFEST_RELATIVE_PATH } from '../paths';
 import { PluginStateFileV1Schema, PluginStateRecordSchema } from '../state';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
@@ -104,6 +105,7 @@ export async function seedCurrentLocalPathPluginFixture(input: Readonly<{
   manifestVersion: string;
   devWatch?: boolean;
   includeAvailability?: boolean;
+  optionalAccess?: readonly PluginAccessSelection[];
   /** Publish a fresh physical generation for an already-installed fixture. */
   replaceExisting?: boolean;
 }>): Promise<void> {
@@ -166,7 +168,7 @@ export async function seedCurrentLocalPathPluginFixture(input: Readonly<{
       installedPath: prepared.rootPath,
       trust,
       updatePolicy: 'allowed',
-      optionalAccess: [],
+      optionalAccess: [...(input.optionalAccess ?? [])],
     },
     state: {
       enabled: true,
@@ -199,7 +201,7 @@ export async function seedCurrentLocalPathPluginFixture(input: Readonly<{
           distribution,
         },
         updatePolicy: 'allowed',
-        optionalAccess: [],
+        optionalAccess: [...(input.optionalAccess ?? [])],
       },
     },
     runtimeCatalog,

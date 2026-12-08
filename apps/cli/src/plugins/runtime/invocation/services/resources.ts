@@ -21,8 +21,7 @@ import {
     resolvePluginResourcePath,
 } from '@/plugins/projection/resources/package/resolve';
 import { logger } from '@/ui/logger';
-import type { ResolvedManifestHostAccessRequest } from '@/plugins/runtime/hostAccess/manifestRequests';
-import type { ResolvePluginResourceAccountStorage } from '@/plugins/runtime/hostAccess/resolve';
+import type { PluginResourceHostAccessRequest, ResolvePluginResourceAccountStorage } from '@/plugins/runtime/hostAccess/resolve';
 import {
     getActiveAccountSettingsSnapshotLifetimeToken,
     subscribeActiveAccountSettingsKeys,
@@ -184,7 +183,7 @@ type AdmittedDynamicResource = {
     readonly maxBytes: number;
     readonly scope: PluginDynamicResourceScopeV1;
     readonly occurrenceId: string;
-    readonly hostAccessRequests: readonly ResolvedManifestHostAccessRequest[];
+    readonly hostAccessRequests: readonly PluginResourceHostAccessRequest[];
     readonly runtime: PluginDynamicResourceRuntime;
     /** Cold runtime registrations are prepared by the existing activation owner. */
     readonly prepareRuntime?: () => Promise<void>;
@@ -287,7 +286,7 @@ type DynamicResourceRuntimeBinding = Readonly<{
 export type StableDynamicPluginResourceProducer = Readonly<{
     pluginId: string;
     localId: string;
-    hostAccessRequests?: readonly ResolvedManifestHostAccessRequest[];
+    hostAccessRequests?: readonly PluginResourceHostAccessRequest[];
     runtime: PluginDynamicResourceRuntime;
     /** Omission retains eager admission for an already-applied producer. */
     prepareRuntime?: () => Promise<void>;
@@ -380,7 +379,7 @@ type ResourceDemandHost = Readonly<{
     bindDynamicResourceCustody?(binding: Parameters<BindDynamicResourceActions>[0] & Readonly<{
         requesterAccountId: string;
         requesterContext?: PluginResourceRequesterContext;
-        hostAccessRequests: readonly ResolvedManifestHostAccessRequest[];
+        hostAccessRequests: readonly PluginResourceHostAccessRequest[];
     }>): DynamicResourceCustody | undefined | Promise<DynamicResourceCustody | undefined>;
     invokeDemand?(input: PluginResourceDemandInvocation): Promise<JsonValue>;
 }>;

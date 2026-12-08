@@ -9,6 +9,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { readGeneratedPluginUiArtifactsManifest } from '@/plugins/install/ui/generatedArtifacts';
 import {
+  createPluginOptionalAccessResolver,
   readPreparedImmutablePluginGeneration,
   type CurrentCommittedPluginGeneration,
 } from '@/plugins/store/registry/generationStore';
@@ -167,6 +168,7 @@ async function createCandidateGenerationAuthority(params: Readonly<{
     commit: null,
     generations,
     rejectedGenerations: new Map(),
+    resolveOptionalAccess: createPluginOptionalAccessResolver(params.candidate.installationState.plugins),
     isCurrent: async () => params.isValid(),
   });
 }
@@ -386,6 +388,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             commit: null,
             generations: new Map(),
             rejectedGenerations: new Map(),
+            resolveOptionalAccess: developmentCandidate?.installationState
+              ? createPluginOptionalAccessResolver(developmentCandidate.installationState.plugins)
+              : activeRegistry?.resolveOptionalAccess,
             isCurrent: async () => valid,
           })
         : await createCandidateGenerationAuthority({

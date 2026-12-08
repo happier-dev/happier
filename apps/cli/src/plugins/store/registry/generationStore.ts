@@ -32,7 +32,7 @@ import {
   pluginSourceProvenanceForDistribution,
   PluginSourceProvenanceSchema,
 } from '@/plugins/manifest/sourceProvenance';
-import { PluginAccessSelectionSchema } from '../install/accessScopeRegistry';
+import { PluginAccessSelectionSchema, type PluginAccessSelection } from '../install/accessScopeRegistry';
 import {
   AlgorithmQualifiedIntegritySchema,
   PluginDistributionIdentitySchema,
@@ -1037,6 +1037,14 @@ export type RejectedCommittedPluginGeneration = Readonly<{
   cause?: PluginModuleFailureCause;
 }>;
 
+/** Select from the admitted installation state, including sources without immutable generations. */
+export function createPluginOptionalAccessResolver(
+  installations: PluginInstallationStateRevision['plugins'] | undefined,
+): (pluginId: string) => readonly PluginAccessSelection[] {
+  const empty = Object.freeze([]);
+  return (pluginId) => installations?.[pluginId]?.optionalAccess ?? empty;
+}
+
 export async function readCurrentCommittedPluginGenerations(
   paths: PluginStorePaths,
   options?: Readonly<{
@@ -1046,6 +1054,7 @@ export async function readCurrentCommittedPluginGenerations(
   commit: PluginRegistryCommitRecord | null;
   generations: ReadonlyMap<string, CurrentCommittedPluginGeneration>;
   rejectedGenerations: ReadonlyMap<string, RejectedCommittedPluginGeneration>;
+  resolveOptionalAccess?: ReturnType<typeof createPluginOptionalAccessResolver>;
   /**
    * Reads only the current durable execution selection for one plugin. It does
    * not re-admit or re-hash generation bytes; retained runtimes use it to apply
@@ -1139,6 +1148,7 @@ export async function readCurrentCommittedPluginGenerations(
     commit,
     generations,
     rejectedGenerations,
+    resolveOptionalAccess: createPluginOptionalAccessResolver(installationState?.plugins),
     async readCurrentExecutionSelection(
       pluginId: string,
     ): Promise<CurrentPluginExecutionSelection | null> {

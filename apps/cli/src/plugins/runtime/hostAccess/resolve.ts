@@ -10,6 +10,7 @@ import {
     type PluginAccountStorageRequester,
     type StablePluginAccountStorageHost,
 } from '@/plugins/runtime/context/storage';
+import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
 import type { ResolvedTargetAction } from '../invocation/actionExecutor';
 import {
     createUnavailablePluginInvocationServiceBinding,
@@ -19,6 +20,7 @@ import type {
     PluginInvocationServiceBinding,
 } from '../invocation/services/types';
 import type { TargetActionHostAccessDecision } from '../policy/evaluate';
+import { isPluginHostAccessRequestAuthorizedBySelection } from './resourceSelection';
 
 export type TargetActionHostAccessRequest = Readonly<{
     request: PluginHostAccessRequestV2;
@@ -69,11 +71,28 @@ export type ResolvePluginInvocationHostPolicy = (
     context: TargetActionHostBindingContext,
 ) => PluginInvocationHostPolicy;
 
+export type PluginResourceHostAccessRequest = TargetActionHostAccessRequest & Readonly<{
+    optionalSelected?: true;
+}>;
+
+/** Capture installation consent with the Resource declaration before its callbacks run. */
+export function projectPluginResourceHostAccessSelections(
+    pluginId: string,
+    hostAccessRequests: readonly TargetActionHostAccessRequest[],
+    optionalAccess: readonly PluginAccessSelection[],
+): readonly PluginResourceHostAccessRequest[] {
+    if (optionalAccess.length === 0 || hostAccessRequests.length === 0) return hostAccessRequests;
+    return Object.freeze(hostAccessRequests.map(request =>
+        !request.required && isPluginHostAccessRequestAuthorizedBySelection({ pluginId, ...request, optionalAccess })
+            ? Object.freeze({ ...request, optionalSelected: true as const })
+            : request));
+}
+
 export type ResolvePluginResourceAccountStorage = (input: Readonly<{
     pluginId: string;
     resourceId: string;
     occurrenceId: string;
-    hostAccessRequests: readonly TargetActionHostAccessRequest[];
+    hostAccessRequests: readonly PluginResourceHostAccessRequest[];
     requester?: PluginAccountStorageRequester;
     signal: AbortSignal;
     isOccurrenceCurrent(): boolean | Promise<boolean>;
@@ -83,7 +102,7 @@ export function createPluginResourceAccountStorageResolver(params: Readonly<{
     accountStorage?: StablePluginAccountStorageHost;
 }>): ResolvePluginResourceAccountStorage {
     return (input) => {
-        if (input.hostAccessRequests.length === 0) return undefined;
+        if (!input.hostAccessRequests.some(request => request.required || request.optionalSelected)) return undefined;
         const currentness = input.isOccurrenceCurrent();
         if (input.signal.aborted || currentness === false) {
             throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin occurrenceId is stale' });

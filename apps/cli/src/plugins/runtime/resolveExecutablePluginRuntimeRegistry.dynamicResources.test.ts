@@ -30,6 +30,7 @@ import * as persistence from '@/persistence';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createSelectedPluginOptionalAccess } from '@/plugins/daemon/optionalAccessSelections';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import {
     createResolvedContributionRegistry,
@@ -77,6 +78,12 @@ const BUNDLED_CHANNELS_PLUGIN_ID = 'happier.channels';
 const CHANNELS_PLUGIN_ID = BUNDLED_CHANNELS_PLUGIN_ID;
 const CHANNELS_PROVIDER_FIXTURE_ID = 'acme.channel.resource-test';
 const FIXTURE_HAPPIER_ENGINE = '^0.3.0';
+const RESOURCE_ACCOUNT_STORAGE_REQUEST = {
+    id: 'account-storage',
+    capability: 'storage.account',
+    reason: 'Read Account-scoped Resource state',
+    scope: { enabled: true },
+} as const;
 const REQUESTER_COLLECTION = {
     id: 'mounted-connections',
     schemaVersion: 1,
@@ -138,6 +145,7 @@ declare global {
 
 async function seedFixture(options: Readonly<{
     accountStorage?: boolean;
+    optionalAccountStorage?: 'selected' | 'unselected';
     registerDynamicProducer?: boolean;
     sessionScoped?: boolean;
     inputType?: boolean;
@@ -163,17 +171,10 @@ async function seedFixture(options: Readonly<{
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         ...(options.dormantAction ? {} : { activation: { events: [{ kind: 'startup' }] } }),
-        hostAccess: options.accountStorage
-            ? {
-                required: [{
-                    id: 'account-storage',
-                    capability: 'storage.account',
-                    reason: 'Read Account-scoped Resource state',
-                    scope: { enabled: true },
-                }],
-                optional: [],
-            }
-            : { required: [], optional: [] },
+        hostAccess: {
+            required: options.accountStorage ? [RESOURCE_ACCOUNT_STORAGE_REQUEST] : [],
+            optional: options.optionalAccountStorage ? [RESOURCE_ACCOUNT_STORAGE_REQUEST] : [],
+        },
         contributes: {
             ...(options.requesterCollection ? { accountCollections: [REQUESTER_COLLECTION] } : {}),
             ...(options.dormantAction ? { actions: [{
@@ -202,7 +203,9 @@ async function seedFixture(options: Readonly<{
                     kind: 'config',
                     contentType: 'application/json',
                     ...(options.contextProducer ? { scope: 'surface' } : options.sessionScoped ? { scope: 'session' } : {}),
-                    ...(options.accountStorage ? { hostAccess: ['account-storage'] } : {}),
+                    ...(options.accountStorage || options.optionalAccountStorage
+                        ? { hostAccess: [RESOURCE_ACCOUNT_STORAGE_REQUEST.id] }
+                        : {}),
                 },
             ],
         },
@@ -217,7 +220,7 @@ async function seedFixture(options: Readonly<{
         : `${options.admissionFailure || options.contextProducer ? "import { PluginError } from '@happier-dev/plugin-sdk';" : ''}
         export function activate(api) {
         ${options.activationFailure ? "throw new Error('Resource fixture activation refused');" : ''}
-        const usesAccountStorage = ${options.accountStorage === true ? 'true' : 'false'};
+        const usesAccountStorage = ${Boolean(options.accountStorage || options.optionalAccountStorage)};
         const registersDynamicResource = ${options.registerDynamicProducer !== false ? 'true' : 'false'};
         const sessionScoped = ${options.sessionScoped === true ? 'true' : 'false'};
         const listeners = new Set();
@@ -251,7 +254,7 @@ async function seedFixture(options: Readonly<{
                     })
                     : usesAccountStorage
                         ? (async () => {
-                            const entry = await options.accountStorage.kv.get('status');
+                            const entry = await options.accountStorage?.kv.get('status');
                             return JSON.stringify({
                                 account: entry && 'value' in entry ? entry.value : null,
                             });
@@ -297,6 +300,17 @@ async function seedFixture(options: Readonly<{
         pluginRoot,
         pluginId: PLUGIN_ID,
         manifestVersion: '1.0.0',
+        ...(options.optionalAccountStorage ? {
+            optionalAccess: createSelectedPluginOptionalAccess({
+                pluginId: PLUGIN_ID,
+                declarations: [RESOURCE_ACCOUNT_STORAGE_REQUEST],
+                decisions: [{
+                    accessId: RESOURCE_ACCOUNT_STORAGE_REQUEST.id,
+                    selected: options.optionalAccountStorage === 'selected',
+                }],
+                selectedAtMs: 1,
+            }),
+        } : {}),
     });
     return Object.freeze({ happyHomeDir, pluginRoot });
 }
@@ -1006,8 +1020,14 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
 
-    it('joins manifest HostAccess to the real Resource callbacks without a general invocation context', async () => {
-        const { happyHomeDir, pluginRoot } = await seedFixture({ accountStorage: true });
+    it.each([
+        { access: 'required', storageAvailable: true },
+        { access: 'selected', storageAvailable: true },
+        { access: 'unselected', storageAvailable: false },
+    ] as const)('binds Account storage for $access Resource HostAccess', async ({ access, storageAvailable }) => {
+        const { happyHomeDir, pluginRoot } = await seedFixture(access === 'required'
+            ? { accountStorage: true }
+            : { optionalAccountStorage: access });
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         const accountDataRequests: string[] = [];
         const currentAccountChecks: string[] = [];
@@ -1068,7 +1088,9 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 callerPluginId: PLUGIN_ID,
                 resourceId: 'live-status',
             });
-            expect(new TextDecoder().decode(read?.bytes)).toEqual(JSON.stringify({ account: 'ready' }));
+            expect.soft(new TextDecoder().decode(read?.bytes)).toEqual(JSON.stringify({
+                account: storageAvailable ? 'ready' : null,
+            }));
             const opened = await runtime.openUiResourceWatch?.({
                 expectedCallerOccurrenceId,
                 callerPluginId: PLUGIN_ID,
@@ -1076,13 +1098,15 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 resourceId: 'live-status',
             });
             expect(opened).toMatchObject({ subscriptionId: 'account-surface' });
-            expect(control().observedAccountStorage).toBe(true);
-            expect(resolveAccountEncryptionCurrentness).toHaveBeenCalled();
-            expect(accountDataRequests).not.toHaveLength(0);
-            expect(accountDataRequests).toEqual(accountDataRequests.filter(
-                (url) => url.includes('/v1/account/plugin-storage/'),
-            ));
-            expect(currentAccountChecks).toEqual(expect.arrayContaining(['resource-account-token']));
+            expect.soft(control().observedAccountStorage).toBe(storageAvailable);
+            if (storageAvailable) {
+                expect(resolveAccountEncryptionCurrentness).toHaveBeenCalled();
+                expect(accountDataRequests).not.toHaveLength(0);
+                expect(accountDataRequests.every((url) => url.includes('/v1/account/plugin-storage/'))).toBe(true);
+                expect(currentAccountChecks).toContain('resource-account-token');
+            } else {
+                expect(accountDataRequests).toEqual([]);
+            }
         } finally {
             delete globalThis.__HAPPIER_LIVE_RESOURCE_FIXTURE__;
             await runtime?.dispose();

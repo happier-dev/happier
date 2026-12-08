@@ -206,6 +206,7 @@ export type PluginDevelopmentRuntimeCandidate = Readonly<{
     pluginId: string;
     /** The installation owner supplies this before preparing a first adoption. */
     materializationId?: string;
+    installationState?: PluginInstallationStateRevision;
     manifest: CanonicalPluginManifest;
     sourceAuthority: Extract<PluginRuntimeSourceAuthority, DevelopmentPluginSourceCustody>;
     preparedActivationGraph: PreparedPluginDevelopmentActivationGraph;
@@ -1539,7 +1540,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     trust: PluginTrustRecord;
     updatePolicy: PluginUpdatePolicyV1;
     optionalAccess: readonly PluginAccessSelection[];
-    prepareRuntime?: (materializationId: string) => Promise<PreparedPluginRegistryRuntime>;
+    prepareRuntime?: (
+      materializationId: string,
+      installationState: PluginInstallationStateRevision,
+    ) => Promise<PreparedPluginRegistryRuntime>;
     installReviewPrincipalDigest?: PluginInstallReviewPrincipalDigest;
     installReviewPrincipalPresentation?: PluginInstallReviewPrincipalPresentationV1;
   }>): Promise<PluginRegistryStateMutationResult | null> {
@@ -1640,6 +1644,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       // persist. First development adoption has no incumbent runtime ID to inherit.
       const preparedRuntime = await input.prepareRuntime?.(
         revision.plugins[input.pluginId]!.materializationId!,
+        revision,
       );
       let committed: PluginRegistryTransactionResult;
       try {

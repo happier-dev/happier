@@ -296,7 +296,7 @@ import {
     resolveManifestHostAccessRequestsForQualifiedContribution,
     resolvePluginManifestHostAccessRequests,
 } from './hostAccess/manifestRequests';
-import { createPluginResourceAccountStorageResolver } from './hostAccess/resolve';
+import { createPluginResourceAccountStorageResolver, projectPluginResourceHostAccessSelections } from './hostAccess/resolve';
 import type { StablePluginConnectedAccountsOwner } from './invocation/services/connectedAccounts';
 import type { StablePluginNotificationsOwner } from './invocation/services/notifications';
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -771,9 +771,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             isolateInvalidInstalledGenerations: true,
         },
     );
-    const resolveOptionalAccess = (pluginId: string) =>
-        committed?.generations.get(pluginId)?.installation?.optionalAccess
-            ?? Object.freeze([]);
+    const resolveOptionalAccess = committed?.resolveOptionalAccess ?? ((pluginId: string) =>
+        committed?.generations.get(pluginId)?.installation?.optionalAccess ?? Object.freeze([]));
     const committedImmutableGenerationIdsByPluginId = new Map(
         [...(committed?.generations.entries() ?? [])].map(([pluginId, admitted]) => [
             pluginId,
@@ -1430,13 +1429,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
             },
             observe(invalidate, options) { return readRegisteredRuntime().observe(invalidate, options); },
         };
+        const hostAccessRequests = resolveManifestHostAccessRequests({
+            manifest: target.manifest, pluginId,
+            contribution: { family: 'resources', localId },
+            requestIds: resource.definition.hostAccess,
+        });
         return [Object.freeze({
             pluginId, localId,
-            hostAccessRequests: resolveManifestHostAccessRequests({
-                manifest: target.manifest, pluginId,
-                contribution: { family: 'resources', localId },
-                requestIds: resource.definition.hostAccess,
-            }),
+            hostAccessRequests: projectPluginResourceHostAccessSelections(
+                pluginId, hostAccessRequests, resolveOptionalAccess(pluginId),
+            ),
             // Activation facts also include unavailable plugins. Resolve at
             // the Resource callback boundary so admission can contain the
             // failure and preserve activation's plugin-scoped diagnostic.

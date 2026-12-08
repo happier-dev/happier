@@ -536,9 +536,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         trust: candidate.trust,
         updatePolicy: candidate.updatePolicy,
         optionalAccess,
-        prepareRuntime: async (materializationId) => {
+        prepareRuntime: async (materializationId, installationState) => {
           const prepared = await prepareDevelopment({
-            ...candidate, materializationId,
+            ...candidate, materializationId, installationState,
           });
           // Reject a failed author update before committing its authority;
           // healthy peers and the incumbent remain available.
