@@ -11,7 +11,7 @@ import { t } from '@/text';
 const PUBLIC_NAME_MAX = 48;
 const ProfileSchema = z.object({ publicName: z.nullable(z.string()) });
 
-type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed';
+type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed' | 'withdrawFailed';
 
 /**
  * Whether this supporter appears in the credits and on the public supporters wall, and under what
@@ -60,17 +60,22 @@ export function SupporterCreditsRow() {
   const write = React.useCallback(
     async (publicName: string | null) => {
       setStatus('saving');
+      const failure = publicName === null ? 'withdrawFailed' : 'failed';
       try {
         const result = await actions.execute(
           'supporter.profile.update',
           { publicName, publicLink: null },
           { surface: 'ui' },
         );
-        if (!result.ok) return setStatus('failed');
+        if (!result.ok) return setStatus(failure);
         setSaved(publicName);
+        if (publicName === null) {
+          setEnabled(false);
+          setName('');
+        }
         setStatus('saved');
       } catch {
-        setStatus('failed');
+        setStatus(failure);
       }
     },
     [actions],
@@ -78,12 +83,13 @@ export function SupporterCreditsRow() {
 
   const toggle = React.useCallback(
     (on: boolean) => {
+      if (!on && saved != null) {
+        void write(null);
+        return;
+      }
       setEnabled(on);
       setStatus('idle');
-      if (on) return;
-      setName('');
-      // Off takes the name (and any old link) down; nothing to take down if no name was saved.
-      if (saved != null) void write(null);
+      if (!on) setName('');
     },
     [saved, write],
   );
@@ -112,7 +118,9 @@ export function SupporterCreditsRow() {
         subtitle={
           loadFailed
             ? t('planSurface.creditsOptInLoadFailed')
-            : t('planSurface.creditsOptInSubtitle')
+            : status === 'withdrawFailed'
+              ? t('planSurface.creditsOptInSaveFailed')
+              : t('planSurface.creditsOptInSubtitle')
         }
         subtitleLines={0}
         showChevron={false}

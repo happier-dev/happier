@@ -6,6 +6,7 @@ import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -21,6 +22,42 @@ const flush = () => act(async () => { await new Promise((resolve) => setTimeout(
 describe('SupporterCreditsRow', () => {
     beforeEach(async () => { await homes.reset(); });
     afterEach(() => standardCleanup());
+
+    it('keeps the public name visible when withdrawal fails and lets the supporter retry', async () => {
+        const accountId = 'supporter-account';
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: 'https://supporter-home.test', accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ serverId, accountId });
+        let publicName: string | null = 'Ada Lovelace';
+        let fail = true;
+        homes.answer(serverId, '/v1/account/supporter', { select: () => ({ body: {
+            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName },
+        } }) });
+        homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: () => {
+            if (fail) return { status: 503, body: { error: 'unavailable' } };
+            publicName = null;
+            return { body: { ok: true } };
+        } });
+        const screen = await renderScreen(<SupporterCreditsRow />);
+        const toggle = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function');
+        await vi.waitFor(() => expect(toggle().props.value).toBe(true));
+
+        await act(async () => { toggle().props.onValueChange(false); });
+        await flush();
+        expect(publicName).toBe('Ada Lovelace');
+        expect(toggle().props.value).toBe(true);
+        expect(screen.getTextContent()).toContain(t('planSurface.creditsOptInSaveFailed'));
+
+        fail = false;
+        await act(async () => { toggle().props.onValueChange(false); });
+        await vi.waitFor(() => expect(toggle().props.value).toBe(false));
+        expect(publicName).toBeNull();
+        expect(screen.findAllByTestId('plan-supporter-credits-name')).toHaveLength(0);
+        await screen.unmount();
+        binding.dispose();
+    });
 
     it('lets a supporter appear in the credits and on the wall under a name they choose, and leave again', async () => {
         const serverId = await homes.addHome({
