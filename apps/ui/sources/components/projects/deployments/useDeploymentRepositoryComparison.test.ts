@@ -80,4 +80,43 @@ describe('Environment deployed-to-candidate comparison', () => {
     const absent = await renderHook(() => useDeploymentRepositoryComparison({ ...props, workspaceRef: null }));
     try { expect(rpc).not.toHaveBeenCalled(); } finally { await absent.unmount(); }
   });
+
+  it('keeps ready comparison across visibility toggles without flashing or issuing a redundant SCM RPC', async () => {
+    const props = input();
+    const ref = props.current?.kind === 'repository' ? props.current.ref : '';
+    let headOid = 'b'.repeat(40);
+    rpc.mockImplementation(async () => ({ success: true, entries: [], revisionRange: { kind: 'revisionRange',
+      baseOid: props.source.sha, headOid, headRef: ref, historyComplete: true, graphRelation: 'forward', totalCount: 3 } }));
+    const hook = await renderHook((value: DeploymentRepositoryComparisonInput) => useDeploymentRepositoryComparison(value),
+      { initialProps: props });
+    try {
+      await flushHookEffects();
+      const settledComparison = hook.getCurrent().comparison;
+      expect(settledComparison?.range.headOid).toBe('b'.repeat(40));
+      expect(hook.getCurrent().pending).toBe(false);
+      expect(rpc).toHaveBeenCalledTimes(1);
+
+      // Hide and show the tab again: keep ready comparison, zero flash, zero redundant RPC.
+      await hook.rerender({ ...props, demand: { mounted: true, visible: false, focused: false } });
+      await flushHookEffects();
+      expect(hook.getCurrent().comparison).toBe(settledComparison);
+      expect(hook.getCurrent().pending).toBe(false);
+      expect(rpc).toHaveBeenCalledTimes(1);
+
+      headOid = 'c'.repeat(40);
+      await hook.rerender({ ...props, demand: { mounted: true, visible: true, focused: true } });
+      expect(hook.getCurrent().comparison).toBe(settledComparison);
+      expect(hook.getCurrent().pending).toBe(false);
+      await flushHookEffects();
+      expect(hook.getCurrent().comparison).toBe(settledComparison);
+      expect(hook.getCurrent().pending).toBe(false);
+      expect(rpc).toHaveBeenCalledTimes(1);
+
+      // Explicit refresh still re-reads and updates.
+      await act(async () => hook.getCurrent().refresh());
+      await flushHookEffects();
+      expect(hook.getCurrent().comparison?.range.headOid).toBe('c'.repeat(40));
+      expect(rpc).toHaveBeenCalledTimes(2);
+    } finally { await hook.unmount(); }
+  });
 });

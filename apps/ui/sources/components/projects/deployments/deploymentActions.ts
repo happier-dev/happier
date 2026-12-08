@@ -24,6 +24,7 @@ import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, Deploymen
 import { type DeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, prepareFrontDoorDeploymentCreate, requireActionSuccess, readActionApprovalRequestCreatedError,
     type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -130,13 +131,13 @@ export interface DeploymentActions {
         operation?: UiActionOperation,
     ): Promise<NonNullable<DeploymentEnvironmentUpdateSuccess['forkEligibility']>>;
     runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
-    backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
+    backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
     instantiateTemplate(input: Omit<DeploymentTemplateInstantiateInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTemplateInstantiateResultV1Schema>>;
-    backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
-    missedBackupSchedules(input: Readonly<{ environmentId: string }>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
+    backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
+    missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
     verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
     testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
-    backupScheduleSets(input: Readonly<{ environmentId: string }>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
+    backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
     addBackupSchedule(input: Readonly<{
         environmentId: string;
         configuration: DeploymentBackupConfigurationV1;
@@ -236,10 +237,10 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
     const execute = createFrontDoorUiActionExecutor(undefined, {
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
     });
-    // Database facts and the Restore sheet share the same read while it is pending.
-    const pendingBackupInventory = new Map<string, Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>>();
-    // Backup facts and the Schedule row share the same trigger read while it is pending.
-    const pendingBackupScheduleSets = new Map<string, Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>>();
+    // Database facts and Restore share a pending read until its last consumer leaves.
+    const pendingBackupInventory = createScopedResolutionSingleFlight<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>();
+    // Backup facts and the Schedule row share the same trigger read until its last consumer leaves.
+    const pendingBackupScheduleSets = createScopedResolutionSingleFlight<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>();
     function assertCurrent() {
         if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), {
             code: 'action_account_scope_changed' as const,
@@ -274,18 +275,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             contentBodyVersion: environment.contentBodyVersion, patch, ...(previewWatcher === undefined ? {} : { previewWatcher }),
         }, operation));
     }
-    function readBackupScheduleSets(environmentId: string) {
+    function readBackupScheduleSets(environmentId: string, operation?: Pick<UiActionOperation, 'signal'>) {
         assertCurrent();
-        const pending = pendingBackupScheduleSets.get(environmentId);
-        if (pending) return pending;
-        const read = execute('workflow.trigger.list', {
-            deploymentBackupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
-        }).then(result => {
+        return pendingBackupScheduleSets.run(environmentId, async signal => {
+            const result = await execute('workflow.trigger.list', {
+                deploymentBackupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
+            }, { signal });
             assertCurrent();
             return WorkflowTriggerListResultV1Schema.parse(result).sets;
-        }).finally(() => pendingBackupScheduleSets.delete(environmentId));
-        pendingBackupScheduleSets.set(environmentId, read);
-        return read;
+        }, { signal: operation?.signal });
     }
     async function verifyDomainDraft(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
         assertCurrent();
@@ -371,19 +369,16 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                     ...input, serverId: lifetime.scope.serverId,
                 })));
         },
-        async backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
+        async backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>) {
             assertCurrent();
             const actionId = 'deployments.backups.inventory';
             const operands = buildDeploymentBackupActionInputV1(actionId, { ...input, serverId: lifetime.scope.serverId });
             const key = JSON.stringify(operands);
-            const pending = pendingBackupInventory.get(key);
-            if (pending) return pending;
-            const read = invoke(actionId, operands).then(result => {
+            return pendingBackupInventory.run(key, async signal => {
+                const result = await invoke(actionId, operands, { signal });
                 assertCurrent();
                 return DeploymentBackupActionResultSchemasV1[actionId].parse(result);
-            }).finally(() => pendingBackupInventory.delete(key));
-            pendingBackupInventory.set(key, read);
-            return read;
+            }, { signal: operation?.signal });
         },
         /**
          * Add a catalog template to this existing Environment (P10): `preview` returns the review and capacity facts,
@@ -395,19 +390,19 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 { ...input, serverId: lifetime.scope.serverId }, operation));
         },
         /** Retained backup, check and cleanup receipts for the Database page; a read, never an effect. */
-        async backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
+        async backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.history'].parse(await invoke(
                 'deployments.backups.history', buildDeploymentBackupActionInputV1('deployments.backups.history', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         /**
          * Scheduled backups of this Environment that were due and didn't start. The trigger owner derives
          * them at read time; this addressed read is not an Account trigger list and publishes nothing into it.
          */
-        async missedBackupSchedules(input: Readonly<{ environmentId: string }>) {
-            return (await readBackupScheduleSets(input.environmentId)).flatMap((set) => set.missedSchedules ?? []);
+        async missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>) {
+            return (await readBackupScheduleSets(input.environmentId, operation)).flatMap((set) => set.missedSchedules ?? []);
         },
         async verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>) {
             assertCurrent();
@@ -425,8 +420,8 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 })));
         },
         /** Enabled backup Workflows for this stable Environment, selected by the trigger owner. */
-        async backupScheduleSets(input: Readonly<{ environmentId: string }>) {
-            return readBackupScheduleSets(input.environmentId);
+        async backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>) {
+            return readBackupScheduleSets(input.environmentId, operation);
         },
         /**
          * Schedules the built-in Nightly backups Workflow for this Environment from the controller Machine: back up,

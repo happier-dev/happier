@@ -15,7 +15,10 @@ type VisibleEnvironment = Parameters<
   typeof planVisibleBackupReadiness
 >[0][number];
 type ReaderObservation = BackupReadinessObservation &
-  Readonly<{ refresh: () => Promise<void> }>;
+  Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    refresh: () => Promise<void>;
+  }>;
 
 const requestKey = (input: ProjectReadinessReadInputV1) =>
   JSON.stringify(input);
@@ -40,10 +43,16 @@ export function useVisibleBackupCoverage(
   const report = useEventCallback(
     (key: string, observation: ReaderObservation | null) => {
       setObservations((previous) => {
+        const existing = previous.get(key);
         if (
           observation === null
-            ? !previous.has(key)
-            : previous.get(key) === observation
+            ? existing === undefined
+            : existing !== undefined &&
+              existing.lifetime === observation.lifetime &&
+              existing.result === observation.result &&
+              existing.pending === observation.pending &&
+              existing.failureCode === observation.failureCode &&
+              existing.refresh === observation.refresh
         )
           return previous;
         const next = new Map(previous);
@@ -57,9 +66,9 @@ export function useVisibleBackupCoverage(
     () =>
       requests.flatMap((input) => {
         const observation = observations.get(requestKey(input));
-        return observation && observation.input === input ? [observation] : [];
+        return observation && observation.lifetime === lifetime ? [observation] : [];
       }),
-    [requests, observations],
+    [requests, observations, lifetime],
   );
   const coverage = React.useMemo(
     () => projectBackupCoverage(visible, current),
@@ -104,9 +113,12 @@ function BackupReadinessReader(
     true,
   );
   const key = requestKey(input);
+  // Keep operand identity stable by key so list updates with identical readiness inputs do not re-report.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stableInput = React.useMemo(() => input, [key]);
   React.useEffect(() => {
-    report(key, { input, result, pending, failureCode, refresh });
-  }, [report, key, input, result, pending, failureCode, refresh]);
+    report(key, { lifetime, input: stableInput, result, pending, failureCode, refresh });
+  }, [report, key, lifetime, stableInput, result, pending, failureCode, refresh]);
   React.useEffect(() => () => report(key, null), [report, key]);
   return null;
 }

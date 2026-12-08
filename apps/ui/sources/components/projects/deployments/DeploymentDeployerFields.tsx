@@ -6,7 +6,8 @@ import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresen
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
-import { useTeamGroup } from '@/hooks/teams/useTeamGroups';
+import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { deploymentEnvironmentPrincipalKeyV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
@@ -133,10 +134,39 @@ function ChosenPeople(
 ) {
   const { theme } = useUnistyles();
   const viewerProfile = useShareViewerProfile(props.scope);
-  const accountIds = [...new Set([
+  const accountIds = React.useMemo(() => [...new Set([
     ...props.direct.flatMap(candidate => candidate.ref.kind === 'account' ? [candidate.ref.accountId] : []),
     ...props.principals.flatMap(principal => principal.kind === 'account' ? [principal.accountId] : []),
-  ])];
+  ])], [props.direct, props.principals]);
+  const directGroupTeamIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const candidate of props.direct) {
+      if (candidate.ref.kind === 'group') ids.add(candidate.ref.teamId);
+    }
+    return [...ids];
+  }, [props.direct]);
+  const [groupNamesByTeam, setGroupNamesByTeam] = React.useState<ReadonlyMap<string, ReadonlyMap<string, string | null>>>(() => new Map());
+  const reportTeamGroupNames = useEventCallback((teamId: string, opened: ReadonlyMap<string, string | null> | null) => {
+    setGroupNamesByTeam(previous => {
+      const existing = previous.get(teamId);
+      if (opened === null) {
+        if (existing === undefined) return previous;
+      } else if (existing === opened || (existing !== undefined && existing.size === opened.size
+        && [...opened].every(([id, name]) => existing.has(id) && existing.get(id) === name))) {
+        return previous;
+      }
+      const next = new Map(previous);
+      if (opened === null) next.delete(teamId);
+      else next.set(teamId, opened);
+      return next;
+    });
+  });
+  const resolveSourceGroupName = (principal: Extract<PrincipalRefV1, { kind: 'group' }>) => {
+    const teamNames = groupNamesByTeam.get(principal.teamId);
+    return teamNames?.has(principal.groupId)
+      ? teamNames.get(principal.groupId) ?? t('common.unavailable')
+      : t('projects.deployments.editors.chosenGroup');
+  };
   const profiles = useDiscussionParticipantProfiles({ scope: props.scope, roster: null, accountIds,
     enabled: true, accountLifetime: props.lifetime });
   // Picked names read immediately; acknowledged profiles name saved selections from every Source Team.
@@ -166,6 +196,9 @@ function ChosenPeople(
   const prefix = 'project-deployments.environment.permissions.chosen';
   return (
     <>
+      {directGroupTeamIds.map(teamId => (
+        <TeamGroupNamesReader key={teamId} scope={props.scope} teamId={teamId} onReport={reportTeamGroupNames} />
+      ))}
       {props.principals.length === 0 ? (
         <Item testID={`${prefix}.empty`} title={t('projects.deployments.editors.chosenEmpty')} mode="info" />
       ) : props.principals.map(principal => {
@@ -193,7 +226,7 @@ function ChosenPeople(
         );
         const sourceGroup = principal.kind === 'group' && props.direct.some(candidate => principalKey(candidate.ref) === key) ? principal : undefined;
         return principal.kind === 'team' ? <TeamName key={key} serverId={props.scope.serverId} teamId={principal.teamId}>{render}</TeamName>
-          : sourceGroup ? <SourceGroupName key={key} scope={props.scope} principal={sourceGroup}>{render}</SourceGroupName> : render(name);
+          : sourceGroup ? render(resolveSourceGroupName(sourceGroup)) : render(name);
       })}
       {props.editable ? <>
         {props.direct.map(candidate => {
@@ -209,7 +242,7 @@ function ChosenPeople(
             icon={<Icon name={ref.kind === 'group' ? 'users' : 'user-circle'} size={18} color={theme.colors.text.secondary} />}
             rightElement={<Icon name="plus" size={18} color={theme.colors.text.secondary} />}
             onPress={() => props.onAdd(principal)} />;
-          return ref.kind === 'group' ? <SourceGroupName key={candidate.key} scope={props.scope} principal={ref}>{render}</SourceGroupName> : render(presentation.displayName);
+          return ref.kind === 'group' ? render(resolveSourceGroupName(ref)) : render(presentation.displayName);
         })}
         {props.teams.map((team, index) => <TeamDeployerPicker key={team.teamId}
           testID={index === 0 ? `${prefix}.add` : `${prefix}.add.${team.teamId}`}
@@ -223,22 +256,26 @@ function ChosenPeople(
   );
 }
 
-function SourceGroupName(props: Readonly<{
+/** Batches direct Source Group display names per Team through the shared Teams group list owner. */
+const TeamGroupNamesReader = React.memo(function TeamGroupNamesReader(props: Readonly<{
   scope: ServerAccountScope;
-  principal: Extract<PrincipalRefV1, { kind: 'group' }>;
-  children: (name: string) => React.ReactNode;
+  teamId: string;
+  onReport: (teamId: string, opened: ReadonlyMap<string, string | null> | null) => void;
 }>) {
-  const address = React.useMemo(() => createTeamAddress(props.scope.serverId, props.principal.teamId),
-    [props.scope.serverId, props.principal.teamId]);
-  const detail = useTeamGroup({ scope: props.scope, address, groupId: props.principal.groupId, enabled: true });
+  const { scope, teamId, onReport } = props;
+  const address = React.useMemo(() => createTeamAddress(scope.serverId, teamId),
+    [scope.serverId, teamId]);
+  const roster = useTeamGroups({ scope, address, archived: 'active', enabled: true });
   const openedGroupDisplayNames = useTeamGroupDisplayNames({
-    scope: props.scope,
-    groups: detail.group ? [detail.group] : [],
+    scope,
+    groups: roster.rows,
   });
-  return props.children(detail.group
-    ? openedGroupDisplayNames.get(detail.group.id) ?? t('common.unavailable')
-    : t('projects.deployments.editors.chosenGroup'));
-}
+  React.useEffect(() => {
+    onReport(teamId, openedGroupDisplayNames);
+  }, [onReport, teamId, openedGroupDisplayNames]);
+  React.useEffect(() => () => onReport(teamId, null), [onReport, teamId]);
+  return null;
+});
 
 function TeamDeployerPicker(props: Readonly<{
   scope: ServerAccountScope;

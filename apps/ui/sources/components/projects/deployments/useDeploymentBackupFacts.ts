@@ -38,12 +38,13 @@ export function useDeploymentBackupFacts(
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
     if (!actions || !input || !presented) return;
-    let live = true;
-    void Promise.allSettled([actions.backupHistory(input),
-      includeMissedSchedules ? actions.missedBackupSchedules({ environmentId: input.environmentId }) : Promise.resolve(null),
-      restorePointSourceIds === null ? Promise.resolve(null) : actions.backupInventory(input),
+    const abort = new AbortController();
+    const { signal } = abort;
+    void Promise.allSettled([actions.backupHistory(input, { signal }),
+      includeMissedSchedules ? actions.missedBackupSchedules({ environmentId: input.environmentId }, { signal }) : Promise.resolve(null),
+      restorePointSourceIds === null ? Promise.resolve(null) : actions.backupInventory(input, { signal }),
     ]).then(([history, missed, inventory]) => {
-      if (!live) return;
+      if (signal.aborted) return;
       if (history.status === 'rejected' && (missed.status === 'rejected' || missed.value === null)
         && (inventory.status === 'rejected' || inventory.value === null)) {
         setSettled({ key, actions, generation, facts: { status: 'unavailable' }, inventory: null });
@@ -73,7 +74,7 @@ export function useDeploymentBackupFacts(
         inventory: retainedInventory,
       });
     });
-    return () => { live = false; };
+    return () => { abort.abort(); };
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, key, presented, generation]);

@@ -41,9 +41,11 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
   const requestIdentity = machineId && rootPath && sourceRef
     ? JSON.stringify([props.serverId, props.accountId, props.source.projectSourceId, props.source.sourceRevision,
       workspace?.id, workspace?.source?.sourceId, workspace?.source?.revision, machineId, rootPath, props.source.sha, sourceRef]) : null;
+  const settledRef = React.useRef<Readonly<{ requestIdentity: string; refresh: number }> | null>(null);
   const comparison = response?.requestIdentity === requestIdentity ? response.value : null;
   React.useEffect(() => {
     if (!machineId || !rootPath || !sourceRef || requestIdentity === null) {
+      settledRef.current = null;
       setResponse(null);
       setPending(false);
       setUnavailable(false);
@@ -51,24 +53,27 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
       return;
     }
     if (!props.demand.mounted || !props.demand.visible) return;
+    if (settledRef.current?.requestIdentity === requestIdentity && settledRef.current.refresh === refresh) {
+      return;
+    }
     const abort = new AbortController();
     const options = { serverId: props.serverId, accountId: props.accountId, signal: abort.signal };
     setPending(true);
-    setResponse(null);
     void (async () => {
       try {
         const history = await machineScmLogList(machineId, { cwd: rootPath,
           revisionRangeFromRef: { baseOid: props.source.sha, headRef: sourceRef } }, options);
         if (abort.signal.aborted) return;
-        if (!history.success) { setUnavailable(true); setUnreadable(true); return; }
+        if (!history.success) { settledRef.current = null; setResponse(null); setUnavailable(true); setUnreadable(true); return; }
         setUnreadable(false);
         const echoed = history.revisionRange;
-        if (!echoed || echoed.baseOid !== props.source.sha || echoed.headRef !== sourceRef) { setUnavailable(true); return; }
+        if (!echoed || echoed.baseOid !== props.source.sha || echoed.headRef !== sourceRef) { settledRef.current = null; setResponse(null); setUnavailable(true); return; }
         const range: ScmRevisionRangeV1 = { kind: 'revisionRange', baseOid: echoed.baseOid, headOid: echoed.headOid };
+        settledRef.current = { requestIdentity, refresh };
         setResponse({ requestIdentity, value: { range, history } });
         setUnavailable(false);
       } catch {
-        if (!abort.signal.aborted) { setUnavailable(true); setUnreadable(true); }
+        if (!abort.signal.aborted) { settledRef.current = null; setResponse(null); setUnavailable(true); setUnreadable(true); }
       } finally {
         if (!abort.signal.aborted) setPending(false);
       }

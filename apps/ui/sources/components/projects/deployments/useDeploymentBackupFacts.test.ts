@@ -144,3 +144,80 @@ it('hides the prior Account count when a new lifetime reads the same target oper
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 0 } }));
   } finally { await hook.unmount(); previous.account.dispose(); next?.account.dispose(); }
 });
+
+it('aborts in-flight backup history, schedule, and inventory reads on unmount and target change', async () => {
+  const signals: { history: AbortSignal | undefined; missed: AbortSignal | undefined; inventory: AbortSignal | undefined }[] = [];
+  const createPendingActions = () => {
+    const record = { history: undefined as AbortSignal | undefined, missed: undefined as AbortSignal | undefined, inventory: undefined as AbortSignal | undefined };
+    signals.push(record);
+    return {
+      backupHistory: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
+        record.history = operation?.signal;
+        return new Promise<never>(() => {});
+      }),
+      missedBackupSchedules: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
+        record.missed = operation?.signal;
+        return new Promise<never>(() => {});
+      }),
+      backupInventory: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
+        record.inventory = operation?.signal;
+        return new Promise<never>(() => {});
+      }),
+    } as unknown as ReturnType<typeof createDeploymentActions>;
+  };
+  const inputA = { environmentId: 'env-a', expectedRevision: 1, machineId: 'machine-a',
+    installationId: 'inst-a', targetLinkId: 'link-a', deploymentId: 'dep-a', configRevision: 1 };
+  const inputB = { ...inputA, environmentId: 'env-b' };
+  const actionsA = createPendingActions();
+  const hook = await renderHook(
+    (props: { actions: ReturnType<typeof createDeploymentActions>; input: typeof inputA }) =>
+      useDeploymentBackupFacts(props.actions, props.input, true, ['database']),
+    { initialProps: { actions: actionsA, input: inputA } },
+  );
+  try {
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.history).toBeInstanceOf(AbortSignal);
+    expect(signals[0]!.missed).toBeInstanceOf(AbortSignal);
+    expect(signals[0]!.inventory).toBeInstanceOf(AbortSignal);
+    expect(signals[0]!.history?.aborted).toBe(false);
+    expect(signals[0]!.missed?.aborted).toBe(false);
+    expect(signals[0]!.inventory?.aborted).toBe(false);
+
+    // Changing target aborts the prior in-flight backup reads and starts fresh ones.
+    const actionsB = createPendingActions();
+    await hook.rerender({ actions: actionsB, input: inputB });
+    expect(signals[0]!.history?.aborted).toBe(true);
+    expect(signals[0]!.missed?.aborted).toBe(true);
+    expect(signals[0]!.inventory?.aborted).toBe(true);
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.history?.aborted).toBe(false);
+    expect(signals[1]!.missed?.aborted).toBe(false);
+    expect(signals[1]!.inventory?.aborted).toBe(false);
+  } finally {
+    await hook.unmount();
+  }
+  // Unmounting aborts the active in-flight backup reads.
+  expect(signals[1]!.history?.aborted).toBe(true);
+  expect(signals[1]!.missed?.aborted).toBe(true);
+  expect(signals[1]!.inventory?.aborted).toBe(true);
+});
+
+it('forwards AbortSignal through deploymentActions backup reads without issuing aborted requests', async () => {
+  const serverId = await homes.addHome({ name: 'Abort backup actions', serverUrl: 'https://abort-backups.test',
+    serverIdentityId: 'srv_abort_backups', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_abort_backups' });
+  const input = { environmentId: environment.id, expectedRevision: 1, machineId: environment.controllerMachineId,
+    installationId: 'installation-a', targetLinkId: 'target-link', deploymentId: 'deployment-a', configRevision: 1 };
+  const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+  const aborted = new AbortController();
+  aborted.abort();
+  try {
+    await expect(actions.backupHistory(input, { signal: aborted.signal })).rejects.toThrow();
+    await expect(actions.missedBackupSchedules({ environmentId: environment.id }, { signal: aborted.signal })).rejects.toThrow();
+    await expect(actions.backupInventory(input, { signal: aborted.signal })).rejects.toThrow();
+    expect(homes.requests).toHaveLength(0);
+  } finally {
+    account.dispose();
+  }
+});
