@@ -45,6 +45,23 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 const showCloudHandoff = () => showManagedGetTheAppModal();
 
 /** Host discovery is needed before placing Account roles or any recipe without a controller. */
+/** The availability checks this device can ask for: one per current offer its placement lets it read here. */
+function provisionerCheckRequests(input: Readonly<{
+    provisioners: MachineProvisionersListResultV1['provisioners']; isCurrentFor: (id: string) => boolean;
+    accountHost: ReturnType<typeof useManagedProvisionerRuntimeHost>; controller: ManagedControllerV1 | undefined; homeId: string;
+}>) {
+    return input.provisioners.flatMap(provisioner => {
+        const id = buildQualifiedPluginContributionKey(provisioner.contribution);
+        if (!input.isCurrentFor(id)) return [];
+        const placement = readMachineProvisionerHostAvailability({ ...(input.accountHost && input.accountHost !== 'unavailable' ? input.accountHost : { host: 'native' as const }),
+            provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller: input.controller });
+        if (!placement.available || placement.requiresController) return [];
+        const checkController = placement.controller;
+        return [{ id, occurrenceId: provisioner.occurrenceId,
+            nativeInput: { homeId: input.homeId, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution } }];
+    });
+}
+
 function needsRuntimeHost(provisioner: MachineProvisionersListResultV1['provisioners'][number], controller: ManagedControllerV1 | undefined): boolean {
     return !controller || provisioner.acquireExecutionTarget === 'account';
 }
@@ -170,16 +187,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         };
         const readChecks = async () => {
           try {
-            const requests = provisioners.flatMap(provisioner => {
-              const id = buildQualifiedPluginContributionKey(provisioner.contribution);
-              if (!isCurrentFor(id)) return [];
-              const placement = readMachineProvisionerHostAvailability({ ...(accountHost && accountHost !== 'unavailable' ? accountHost : { host: 'native' as const }),
-                  provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller });
-              if (!placement.available || placement.requiresController) return [];
-              const checkController = placement.controller;
-              return [{ id, occurrenceId: provisioner.occurrenceId,
-                  nativeInput: { homeId: catalog.homeId!, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution } }];
-            });
+            const requests = provisionerCheckRequests({ provisioners, isCurrentFor, accountHost, controller, homeId: catalog.homeId! });
             await Promise.all(readManagedProvisionerAvailabilities({ binding, client: catalog.client!, signal: abort.signal, onApprovalPending }, requests)
                 .map(async (read, index) => {
                     const result = await read;
@@ -199,6 +207,21 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             retirement.dispose();
         };
     }, [readsCards, props.presetOnly, catalog.binding, catalog.homeId, catalog.client, provisioners, catalog.reading, controller, onApprovalPending, accountHost, setChecks, isCurrentFor]);
+    // A kind's own Retry asks that kind again; the catalog and the other kinds' answers stand (REREVIEW-E-1208 defect 10).
+    const recheck = useEventCallback((id: string) => {
+        const binding = catalog.binding;
+        if (!binding?.isCurrent() || !catalog.homeId || !catalog.client) return;
+        const requests = provisionerCheckRequests({ provisioners: provisioners.filter(provisioner =>
+            buildQualifiedPluginContributionKey(provisioner.contribution) === id), isCurrentFor, accountHost, controller, homeId: catalog.homeId });
+        if (requests.length === 0) { catalog.refresh(); return; }
+        const abort = new AbortController();
+        const retirement = binding.onRetire(() => abort.abort());
+        void Promise.all(readManagedProvisionerAvailabilities({ binding, client: catalog.client, signal: abort.signal, onApprovalPending }, requests)
+            .map(async (read, index) => {
+                const result = await read;
+                if (!abort.signal.aborted && binding.isCurrent()) setChecks(previous => ({ ...previous, [requests[index]!.id]: result }));
+            })).catch(() => {}).finally(() => retirement.dispose());
+    });
     const open = (contribution: string, placedController: ManagedControllerV1 | undefined, connectPurpose?: string) => {
         if (!catalog.isCurrentFor(contribution)) return;
         const handoff = placedController ? { controller: placedController } : {};
@@ -300,7 +323,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                 onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }
             // Only the card's own failed check offers Retry here; a failed controller catalog is said once, by the
             // page line and its Retry, while each card keeps the step its own answer gives (Connect pairs with No account).
-            : readiness.kind === 'unavailable' ? { kind: 'retry', label: t('common.retry'), onPress: catalog.refresh }
+            : readiness.kind === 'unavailable' ? { kind: 'retry', label: t('common.retry'), onPress: () => recheck(id) }
             // Opening an install guide cannot tell us the install completed: offer its existing check again.
             : repairAction && currentRepair?.kind === 'opened'
                 ? { kind: 'retry', label: t('machinePresets.setup.tab.checkAgain'), onPress: () => { setRepairOperation(null); catalog.refresh(); } }
@@ -328,7 +351,11 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                     ? { disabled: true } : {}) } }];
     });
     const controllerName = scope.machine ? getMachineSentenceName(scope.machine) : '';
-    const failedCheck = allCards ? Object.values(checks).find(result => result.kind === 'failed' && result.code !== 'credential_unavailable') : undefined;
+    // A kind whose own check failed says so on its tile, with its Retry; the sheet speaks only when every one of
+    // several kinds failed to answer, a cause they share (REREVIEW-E-1208 defect 10: one cause, said once).
+    const checkResults = Object.values(checks);
+    const failedCheck = allCards && checkResults.length > 1
+        && checkResults.every(result => result.kind === 'failed' && result.code !== 'credential_unavailable') ? checkResults[0] : undefined;
     const checkFailed = failedCheck?.kind === 'failed';
     const failure = catalog.error ?? error ?? (failedCheck?.kind === 'failed' ? failedCheck.code : null);
     // A list that loaded with some checks failed is a partial read: its cards stay, and the line says only that.

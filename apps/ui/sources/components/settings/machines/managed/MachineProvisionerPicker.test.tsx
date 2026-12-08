@@ -1991,6 +1991,45 @@ describe('provisioner picker demand', () => {
     }
   });
 
+  it('keeps one kind\'s failed check on its own tile, not the sheet, and its Retry re-reads only that check (REREVIEW-E-1208 defect 10)', async () => {
+    const homeId = 'srv_ssh_check_failure';
+    const serverId = await harness.addHome({ name: 'SSH check', serverUrl: 'https://ssh-check.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createControllerMachineFixture({
+      id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent',
+    })]);
+    await publishNoAccountProvisioners(serverId);
+    const ssh = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
+    const { REMOTE_HOST_SSH_PROVISIONER } = await import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
+    const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
+      contribution: REMOTE_HOST_SSH_PROVISIONER, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
+      descriptor: ssh.PLUGIN_MANIFEST.contributes.machineProvisioners?.[0], credentialPurposes: [],
+    }] });
+    await answerExternalActionAccountForHome(harness, serverId, { ...controller,
+      actionId: 'machines.provisioners.list', tokenEpoch: 0, requesterInvocation: 'optional', execute: () => list });
+    let failed = true;
+    await answerExternalActionAccountForHome(harness, serverId, { ...controller,
+      actionId: 'machines.provisioners.check', tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: () => failed ? { ok: false, errorCode: 'action_failed', error: 'action_failed' } : { available: true },
+      failure: result => result && typeof result === 'object' && 'errorCode' in result
+        ? { errorCode: 'action_failed', error: 'action_failed' } : null });
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} />);
+    const id = buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
+    const card = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards).find(card => card.id === id);
+    try {
+      await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('retry'));
+      expect(card()?.hint).toBeTruthy();
+      expect(screen.findByTestId('managed-picker.unavailable') !== null).toBe(false);
+      const catalogReads = harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length;
+      failed = false;
+      await act(async () => card()?.action.onPress());
+      await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('choose'));
+      // Retry asked that kind again; the catalog and the other kinds' answers stand.
+      expect(harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length).toBe(catalogReads);
+    } finally { await screen.unmount(); }
+  });
   it('explains transient catalog and check failures and recovers through Retry without remounting the named controller', async () => {
     const { serverId, provisioners } = await arrangeCatalog({});
     const code = 'project_requester_home_unavailable';
