@@ -1,6 +1,8 @@
 import { z } from "zod/mini";
 
+import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import type { DerivedPlanFacts } from "./reconcileBilling";
 
@@ -30,6 +32,49 @@ const QueueProviderFactsSchema = z.object({ polar: z.nullable(QueueProviderHealt
 const SnapshotSchema = z.object({ v: z.literal(1), verified: z.boolean(), candidates: z.array(CandidateSchema),
     queue: z.optional(QueueProviderFactsSchema) });
 
+function parseProviderPlanSnapshot(value: string | undefined) {
+    if (!value) return null;
+    try {
+        const snapshot = SnapshotSchema.safeParse(JSON.parse(value));
+        if (!snapshot.success || snapshot.data.candidates.some(({ endsAtMs }) =>
+            endsAtMs !== null && !Number.isFinite(new Date(endsAtMs).getTime()))) return null;
+        return snapshot.data;
+    } catch {
+        return null;
+    }
+}
+
+// Each selected Account needs one key binding for the candidate snapshot read.
+export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
+
+/** Re-read provider facts when a known plan needs recovery or a provider period has elapsed. */
+export async function readDueAccountBillingPage(afterId: string | undefined, now: Date) {
+    const accounts = await db.account.findMany({
+        where: {
+            ...(afterId ? { id: { gt: afterId } } : {}),
+            OR: [{ plan: { not: null } }, { planGrants: { some: {} } }],
+        },
+        orderBy: { id: "asc" },
+        select: { id: true },
+        take: BILLING_RECONCILE_PAGE_SIZE,
+    });
+    if (accounts.length === 0) return { accountIds: [], nextAfterId: undefined };
+    const rows = await db.simpleCache.findMany({
+        where: { key: { in: accounts.map(({ id }) => keyFor(id)) } },
+        select: { key: true, value: true },
+    });
+    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    const nowMs = now.getTime();
+    const accountIds = accounts.filter(({ id }) => {
+        const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
+        return !snapshot?.verified || snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
+    }).map(({ id }) => id);
+    return {
+        accountIds,
+        nextAfterId: accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined,
+    };
+}
+
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
 export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
     queue?: QueueProviderFacts): Promise<void> {
@@ -55,13 +100,10 @@ export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readon
     const result = new Map<string, Readonly<{ state: "verified" | "recovery_needed";
         polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean }>>();
     for (const accountId of ids) {
-        const raw = byKey.get(keyFor(accountId));
-        let parsed: unknown;
-        try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = null; }
-        const snapshot = SnapshotSchema.safeParse(parsed);
-        const queue = snapshot.success && snapshot.data.verified && snapshot.data.queue
-            && (snapshot.data.queue.polar || snapshot.data.queue.revenueCat) ? snapshot.data.queue : null;
-        const hasCandidate = snapshot.success && snapshot.data.candidates.length > 0;
+        const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(accountId)));
+        const queue = snapshot?.verified && snapshot.queue
+            && (snapshot.queue.polar || snapshot.queue.revenueCat) ? snapshot.queue : null;
+        const hasCandidate = !!snapshot?.candidates.length;
         result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
             : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate });
     }
@@ -73,19 +115,14 @@ export async function readProviderPlanCandidatesInTx(tx: Tx, accountId: string):
     Readonly<{ verified: true; candidates: DerivedPlanFacts[] }> | Readonly<{ verified: false; fallback: DerivedPlanFacts[] }> | null
 > {
     const row = await tx.simpleCache.findUnique({ where: { key: keyFor(accountId) }, select: { value: true } });
-    if (!row) return null;
-    let parsed: unknown;
-    try { parsed = JSON.parse(row.value); } catch { return null; }
-    const snapshot = SnapshotSchema.safeParse(parsed);
-    if (!snapshot.success) return null;
-    const candidates: DerivedPlanFacts[] = [];
-    for (const candidate of snapshot.data.candidates) {
-        const endsAt = candidate.endsAtMs === null ? null : new Date(candidate.endsAtMs);
-        if (endsAt && !Number.isFinite(endsAt.getTime())) return null;
+    const snapshot = parseProviderPlanSnapshot(row?.value);
+    if (!snapshot) return null;
+    const candidates = snapshot.candidates.map((candidate): DerivedPlanFacts => {
         // This cache is written only from typed provider facts in this module.
-        candidates.push({ ...candidate, source: candidate.source as DerivedPlanFacts["source"], endsAt });
-    }
-    return snapshot.data.verified ? { verified: true, candidates } : { verified: false, fallback: candidates };
+        return { ...candidate, source: candidate.source as DerivedPlanFacts["source"],
+            endsAt: candidate.endsAtMs === null ? null : new Date(candidate.endsAtMs) };
+    });
+    return snapshot.verified ? { verified: true, candidates } : { verified: false, fallback: candidates };
 }
 
 export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {

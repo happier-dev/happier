@@ -63,6 +63,7 @@ import { registerSessionHumanPresenceAccessChangePublisher } from '@/app/session
 import { eventRouter } from '@/app/events/eventRouter';
 import { getRedisClient } from '@/storage/redis/redis';
 import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { startBillingReconciliationWorker } from '@/app/billing/billingReconciliationWorker';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
@@ -502,6 +503,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('deployment_worker', deploymentWorker.stop);
         }
         if (workerRoles.has('runtime_worker')) {
+            const billingReconciliationWorker = startBillingReconciliationWorker();
+            if (billingReconciliationWorker) onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({
                 provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
                 redisEnabled: shouldEnableRedisAdapter,
