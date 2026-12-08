@@ -101,7 +101,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: WorkflowMetricSeriesResultV1ProtocolSchema,
             run(input: AnalyticsViewSeriesInputV1, context: PluginInvocationContext) {
-                return readAnalyticsViewSeries(context, input, queryReadAction, runStatement);
+                return readAnalyticsViewSeries(context, input, runStatement);
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.update]: {

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { SAVED_DATABASE_QUERY_READ_ACTION_V1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -17,22 +16,18 @@ const week = 7 * 86_400_000;
 const from = Date.UTC(2026, 9, 5);
 const range = { from, to: from + 7 * week };
 const parameters = [
-    { name: 'to', defaultValue: { type: 'integer', value: '0' } },
-    { name: 'account', defaultValue: { type: 'text', value: 'all' } },
-    { name: 'from', defaultValue: { type: 'temporal', nativeType: 'timestamptz', value: '2026-01-01T00:00:00.000Z' } },
-];
+    { type: 'integer', value: '0' },
+    { type: 'text', value: 'account-7' },
+] as const;
 
-async function seriesFixture({
-    mode = 'complete',
-    selectedParameters = parameters,
-}: {
-    mode?: 'complete' | 'truncated' | 'refused';
-    selectedParameters?: readonly unknown[];
+async function seriesFixture({ mode = 'complete' }: {
+    mode?: 'complete' | 'truncated' | 'undeclared' | 'refused';
 } = {}) {
     const calls: { action: string | PluginContributionRef; input: JsonValue }[] = [];
     const artifact = encodeAnalyticsViewArtifact({
         title: 'Weekly orders',
         source: { kind: 'database-query', savedQuery: queryRef },
+        parameters,
         presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'orders', granularity: 'week' } },
     });
     const statement = {
@@ -59,15 +54,8 @@ async function seriesFixture({
                 publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
         }
         calls.push({ action, input });
-        if (action.pluginId === SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId &&
-            action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
-            expect(input).toEqual(queryRef);
-            return {
-                ...queryRef, queryId: 'orders', label: 'Weekly orders', connectionRef: { ownerAccountId: queryRef.ownerAccountId, connectionId: 'orders' },
-                status: 'verified', visibility: 'shared', access: 'view', parameters: selectedParameters, contentDigest: 'a'.repeat(64),
-            };
-        }
         expect(action).toEqual(statement);
+        if (mode === 'undeclared') throw new PluginError({ code: 'range_parameters_not_declared' });
         if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
         return { ok: true, operation: 'statement.run', results: [source] };
     };
@@ -81,16 +69,16 @@ async function seriesFixture({
                 executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
             } satisfies ActionsService },
         }),
-        statements: () => calls.filter(({ action }) => typeof action === 'object' && action.localId === statement.localId),
+        databaseCalls: () => calls,
     };
 }
 
 describe('declared analytics view series Action', () => {
-    it.each(['complete', 'truncated'] as const)('uses one real DBW Action ref with ordered parameters for a %s response', async (mode) => {
+    it.each(['complete', 'truncated'] as const)('uses one Workbench statement Action for a %s response', async (mode) => {
         const fixture = await seriesFixture({ mode });
         try {
-            expect(fixture.statements()).toHaveLength(0);
             const output = await fixture.read();
+            expect(fixture.databaseCalls()).toHaveLength(1);
             expect(output).toMatchObject({
                 periods: Array.from({ length: mode === 'truncated' ? 3 : 7 }, (_, index) => ({
                     period: { from: range.from + index * week, to: range.from + (index + 1) * week }, value: index,
@@ -98,22 +86,17 @@ describe('declared analytics view series Action', () => {
                 provenance: { queryRef, completeness: mode === 'truncated' ? { complete: false, reason: 'response_envelope' } : { complete: true } },
                 ...(mode === 'truncated' ? { truncatedTail: { from: range.from + 3 * week, to: range.to } } : {}),
             });
-            expect(fixture.statements().map(({ input }) => input)).toEqual([{
-                savedQuery: queryRef, operation: 'statement.run', mode: 'read',
-                parameters: [
-                    { type: 'integer', value: String(range.to) },
-                    { type: 'text', value: 'all' },
-                    { type: 'temporal', nativeType: 'timestamptz', value: new Date(range.from).toISOString() },
-                ],
+            expect(fixture.databaseCalls().map(({ input }) => input)).toEqual([{
+                savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters, range,
             }]);
         } finally { await fixture.kit.dispose(); }
     });
 
-    it('refuses range declarations without a typed default before statement execution', async () => {
-        const fixture = await seriesFixture({ selectedParameters: [{ name: 'to' }, parameters[2]] });
+    it('carries the Workbench range declaration refusal into the series result', async () => {
+        const fixture = await seriesFixture({ mode: 'undeclared' });
         try {
             await expect(fixture.read()).resolves.toEqual({ unavailable: 'range_parameters_not_declared', provenance: { queryRef } });
-            expect(fixture.statements()).toHaveLength(0);
+            expect(fixture.databaseCalls()).toHaveLength(1);
         } finally { await fixture.kit.dispose(); }
     });
 
@@ -121,7 +104,7 @@ describe('declared analytics view series Action', () => {
         const fixture = await seriesFixture({ mode: 'refused' });
         try {
             await expect(fixture.read()).rejects.toMatchObject({ code: 'collection_unavailable' });
-            expect(fixture.statements()).toHaveLength(1);
+            expect(fixture.databaseCalls()).toHaveLength(1);
         } finally { await fixture.kit.dispose(); }
     });
 });

@@ -73,6 +73,21 @@ describe('semantic database Action runtime', () => {
             body: { ...savedQuery, connectionRef, sql: 'SELECT ? AS answer UNION ALL SELECT 99',
                 label: 'First query', queryId: 'first-query', parameters: [{ name: 'answer' }], visibility: 'private' },
         }, { expectedRevision: 'absent' });
+        const rangedQuery = { ...savedQuery, rowId: 'range-query:1' };
+        await collection.put({ rowId: rangedQuery.rowId, events: [], body: {
+            ...rangedQuery, connectionRef, sql: 'SELECT ? AS end_at, ? AS status, ? AS start_at',
+            label: 'Range query', queryId: 'range-query', visibility: 'private',
+            parameters: [
+                { name: 'to', defaultValue: { type: 'integer', value: '0' } },
+                { name: 'status', defaultValue: { type: 'text', value: 'all' } },
+                { name: 'from', defaultValue: { type: 'temporal', nativeType: 'timestamp', value: '2026-01-01T00:00:00.000Z' } },
+            ],
+        } }, { expectedRevision: 'absent' });
+        const reads: string[] = [];
+        const countingCollection = { ...collection, async get(...args: Parameters<typeof collection.get>) {
+            reads.push(args[0]);
+            return collection.get(...args);
+        } };
         const observed: unknown[] = [];
         const runtime = createDatabaseRuntime({
             async admit() { throw new Error('A direct operation is admitted by its resolver'); },
@@ -91,7 +106,7 @@ describe('semantic database Action runtime', () => {
         const account: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Statement execution requires the saved-query Collection'); },
             collection(declared) {
-                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, countingCollection);
             },
         };
         const plugin = definePlugin({ id: databasePlugin.manifest.id, version: '0.0.0', hostAccess: databaseAccountStorageAccess,
@@ -110,6 +125,20 @@ describe('semantic database Action runtime', () => {
             await expect(kit.invokeAction(runId, { ...input, statement: { sql: 'SELECT 17', parameters: [] } }, invocation))
                 .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
             expect(observed).toHaveLength(2);
+            const from = Date.UTC(2026, 0, 1);
+            const to = Date.UTC(2026, 0, 2);
+            await expect(kit.invokeAction(runId, { ...input, savedQuery: rangedQuery, parameters: [], range: { from, to } }, invocation))
+                .resolves.toMatchObject({ ok: true, provenance: { savedQuery: rangedQuery, status: 'draft' },
+                    results: [{ rows: [{ cells: [
+                        { type: 'integer', value: String(to) },
+                        { type: 'text', value: 'all' },
+                        { type: 'text', value: new Date(from).toISOString() },
+                    ] }] }] });
+            expect(reads).toEqual([savedQuery.rowId, rangedQuery.rowId]);
+            await expect(kit.invokeAction(runId, { ...input, range: { from, to } }, invocation))
+                .rejects.toMatchObject({ code: 'range_parameters_not_declared' });
+            expect(reads).toEqual([savedQuery.rowId, rangedQuery.rowId, savedQuery.rowId]);
+            expect(observed).toHaveLength(5); // The last read refused before connection admission.
         } finally { await kit.dispose(); await native.dispose(); }
     });
     it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {

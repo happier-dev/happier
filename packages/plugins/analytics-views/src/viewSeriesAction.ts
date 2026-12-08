@@ -1,49 +1,17 @@
-import {
-    type DatabaseStatementReadSavedQueryInputV1,
-    type SavedDatabaseQueryReadResultV1,
-} from '@happier-dev/database-protocol/v1';
+import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseOperationResultV1Schema, type DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
-import type { AnalyticsViewSeriesInputV1, SavedAnalyticsViewV1 } from './viewContract.js';
+import type { AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
-import { readAnalyticsView, readAnalyticsViewSourceDefinition } from './viewStorage.js';
-
-type Range = AnalyticsViewSeriesInputV1['range'];
-type ParameterDefinitions = SavedDatabaseQueryReadResultV1['parameters'];
-
-function rangeParameter(defaultValue: DatabaseValueV1 | undefined, instant: number): DatabaseValueV1 | undefined {
-    if (defaultValue?.type === 'integer') return { type: 'integer', value: String(instant) };
-    if (defaultValue?.type === 'temporal') {
-        return { type: 'temporal', nativeType: defaultValue.nativeType, value: new Date(instant).toISOString() };
-    }
-    return undefined;
-}
-
-function bindRangeParameters(definitions: ParameterDefinitions, range: Range, values: SavedAnalyticsViewV1['parameters']) {
-    const from = definitions.filter(parameter => parameter.name === 'from');
-    const to = definitions.filter(parameter => parameter.name === 'to');
-    const start = rangeParameter(from[0]?.defaultValue, range.from);
-    const end = rangeParameter(to[0]?.defaultValue, range.to);
-    if (from.length !== 1 || to.length !== 1 || !start || !end) {
-        return { unavailable: 'range_parameters_not_declared' } as const;
-    }
-    const parameters = definitions.map(({ name, defaultValue }, index) => {
-        if (name === 'from') return start;
-        if (name === 'to') return end;
-        return values?.[index] ?? defaultValue;
-    });
-    if (parameters.some(value => value === undefined)) return { unavailable: 'series_unavailable' } as const;
-    return { parameters: parameters.filter(value => value !== undefined) };
-}
+import { readAnalyticsView } from './viewStorage.js';
 
 export async function readAnalyticsViewSeries(
     context: PluginInvocationContext,
     { viewRef, range }: AnalyticsViewSeriesInputV1,
-    queryReadAction: PluginContributionRef,
     runStatement: PluginContributionRef,
 ): Promise<AnalyticsViewSeriesResult> {
     const view = await readAnalyticsView(context, viewRef.artifactId);
@@ -54,20 +22,23 @@ export async function readAnalyticsViewSeries(
     const provenance = { queryRef };
     const mapping = view.presentation.series;
     if (!mapping) return { unavailable: 'period_measure_mapping_required', provenance } as const;
-    if (range.from >= range.to || !Number.isFinite(new Date(range.to).getTime())) {
-        return { unavailable: 'range_out_of_bounds', provenance } as const;
-    }
-
-    const definition = await readAnalyticsViewSourceDefinition(context, queryReadAction, queryRef);
-    if (isPluginActionApprovalRequestCreated(definition)) {
-        throw new PluginError({ code: 'analytics_view_source_approval_required', details: definition });
-    }
-    const bound = bindRangeParameters(definition.parameters, range, view.parameters);
-    if (bound.unavailable) return { unavailable: bound.unavailable, provenance };
     const operand: DatabaseStatementReadSavedQueryInputV1 = {
-        operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: bound.parameters,
+        operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: [...(view.parameters ?? [])], range,
     };
-    const output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
+    let output: unknown;
+    try {
+        output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
+    } catch (error) {
+        if (isPluginError(error)) {
+            if (error.code === 'range_parameters_not_declared' || error.code === 'range_out_of_bounds') {
+                return { unavailable: error.code, provenance };
+            }
+            if (error.code === 'database_saved_query_parameter_missing') {
+                return { unavailable: 'series_unavailable', provenance };
+            }
+        }
+        throw error;
+    }
     if (isPluginActionApprovalRequestCreated(output)) {
         throw new PluginError({ code: 'analytics_view_source_approval_required', details: output });
     }

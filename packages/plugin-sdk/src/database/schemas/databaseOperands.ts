@@ -58,6 +58,7 @@ export type DatabaseReadStatementInputV1 = z.infer<typeof DatabaseReadStatementI
 /** The Workbench resolves this operand before calling the native engine ABI. */
 export const DatabaseStatementReadSavedQueryInputV1Schema = z.extend(SavedDatabaseQueryStatementOperandV1Schema, {
     operation: z.literal('statement.run'), mode: z.literal('read'), demand: z.optional(DatabaseReadStatementDemandV1Schema),
+    range: z.optional(z.strictObject({ from: nonnegativeInteger, to: nonnegativeInteger })),
 });
 export const DatabaseWriteStatementInputV1Schema = z.strictObject({
     operation: z.literal('statement.run'), ...databaseOperationContextV1, mode: z.literal('write'),

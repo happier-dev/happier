@@ -11876,6 +11876,14 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+The unreleased 0.3 Database Workbench saved-query `statement.run` read input
+accepts an optional `range` with integer `from` and `to` epoch milliseconds.
+The Workbench reads the pinned revision for the requester and binds the range
+using the declared `from` and `to` parameter defaults to select the value
+types. Existing positional requests keep their behavior. The Analytics Views
+series Action and Workbench must use matching 0.3 builds because earlier strict
+statement input schemas reject the field.
+
 In unreleased 0.3, a dynamic Resource producer can supply partition and purpose
 pairs to its in-process invalidation callback. The same daemon passes the pairs
 to the producer's optional `invalidatedScopes` read option. Callbacks with no
