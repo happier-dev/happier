@@ -1,10 +1,15 @@
+import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { inTx } from '@/storage/inTx';
+import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
+import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
-import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
+import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
@@ -54,7 +59,7 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string; power?: string; renew?: string }>;
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -89,6 +94,33 @@ export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     return { context, provisioner, invoke };
 }
 
+export async function openHostedProvider(input: Readonly<{
+    managedId: string; requesterAccountId: string; requestId: string;
+    pluginId: string; localId: string; resourceId: string; resourceRevision: number;
+    orphanCleanup?: true;
+}>) {
+    const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
+    if (!targetKey) throw new ManagedMachineError('provider_unavailable');
+    const credential = await inTx(async tx => {
+        const minted = await mintManagedMachineSecretUseInTx(tx, {
+            managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
+            resourceId: input.resourceId, expectedRevision: input.resourceRevision,
+            jobId: input.requestId, workerIdentity: 'runtime_worker',
+            hostedPreset: input.orphanCleanup ? 'orphan-cleanup' : true,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        if (!minted.ok) return null;
+        const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
+        return grant.ok ? grant.value.secretValue : null;
+    });
+    if (credential === null) throw new ManagedMachineError('provider_unavailable');
+    const target = hostedMachineProvisionerTargets[targetKey];
+    const provider = await target.load();
+    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
+    return { target, provider, policy, credential,
+        savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
+}
+
 export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
@@ -105,14 +137,14 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
         return result;
     };
-    const recoverByCorrelation = async () => {
+    const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
             managedId: input.managedId, requestId: input.requestId, launch: input.choices,
-        } }), input.retainedResult);
+        } }), previous);
     };
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
-        ? await recoverByCorrelation()
+        ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
             { managedId: input.managedId, launch: input.choices, finiteRun: true }));
     let unresolvedObservations = 0;
@@ -122,7 +154,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
             // repeated acquire could create a second billable sandbox.
             if (++unresolvedObservations === 3) throw new HostedPresetRecoveryExhausted();
             await context.services.machineProvisioners.waitForNativeObservation();
-            result = await recoverByCorrelation();
+            result = await recoverByCorrelation(result);
         } else {
             if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
             await context.services.machineProvisioners.waitForNativeObservation();
@@ -130,7 +162,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
                 { nativeOperation: result.nativeOperationRef.value }), result);
         }
     }
-    if (result.kind === 'rejected') throw new PluginError({ code: result.code });
+    if (result.kind === 'rejected') throw new ManagedMachineNativeRefusal(result.code);
     if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
     const parsedResource = StrictJsonValueSchema.safeParse(result.resource.value);
     if (!parsedResource.success || !isJsonObject(parsedResource.data)) {
@@ -148,6 +180,10 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         const encoded = new TextDecoder().decode(decodeBase64(executed.stdoutBase64, 'base64')).trim();
         publicKey = decodeBase64(encoded, 'base64url');
         if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
-    } catch { throw new PluginError({ code: 'provider_unavailable' }); }
+    } catch {
+        // The acquired resource is known and the guest returned an unusable key.
+        // Settle the Run before the worker reaps it. A concurrent enrollment can still win.
+        throw new ManagedMachineNativeRefusal('provider_unavailable');
+    }
     return { nativeResource, installationPublicKey: publicKey };
 }

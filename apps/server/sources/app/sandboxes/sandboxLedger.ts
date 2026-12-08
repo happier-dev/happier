@@ -205,3 +205,23 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
         createdAt: lease.createdAt });
     return await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
 }
+
+/** Release Account-erasure holds only after the recorded resource is absent. */
+export async function settleErasedHostedSandboxLeasesInTx(tx: Tx, accountId: string, endedAt: Date): Promise<boolean> {
+    const leases = await tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses, 'hibernated'] } } });
+    let pending = false;
+    for (const lease of leases) {
+        const machine = await tx.managedMachine.findUnique({ where: { id: lease.managedMachineId },
+            select: { custodianAccountId: true, allocation: true } });
+        const absent = machine?.custodianAccountId === accountId && machine.allocation === 'confirmed-absent';
+        const neverStarted = !machine && lease.status === 'reserved' && !lease.providerResourceId && lease.resource === null;
+        if (!absent && !neverStarted) {
+            pending = true;
+            continue;
+        }
+        if (lease.status === 'hibernated') continue;
+        await settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt,
+            status: lease.status === 'running' ? 'settled' : 'failed' });
+    }
+    return !pending;
+}

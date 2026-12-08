@@ -1,16 +1,17 @@
 import tweetnacl from 'tweetnacl';
-import { HostedPresetRecoveryExhausted, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { HostedPresetRecoveryExhausted, openHostedProvider, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
-import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
-import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
-    readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { ManagedMachineError, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { destroyHostedPresetMachine } from '@/app/machines/managed/hostedMachineCleanup';
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
+import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -40,31 +41,6 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
-
-async function openHostedProvider(input: Readonly<{
-    managedId: string; requesterAccountId: string; requestId: string;
-    pluginId: string; localId: string; resourceId: string; resourceRevision: number;
-}>) {
-    const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
-    if (!targetKey) throw new ManagedMachineError('provider_unavailable');
-    const credential = await inReadSnapshot(async tx => {
-        const minted = await mintManagedMachineSecretUseInTx(tx, {
-            managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId, expectedRevision: input.resourceRevision,
-            jobId: input.requestId, workerIdentity: 'runtime_worker', hostedPreset: true,
-            expiresAt: new Date(Date.now() + 60_000),
-        });
-        if (!minted.ok) return null;
-        const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
-        return grant.ok ? grant.value.secretValue : null;
-    });
-    if (credential === null) throw new ManagedMachineError('provider_unavailable');
-    const target = hostedMachineProvisionerTargets[targetKey];
-    const provider = await target.load();
-    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
-    return { target, provider, policy, credential,
-        savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
-}
 
 const hostedLifecyclePageSize = 32;
 
@@ -122,6 +98,39 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         await reportManagedStoppedObservationInTx(tx, current, { observedAt: Date.now() }, { hostedRetentionStop: true });
     });
     return 'stopped';
+}
+
+/** Reap only a reported allocation whose admission has ended without enrolling a guest. */
+async function reapHostedPresetOrphans(input: Readonly<{
+    homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch;
+}>, onError: (error: unknown) => void): Promise<boolean> {
+    let retry = false;
+    let after: string | undefined;
+    do {
+        const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
+            where: { homeId: input.homeId, controllerMachineId: null, controllerInstallationId: null,
+                presetId: { not: null }, archivedAt: null, allocation: 'bound', enrolledMachineId: null,
+                ...(input.managedId ? { id: input.managedId } : after ? { id: { gt: after } } : {}) },
+            orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
+        });
+        if (rows.length === 0) return retry;
+        const runs = await db.automationRun.findMany({
+            where: { id: { in: rows.map(row => row.admittedActionRequestId) } },
+            select: { id: true, accountId: true, state: true },
+        });
+        const ended = new Map(runs.filter(run => isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
+        await Promise.all(rows.map(async row => {
+            if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
+            try {
+                if (!await destroyHostedPresetMachine(row, input)) retry = true;
+            } catch (error) {
+                onError(error);
+                retry = true;
+            }
+        }));
+        after = rows.length === hostedLifecyclePageSize ? rows.at(-1)?.id : undefined;
+    } while (after && !input.signal.aborted);
+    return retry;
 }
 
 async function runHostedLifecycleSweep(input: Readonly<{
@@ -332,24 +341,15 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     async function processJob(homeId: string, candidate: Candidate): Promise<void> {
+        let managedId: string | undefined;
         try {
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: candidate.requesterAccountId,
                 requestId: candidate.runId, presetId: candidate.presetId,
             }));
             if (controller.signal.aborted) return;
-            const admitted = await admitHostedPresetSandbox({ job }).catch(async error => {
-                // A missing Preset at admission has no native work to recover.
-                if (error instanceof ManagedMachineError && error.code === 'preset_not_found') {
-                    await inTx(tx => failAutomationRunWithoutContentInTx({
-                        tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
-                        previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
-                        where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
-                        now: new Date(),
-                    })).catch(onError);
-                }
-                throw error;
-            });
+            const admitted = await admitHostedPresetSandbox({ job });
+            managedId = admitted.machine.id;
             if (controller.signal.aborted) return;
             const provisioned = await provisionSandbox({ job, managed: admitted.machine,
                 ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
@@ -366,22 +366,25 @@ export function startHostedPresetWorker(options: Readonly<{
             });
             wake();
         } catch (error) {
-            if (error instanceof HostedPresetRecoveryExhausted) {
-                onError(error);
+            onError(error);
+            const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
+                : error instanceof HostedPresetRecoveryExhausted || error instanceof ManagedMachineNativeRefusal
+                    || (error instanceof ManagedMachineError && error.code === 'preset_not_found') ? error.code : undefined;
+            if (errorCode) {
                 try {
-                    // The resource may exist, so leave its managed recovery
-                    // record intact while settling the Run's visible failure.
-                    await inTx(tx => failAutomationRunWithoutContentInTx({
+                    const failed = await inTx(tx => failAutomationRunWithoutContentInTx({
                         tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
-                        previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
+                        previousState: 'queued', errorCode, settleWorkflowCustody: true,
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
                         now: new Date(),
                     }));
+                    if (failed.changed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
+                        signal: controller.signal, fetch: options.fetch ?? fetch }, onError)) {
+                        retryPending = true;
+                        scheduleRecovery();
+                    }
                     return;
                 } catch (settlementError) { onError(settlementError); }
-                retryPending = true;
-                scheduleRecovery();
-                return;
             }
             retryPending = true;
             scheduleRecovery();
@@ -415,6 +418,8 @@ export function startHostedPresetWorker(options: Readonly<{
         for (const machineId of machineIds) {
         }
         if (scanLifecycle) {
+            retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
+                fetch: options.fetch ?? fetch }, onError) || retryPending;
             lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
         } else for (const machineId of machineIds) {

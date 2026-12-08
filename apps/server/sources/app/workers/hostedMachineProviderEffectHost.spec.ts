@@ -37,7 +37,7 @@ describe('managed provider effect host', () => {
             expect.anything());
         expect(reports).toHaveBeenCalledOnce();
     });
-    it('keeps an uncertain replay in recovery without creating a second resource', async () => {
+    it('settles after three unknown observations without acquiring again', async () => {
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
         const unknown = { kind: 'unknown', recovery: { reference: 'managed-1', reason: 'native_result_unknown' } } as const;
         const reconcile = vi.fn(async () => unknown);
@@ -48,13 +48,19 @@ describe('managed provider effect host', () => {
                 bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
             activateAccount(api) { api.actions.register('acquire', acquire); api.actions.register('reconcile', reconcile); },
         };
-        await expect(runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult: reports,
-            bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(), choices: {},
-            managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true }))
-            .rejects.toMatchObject({ code: 'provider_unavailable' });
-        expect(acquire).not.toHaveBeenCalled();
-        expect(reconcile).toHaveBeenCalledTimes(3);
-        expect(reports).toHaveBeenCalledWith(unknown);
+        vi.useFakeTimers();
+        try {
+            const settled = Promise.allSettled([runManagedMachineProviderSandboxProvision({
+                ...policy, plugin, reportResult: reports,
+                bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(), choices: {},
+                managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true,
+            })]);
+            await vi.runAllTimersAsync();
+            expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'provider_unavailable' } }]);
+            expect(acquire).not.toHaveBeenCalled();
+            expect(reconcile).toHaveBeenCalledTimes(3);
+            expect(reports.mock.calls).toEqual([[unknown]]);
+        } finally { vi.useRealTimers(); }
     });
     it('spends a purpose capture only on its exact origin and method and refuses redirects', async () => {
         const materialize = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-token' } }));

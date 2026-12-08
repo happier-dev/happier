@@ -235,8 +235,7 @@ export async function mintPluginWebhookSecretUseInTx<
 }
 
 /**
- * Mints an authoritative `AdmittedSecretUse` from an active, non-archived `ManagedMachine`
- * durable row owned by `requesterAccountId`.
+ * Mints a credential use from the requester's live Machine or its pending hosted orphan cleanup.
  */
 export async function mintManagedMachineSecretUseInTx(
     tx: Tx,
@@ -249,7 +248,7 @@ export async function mintManagedMachineSecretUseInTx(
         workerIdentity: string;
         expiresAt: Date;
         now?: Date;
-        hostedPreset?: true;
+        hostedPreset?: true | 'orphan-cleanup';
     }>,
 ): Promise<AdmittedSecretUseMintResult<'always_on', 'cloud_machine_wake'>> {
     const now = input.now ?? new Date();
@@ -258,7 +257,9 @@ export async function mintManagedMachineSecretUseInTx(
             id: input.managedMachineId,
             custodianAccountId: input.requesterAccountId,
             archivedAt: null,
-            ...(input.hostedPreset ? { creationState: 'active', controllerMachineId: null,
+            ...(input.hostedPreset ? { ...(input.hostedPreset === 'orphan-cleanup'
+                ? { creationState: 'canceled', desired: 'delete', desiredWhen: 'now', enrolledMachineId: null, allocation: 'bound' }
+                : { creationState: 'active' }), controllerMachineId: null,
                 controllerInstallationId: null, admittedActionRequestId: input.jobId } : {}),
         },
         select: { id: true, bootstrapCredentialRef: true },

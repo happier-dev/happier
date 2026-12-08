@@ -8,13 +8,16 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -50,11 +53,12 @@ function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
     return { promise, resolve };
 }
 
-beforeAll(async () => {
+// A worker drains all queued Runs for its Home. Give each case its own SQLite database.
+beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
         initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
 }, 120_000);
-afterAll(async () => {
+afterEach(async () => {
     try { await harness?.close(); } finally { restoreEnv(initialEnv); }
 });
 
@@ -294,19 +298,22 @@ it('fails closed without a configured provisioner', async () => {
 it('drains past an older non-hosted window and a full page of failed hosted jobs', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const presetId = randomUUID();
+    const retiredPresetId = randomUUID();
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
     try {
-        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
-            headers: { 'x-test-user-id': account.id }, payload: {
-                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
-                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted',
-                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
-                        schemaVersion: 1, name: 'Hosted', choices: {} } } }, recipients: [],
-            } });
-        expect(saved.statusCode, saved.body).toBe(200);
+        for (const id of [presetId, retiredPresetId]) {
+            const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+                headers: { 'x-test-user-id': account.id }, payload: {
+                    homeId, id, owner: { kind: 'account', accountId: account.id },
+                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                    wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted',
+                        launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                            schemaVersion: 1, name: 'Hosted', choices: {} } } }, recipients: [],
+                } });
+            expect(saved.statusCode, saved.body).toBe(200);
+        }
     } finally { await app.close(); }
     const recipe = (placement: { presetId: string; controllerMachineId?: string }) => {
         const encoded = serializeAutomationStoredWorkflowDefinitionRecipeV2({
@@ -342,17 +349,18 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
     await db.automation.update({ where: { id: hosted.id }, data: {
-        templateCiphertext: recipe({ presetId: randomUUID() }),
+        templateCiphertext: recipe({ presetId: retiredPresetId }),
     } });
     const afterEdit = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: hosted.id,
         cause: { kind: 'manual', invokedAt: Date.now() }, manualIdempotencyKey: randomUUID(),
         triggerEvidenceEnvelope: null, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }));
     if (afterEdit.kind !== 'admitted') throw new Error(`Fixture not admitted: ${afterEdit.kind}`);
+    await db.managedMachinePreset.delete({ where: { id: retiredPresetId } });
     const requested: string[] = [];
     const worker = startHostedPresetWorker({ onError: () => undefined, provisionSandbox: async ({ job }) => {
         if (job.requesterAccountId !== account.id) throw new ManagedMachineError('provider_unavailable');
         requested.push(job.requestId);
-        if (job.requestId !== eligible.run.id) throw new ManagedMachineError('provider_unavailable');
+        if (job.requestId !== eligible.run.id) throw new ManagedMachineNativeRefusal('credential_unavailable');
         expect(job.presetId).toBe(presetId);
         return { nativeResource: { vmId: 'drained' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
     } });
@@ -363,6 +371,10 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         expect(run.assignments).toHaveLength(1);
         expect(new Set(requested)).toEqual(new Set([...rejected, eligible.run.id]));
         expect(requested).toHaveLength(33);
+        const failed = await db.automationRun.count({ where: {
+            id: { in: rejected }, state: 'failed', revision: 1, errorCode: 'credential_unavailable',
+        } });
+        expect(failed).toBe(rejected.length);
         const refused = await db.automationRun.findUniqueOrThrow({ where: { id: afterEdit.run.id } });
         expect(refused).toMatchObject({ state: 'failed', errorCode: 'preset_not_found' });
     } finally {
@@ -371,7 +383,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -427,6 +439,20 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
             recipeFeaturePolicy: { workflowsEnabled: true } }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+        const checkHostedTerms = scenario === 'terms-required' || scenario === 'terms-consented';
+        const termsEnv = { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' };
+        if (checkHostedTerms) {
+            const legal = createAuthenticatedTestApp();
+            registerTermsAcceptanceRoutes(legal, termsEnv);
+            try {
+                const accepted = await legal.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
+                    headers: { 'x-test-user-id': account.id }, payload: {
+                        context: scenario === 'terms-consented' ? 'cloud_machine' : 'always_on',
+                        termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    } });
+                expect(accepted.statusCode, accepted.body).toBe(200);
+            } finally { await legal.close(); }
+        }
         if (scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') {
             const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
@@ -464,13 +490,18 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
             return Buffer.concat([header, bytes]);
         };
         let recoverReads = 0;
+        let deleted = false;
+        let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
+            if (deleted && location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
+                && init?.method === 'GET') return Response.json([]);
             if ((scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') && location.origin === 'https://api.e2b.app'
                 && location.pathname === '/v2/sandboxes' && init?.method === 'GET') {
                 recoverReads++;
-                if (scenario === 'unresolved-exhausted' || scenario === 'unresolved-transient' && recoverReads === 1) return Response.json([]);
+                if (scenario === 'unresolved-exhausted' && recoverReads <= 3
+                    || scenario === 'unresolved-transient' && recoverReads === 1) return Response.json([]);
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
                 return Response.json([{ sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': row.id } }]);
             }
@@ -478,9 +509,16 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
                 && init?.method === 'POST') {
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
                 expect(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)).templateID).toBe('base');
+                if (scenario === 'provider-refused') return new Response(null, { status: 403 });
                 return Response.json({ sandboxID: 'sandbox-1' });
             }
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
+                if (init?.method === 'DELETE') {
+                    if (refuseDelete) return new Response(null, { status: 503 });
+                    deleted = true;
+                    return new Response(null, { status: 204 });
+                }
+                if (deleted) return new Response(null, { status: 404 });
                 return Response.json({ sandboxID: 'sandbox-1', state: 'running', endAt: new Date(Date.now() + 300_000).toISOString(),
                     envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': (await db.managedMachine.findFirstOrThrow({
                         where: { presetId }, select: { id: true },
@@ -493,7 +531,7 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
                     allocationAtBootstrap = readStoredOpaquePresetLaunch(row.launch).content;
                     if (scenario === 'concurrent') await releaseInterruptedBootstrap.promise;
                 }
-                let stdout = encodeBase64(sandboxKeys.publicKey, 'base64url');
+                let stdout = scenario === 'orphaned-bootstrap' ? 'invalid-key' : encodeBase64(sandboxKeys.publicKey, 'base64url');
                 if (guestHome) {
                     const { process: { cmd, args } } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
                     if (legacyGuest) expect(cmd).toBe('sh');
@@ -512,7 +550,9 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
         const onError = vi.fn();
         const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fakeE2bFetch });
         writerSelection.enabled = scenario === 'interrupted';
-        const worker = startHostedPresetWorker({ redisEnabled: false, onError, provisionSandbox: async input => {
+        const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
+        if (checkHostedTerms) process.env.HAPPIER_CANONICAL_SERVER_URL = termsEnv.HAPPIER_CANONICAL_SERVER_URL;
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError, provisionSandbox: async input => {
             if (input.job.presetId === presetId && scenario === 'edited-after-admission') {
                 const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
                 const snapshot = readStoredOpaquePresetLaunch(row.launch);
@@ -547,18 +587,89 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
                 return;
             }
             await worker.settled();
-            if (scenario === 'unresolved-exhausted') {
-                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
-                expect(row.allocation).toBe('may-exist');
-                expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
-                    t: 'plain', v: { nativeResult: { kind: 'unknown' } },
+            if (scenario === 'unresolved-exhausted' || scenario === 'orphaned-bootstrap') {
+                const run = await db.automationRun.findUniqueOrThrow({
+                    where: { id: admitted.run.id }, include: { assignments: true },
                 });
+                const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                expect(run).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable', assignments: [] });
+                expect(machine.enrolledMachineId).toBeNull();
+                if (scenario === 'unresolved-exhausted') {
+                    expect(recoverReads).toBe(3);
+                    expect(machine.allocation).toBe('may-exist');
+                    expect(deleted).toBe(false);
+                } else {
+                    expect(deleted).toBe(false);
+                    expect(machine.allocation).toBe('bound');
+                    await worker.stop();
+                    refuseDelete = false;
+                    const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                    try {
+                        await restarted.settled();
+                        expect(deleted).toBe(true);
+                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                            .toMatchObject({ allocation: 'confirmed-absent' });
+                    } finally { await restarted.stop(); }
+                }
+                return;
+            }
+            if (scenario === 'terms-required') {
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } }))
+                    .toMatchObject({ state: 'failed', errorCode: 'terms_acceptance_required' });
+                expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
+                return;
+            }
+            if (scenario === 'terms-consented') {
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
+                return;
+            }
+            if (scenario === 'account-erasure') {
+                const { eraseHostedMachinesForAccount } = await import('../machines/managed/hostedMachineCleanup');
+                const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                expect(machine).toMatchObject({ allocation: 'bound', enrolledMachineId: expect.any(String) });
+                const lease = await db.hostedSandboxLease.create({ data: {
+                    accountId: account.id, managedMachineId: machine.id, provider: 'e2b',
+                    providerResourceId: 'sandbox-1', resourceTier: 'standard_2vcpu_4gb', status: 'running',
+                    reservedCredits: 1_000, includedReservedCredits: 1_000, startedAt: new Date(),
+                    expiresAt: new Date(Date.now() + 300_000), fenceToken: randomUUID(),
+                } });
+                await worker.stop();
+                vi.stubGlobal('fetch', fakeE2bFetch);
+                try {
+                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
+                    expect(calls.filter(url => url.endsWith('/sandboxes/sandbox-1'))).toHaveLength(1);
+                    await db.account.update({ where: { id: account.id }, data: { status: 'disabled' } });
+                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
+                    expect(deleted).toBe(false);
+                    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
+                        .toMatchObject({ status: 'running', endedAt: null });
+                    refuseDelete = false;
+                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    expect(deleted).toBe(true);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                        .toMatchObject({ allocation: 'confirmed-absent' });
+                    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
+                        .toMatchObject({ status: 'settled', endedAt: expect.any(Date) });
+                    const effects = [...calls];
+                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    expect(calls).toEqual(effects);
+                } finally { vi.unstubAllGlobals(); }
+                return;
+            }
+            if (scenario === 'provider-refused') {
+                const where = { id: admitted.run.id };
+                const refused = await db.automationRun.findUniqueOrThrow({ where });
+                expect(refused).toMatchObject({
+                    state: 'failed', errorCode: 'credential_unavailable', revision: admitted.run.revision + 1,
+                });
+                expect(refused.finishedAt).not.toBeNull();
                 worker.wake();
                 await worker.settled();
-                expect(recoverReads).toBe(3);
+                expect(await db.automationRun.findUniqueOrThrow({ where })).toEqual(refused);
+                expect(calls).toEqual(['https://api.e2b.app/v2/sandboxes']);
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
-                    select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'provider_unavailable' });
                 return;
             }
             if (scenario === 'unresolved-transient') {
@@ -633,6 +744,8 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);
             if (guestHome) await rm(guestHome, { recursive: true, force: true });
+            if (previousCanonicalUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+            else process.env.HAPPIER_CANONICAL_SERVER_URL = previousCanonicalUrl;
             writerSelection.enabled = false;
         }
     },

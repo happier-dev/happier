@@ -1,3 +1,4 @@
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
@@ -297,6 +298,11 @@ Promise<ManagedAcquireAdmissionResult> {
                         id: preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null })) {
                         throw new ManagedMachineError('preset_limit_reached');
                     }
+                }
+                if (params.hostedPreset) {
+                    const account = await tx.account.findUnique({ where: { id: params.requesterAccountId }, select: { status: true } });
+                    if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
+                    await acceptHostedTermsOptInInTx(tx, { accountId: params.requesterAccountId, context: 'cloud_machine', env: process.env });
                 }
                 const scopeChoice = request.input.creationScopeRetention;
                 const creationScopeRetention = scopeChoice ? { ...scopeChoice } : undefined;
