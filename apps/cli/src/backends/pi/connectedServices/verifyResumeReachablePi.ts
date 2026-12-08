@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
 import { basename, isAbsolute, join } from 'node:path';
 
 import type {
@@ -45,13 +46,13 @@ export async function verifyResumeReachablePi(
   const candidatePersistedSessionFile = asNonEmptyString(input.candidatePersistedSessionFile);
   const vendorResumeId = asNonEmptyString(input.vendorResumeId);
   if (!vendorResumeId) {
-    return { ok: false, reason: 'pi_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.piSessionFileNotFound };
   }
   const sessionId = targetStrict
     ? resolvePiSessionIdFromResumeReference(vendorResumeId)
     : await resolveExpectedPiSessionIdForResume(vendorResumeId);
   if (!sessionId) {
-    return { ok: false, reason: 'pi_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.piSessionFileNotFound };
   }
 
   if (
@@ -86,5 +87,5 @@ export async function verifyResumeReachablePi(
     return { ok: true, resolvedPath };
   }
 
-  return { ok: false, reason: 'pi_session_file_not_found' };
+  return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.piSessionFileNotFound };
 }

@@ -45,6 +45,19 @@ describe('canContinueFailedResumeWithHistory', () => {
         expect(canContinueFailedResumeWithHistory(resumeUnreachable('agy_session_state_not_found'))).toBe(true);
     });
 
+    it('does not offer it when the gate could not prove the conversation is gone', () => {
+        // A provider without a reachability probe, a transient store read failure and an unsanitizable
+        // reason all fail the gate without proving anything about the conversation.
+        for (const reason of [
+            'reachability_check_not_implemented',
+            'claude_native_store_unreachable',
+            'resume_reachability_unavailable',
+            'codex_session_index_reconciliation_failed',
+        ]) {
+            expect(canContinueFailedResumeWithHistory(resumeUnreachable(reason))).toBe(false);
+        }
+    });
+
     it('does not offer it for a resume plumbing fault or an unrelated spawn failure', () => {
         expect(canContinueFailedResumeWithHistory(
             resumeUnreachable(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.resumeReachabilityInputsMissing),

@@ -7,6 +7,8 @@ import {
   SpawnSessionExecutionAuthorizationSchema,
   SpawnSessionTerminalSchema,
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
+  CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS,
+  isConnectedServiceResumeConversationGoneReason,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
   isSpawnSessionErrorDetail,
   normalizeSpawnSessionErrorDetail,
@@ -332,6 +334,23 @@ describe('spawn-session error detail contract (D2 structured continuity)', () =>
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail(undefined)).toBe(false);
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail({ kind: 'something_else' })).toBe(false);
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail('provider_session_state_unavailable_for_resume')).toBe(false);
+  });
+
+  it('classifies only reasons that prove the native conversation is not in the target store as gone', () => {
+    for (const reason of Object.values(CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS)) {
+      expect(isConnectedServiceResumeConversationGoneReason(reason)).toBe(true);
+    }
+    for (const reason of [
+      'reachability_check_not_implemented',
+      'claude_native_store_unreachable',
+      'resume_reachability_unavailable',
+      'resume_reachability_inputs_missing',
+      'codex_session_index_reconciliation_failed',
+      '',
+      null,
+    ]) {
+      expect(isConnectedServiceResumeConversationGoneReason(reason)).toBe(false);
+    }
   });
 
   it('recognizes generic connected-service diagnostic spawn details', () => {

@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
 import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -51,7 +52,7 @@ export async function verifyResumeReachableCodex(
 ): Promise<VerifyResumeReachableResult> {
   const vendorResumeId = normalizeCodexVendorResumeId(input.vendorResumeId);
   if (!vendorResumeId) {
-    return { ok: false, reason: 'codex_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.codexSessionFileNotFound };
   }
 
   const codexHome = input.targetMaterializedEnv.CODEX_HOME?.trim()
@@ -119,5 +120,5 @@ export async function verifyResumeReachableCodex(
     return await acceptReachablePath(visiblePath);
   }
 
-  return { ok: false, reason: 'codex_session_file_not_found' };
+  return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.codexSessionFileNotFound };
 }

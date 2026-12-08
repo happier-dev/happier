@@ -31,11 +31,9 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { MarkdownSpansView } from '@/components/markdown/MarkdownSpansView';
 import { splitPlainTextWithAutoLinks } from '@/components/markdown/parseMarkdownSpans';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
-import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
+import { openContinueWithHistoryFlow } from '@/components/sessions/fork/openContinueWithHistoryFlow';
 import type { TranscriptForkCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
-import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 
 const EVENT_ICON_SIZE = 18;
 // Derived, not chosen: the spinner replaces the glyph in the same slot, so it must paint the same
@@ -338,11 +336,7 @@ const OpenUrlActionButton = React.memo(function OpenUrlActionButton(props: { act
     );
 });
 
-/**
- * The Agent's own conversation is gone but the transcript is not: continue from the latest message
- * through the existing Replay fork. The strategy modal owns the effect and its progress; this tap is
- * the reader's choice of Replay, so the modal starts it on open.
- */
+/** The Agent's own conversation is gone: one tap is the reader's choice of the shared Continue with history flow. */
 const ContinueWithHistoryActionButton = React.memo(function ContinueWithHistoryActionButton(props: {
     sessionId: string;
     forkCommon: TranscriptForkCommon;
@@ -355,22 +349,13 @@ const ContinueWithHistoryActionButton = React.memo(function ContinueWithHistoryA
     const label = t('message.eventActionContinueWithHistory');
     const handlePress = React.useCallback(() => {
         if (!isForkAllowed()) return;
-        const source = forkCommon.sessionForkSupportSource;
-        const serverId = resolveServerIdForSessionIdFromLocalCache(sessionId) ?? null;
-        openSessionForkStrategyFlow({
+        openContinueWithHistoryFlow({
             sessionId,
-            forkSupportSource: source,
-            serverId,
-            machineId: readMachineTargetForSession(sessionId)?.machineId ?? source?.metadata?.machineId ?? null,
-            forkPoint: { type: 'latest' },
+            forkSupportSource: forkCommon.sessionForkSupportSource,
             settings: forkCommon,
-            replayEnabled: forkCommon.sessionReplayEnabled,
             executionRunsEnabled: forkCommon.executionRunsEnabled,
             agentSwitchingEnabled: forkCommon.agentSwitchingEnabled,
-            initialRoute: 'replay',
-            navigateToSession: (childSessionId, options) => navigateToSession(childSessionId, {
-                serverId: options?.serverId ?? serverId ?? undefined,
-            }),
+            navigateToSession,
             navigateToNewSession: (route) => {
                 router.push(route as never);
             },
