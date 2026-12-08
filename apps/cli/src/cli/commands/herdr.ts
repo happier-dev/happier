@@ -1,7 +1,4 @@
-import { createHerdrClient } from '@/integrations/herdr/client';
 import { HERDR_USAGE } from './herdrHelp';
-import { runHerdrForeground } from '@/integrations/herdr/foreground';
-import { HERDR_ACTION_TIMEOUT_MS, HERDR_STARTUP_TIMEOUT_MS, resolveHerdrRuntimeBinary } from '@/integrations/herdr/runtimeBinary';
 
 import type { CommandContext } from '../commandRegistry';
 
@@ -18,6 +15,15 @@ export async function handleHerdrCliCommand(context: CommandContext): Promise<vo
     console.log('Already inside Herdr. Use its workspace and pane controls here.');
     return;
   }
+  const [
+    { HERDR_ACTION_TIMEOUT_MS, HERDR_STARTUP_TIMEOUT_MS, resolveHerdrRuntimeBinary },
+    { createHerdrClient },
+    { runHerdrForeground },
+  ] = await Promise.all([
+    import('@/integrations/herdr/runtimeBinary'),
+    import('@/integrations/herdr/client'),
+    import('@/integrations/herdr/foreground'),
+  ]);
   const binary = await resolveHerdrRuntimeBinary({
     actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS,
   });

@@ -1,16 +1,31 @@
-import {
-    PluginUiActionControlEventV1Schema,
-    PluginUiActionControlExecutionV1Schema,
-    PluginUiActionControlPreparationV1Schema,
-    PluginUiActionControlPresentationV1Schema,
-    type PluginUiActionControlPreparationV1,
-    type PluginUiActionControlRequestV1,
+import type {
+    PluginUiActionControlExecutionV1,
+    PluginUiActionControlPreparationV1,
+    PluginUiActionControlPresentationV1,
+    PluginUiActionControlRequestV1,
 } from '@happier-dev/protocol/plugins/ui/client';
-import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, PluginError } from '../errors.js';
 import { mergeAbortSignals } from '../http/service.js';
 import type { Disposable } from '../registration/contracts.js';
-import type { PluginUiActionControlExecutionV1, PluginUiActionControlPresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
+
+type PluginUiClientModule = typeof import('@happier-dev/protocol/plugins/ui/client');
+type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
+
+let pluginUiClientPromise: Promise<PluginUiClientModule> | undefined;
+function loadPluginUiClient(): Promise<PluginUiClientModule> {
+    return (pluginUiClientPromise ??= import('@happier-dev/protocol/plugins/ui/client').catch(error => {
+        pluginUiClientPromise = undefined;
+        throw error;
+    }));
+}
+
+let actionExecutionResultPromise: Promise<ActionExecutionResultModule> | undefined;
+function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
+    return (actionExecutionResultPromise ??= import('@happier-dev/protocol/actions/actionExecutionResult').catch(error => {
+        actionExecutionResultPromise = undefined;
+        throw error;
+    }));
+}
 
 export type PluginUiActionControlPresentation = Readonly<PluginUiActionControlPresentationV1>;
 export type PluginUiActionControlPreparation = Readonly<PluginUiActionControlPreparationV1>;
@@ -60,6 +75,13 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
         try { params.controller.onSettled(execution); } catch { /* Isolate author callback failure. */ }
     };
     try {
+        assertActive();
+        const {
+            PluginUiActionControlEventV1Schema,
+            PluginUiActionControlExecutionV1Schema,
+            PluginUiActionControlPreparationV1Schema,
+            PluginUiActionControlPresentationV1Schema,
+        } = await loadPluginUiClient();
         assertActive();
         subscription = await params.subscribe((value, subscriptionId) => {
             if (lifetime.signal.aborted) return;
@@ -115,6 +137,7 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
                     preparation.abort.abort();
                     if (input !== null && params.lifetimeSignal.aborted) {
                         // Mount retirement can lose the receipt after the submitted effect ran.
+                        const { projectUnexpectedActionFailureV1 } = await loadActionExecutionResult();
                         settle(PluginUiActionControlExecutionV1Schema.parse({ ...projectUnexpectedActionFailureV1(null), requestId: event.requestId }));
                         return;
                     }

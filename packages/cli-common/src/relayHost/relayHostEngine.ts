@@ -8,7 +8,16 @@ import { dirname, join, posix as posixPath } from 'node:path';
 
 import { PUBLIC_RELEASE_RING_IDS, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile } from '../happierCloud.js';
-import { OrganizationPolicyActionError, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+
+type OrganizationPolicyModule = typeof import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1');
+let organizationPolicyPromise: Promise<OrganizationPolicyModule> | undefined;
+function loadOrganizationPolicyModule(): Promise<OrganizationPolicyModule> {
+  return (organizationPolicyPromise ??= import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').catch((error) => {
+    organizationPolicyPromise = undefined;
+    throw error;
+  }));
+}
 import { parsePowerShellQuotedText } from '../service/discovery/_shared.js';
 
 import {
@@ -81,7 +90,14 @@ import type {
   RelayRuntimeTaskParams,
   SystemTaskSshConnectionConfig,
 } from '../systemTasks/kinds/relayRuntimeKinds.js';
-import { buildRemoteBootstrapCommand } from '../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
+type RemoteBootstrapCommandBuilderModule = typeof import('../systemTasks/ssh/remoteBootstrapCommandBuilder.js');
+let remoteBootstrapCommandBuilderPromise: Promise<RemoteBootstrapCommandBuilderModule> | undefined;
+function loadRemoteBootstrapCommandBuilder(): Promise<RemoteBootstrapCommandBuilderModule> {
+  return (remoteBootstrapCommandBuilderPromise ??= import('../systemTasks/ssh/remoteBootstrapCommandBuilder.js').catch((error) => {
+    remoteBootstrapCommandBuilderPromise = undefined;
+    throw error;
+  }));
+}
 import { parseJsonLinesBestEffort } from '../ssh/index.js';
 
 export type RelayHostRemoteCommandResult = Readonly<{ status: number; stdout: string; stderr: string }>;
@@ -1630,10 +1646,14 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const freshPersonalHome = purpose?.kind === 'personal-home' && persistedPurpose === undefined && !preservedHomeDataPresent;
     if (freshPersonalHome) {
       if (organizationPolicy.status === 'invalid') {
+        const { OrganizationPolicyActionError } = await loadOrganizationPolicyModule();
         throw new OrganizationPolicyActionError('organization_policy_invalid', organizationPolicy.error.path, organizationPolicy.error.code);
       }
       const personalHome = (organizationPolicy.status === 'loaded' ? organizationPolicy.policy.personalHome : undefined) ?? resolveBuildDefaultProfile().personalHome;
-      if (personalHome?.value === 'off') throw new OrganizationPolicyActionError('organization_policy_off', 'personalHome');
+      if (personalHome?.value === 'off') {
+        const { OrganizationPolicyActionError } = await loadOrganizationPolicyModule();
+        throw new OrganizationPolicyActionError('organization_policy_off', 'personalHome');
+      }
     }
     const forcedRelays = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.relays : undefined;
     if (forcedRelays) {
@@ -2196,6 +2216,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         })
       : null;
 
+    const { buildRemoteBootstrapCommand } = await loadRemoteBootstrapCommandBuilder();
     const result = await deps.runRemoteText({
       ssh: params.ssh,
       knownHostsMode,
@@ -2296,6 +2317,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     // stops/unregisters the service, and removes only runtime-owned entries through the
     // runtime-owned allowlist while preserving the Home database, files, master secret and
     // configuration. The source side emits no service or deletion command of its own.
+    const { buildRemoteBootstrapCommand } = await loadRemoteBootstrapCommandBuilder();
     const result = await deps.runRemoteText({
       ssh: params.ssh,
       knownHostsMode,

@@ -1,8 +1,44 @@
-import { SessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
-import { projectUsageSessionTimingV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { SessionDisplayProjectionV1Schema, SessionSharedDisplayEnvelopeV1Schema, SessionOwnerDisplayEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import type { SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, SessionDisplayProjectionV1, SessionSharedDisplayV1, SessionOwnerDisplayV1, SessionSharedDisplayEnvelopeV1, SessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
+
+type SessionMetadataSchemasModule = typeof import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+type SessionDisplayProjectionModule = typeof import('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1');
+type SessionDisplaySchemasModule = typeof import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1');
+type UsageWorkEvidenceModule = typeof import('@happier-dev/protocol/usage/usageWorkEvidence');
+
+let sessionMetadataSchemasPromise: Promise<SessionMetadataSchemasModule> | undefined;
+function loadSessionMetadataSchemas(): Promise<SessionMetadataSchemasModule> {
+  return (sessionMetadataSchemasPromise ??= import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1').catch((error) => {
+    sessionMetadataSchemasPromise = undefined;
+    throw error;
+  }));
+}
+
+let sessionDisplayModulesPromise: Promise<Readonly<{
+  projection: SessionDisplayProjectionModule;
+  schemas: SessionDisplaySchemasModule;
+}>> | undefined;
+function loadSessionDisplayModules(): Promise<Readonly<{
+  projection: SessionDisplayProjectionModule;
+  schemas: SessionDisplaySchemasModule;
+}>> {
+  return (sessionDisplayModulesPromise ??= Promise.all([
+    import('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1'),
+    import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1'),
+  ]).then(([projection, schemas]) => ({ projection, schemas })).catch((error) => {
+    sessionDisplayModulesPromise = undefined;
+    throw error;
+  }));
+}
+
+let usageWorkEvidencePromise: Promise<UsageWorkEvidenceModule> | undefined;
+function loadUsageWorkEvidence(): Promise<UsageWorkEvidenceModule> {
+  return (usageWorkEvidencePromise ??= import('@happier-dev/protocol/usage/usageWorkEvidence').catch((error) => {
+    usageWorkEvidencePromise = undefined;
+    throw error;
+  }));
+}
 
 export type SessionMetadataOwnerTupleMutationValueV1<M, A> = Readonly<{
   metadata: M;
@@ -215,6 +251,14 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
   requireAvailableProof?: true;
 }>): Promise<SessionDisplayProjectionV1 | null> {
   try {
+    const {
+      projection: { projectSessionDisplayV1 },
+      schemas: {
+        SessionDisplayProjectionV1Schema,
+        SessionSharedDisplayEnvelopeV1Schema,
+        SessionOwnerDisplayEnvelopeV1Schema,
+      },
+    } = await loadSessionDisplayModules();
     const next = projectSessionDisplayV1(params);
     const parsed = SessionDisplayProjectionV1Schema.safeParse(params.current?.displayProjectionV1);
     const current = parsed.success && params.current
@@ -407,6 +451,11 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
   }
   // Migration always preserves the source values. The server validates this
   // privacy split independently of the subsequent ordinary edit.
+  const {
+    createSessionOwnerMetadataV1,
+    projectSessionOwnerCompatibilityViewV1,
+    projectSessionSharedMetadataV1,
+  } = await loadSessionMetadataSchemas();
   const createdOwnerMetadata = createSessionOwnerMetadataV1({
     metadata,
   });
@@ -455,11 +504,12 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
   };
 }
 
-function buildOwnerMigrationPatchV1<M, A>(params: Readonly<{
+async function buildOwnerMigrationPatchV1<M, A>(params: Readonly<{
   current: SessionMetadataLegacyOwnerTupleMutationSnapshotV1<M, A>;
   prepared: PreparedOwnerMutation<M, A>;
   currentness: SessionMetadataOwnerMigrationCurrentnessV1;
-}>): SessionMetadataOwnerMigrationPatchV1 {
+}>): Promise<SessionMetadataOwnerMigrationPatchV1> {
+  const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
   return {
     mode: 'owner_migration',
     usageTimingV1: projectUsageSessionTimingV1(params.prepared.value),
@@ -543,6 +593,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     if (current.mode !== 'owner') {
       throw createTupleMutationError('Display backfill requires the full owner tuple', 'metadata_privacy_upgrade_required');
     }
+    const { schemas: { SessionDisplayProjectionV1Schema } } = await loadSessionDisplayModules();
     const parsed = SessionDisplayProjectionV1Schema.safeParse(current.displayProjectionV1);
     if (parsed.success && parsed.data.sourceMetadataVersion === current.metadataVersion
       && parsed.data.metadataLayoutVersion === current.metadataLayoutVersion && parsed.data.owner
@@ -571,6 +622,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     if (tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
+    const { SessionSharedMetadataV1Schema } = await loadSessionMetadataSchemas();
     const strictShared = SessionSharedMetadataV1Schema.safeParse(
       updatedMetadata,
     );
@@ -610,6 +662,11 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     }
   }
 
+  const {
+    createSessionOwnerMetadataV1,
+    projectSessionOwnerCompatibilityViewV1,
+    projectSessionSharedMetadataV1,
+  } = await loadSessionMetadataSchemas();
   let ownerMetadata = current.value.ownerMetadata;
   let ownerMetadataChanged = false;
   if (mutation.kind === 'metadata') {
@@ -684,7 +741,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
  * Callers that must compose metadata replacement into a larger canonical
  * transaction use this owner instead of rebuilding tuple projection/CAS rules.
  */
-function buildPreparedSessionMetadataTuplePatchV1<M, A>(
+async function buildPreparedSessionMetadataTuplePatchV1<M, A>(
   current: Exclude<
     SessionMetadataTupleMutationSnapshotV1<M, A>,
     SessionMetadataLegacyOwnerTupleMutationSnapshotV1<M, A>
@@ -692,7 +749,8 @@ function buildPreparedSessionMetadataTuplePatchV1<M, A>(
   prepared:
     | PreparedOwnerMutation<M, A>
     | PreparedSharedEditorMutation<M>,
-): SessionMetadataTuplePatchV1 {
+): Promise<SessionMetadataTuplePatchV1> {
+  const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
   if (current.mode === 'owner' && prepared.mode === 'owner') {
     return {
       mode: 'owner',
@@ -745,7 +803,7 @@ export async function prepareSessionMetadataTuplePatchV1<M, A>(
   const prepared = await prepareTupleMutation<M, A>(params);
   return prepared === null
     ? null
-    : buildPreparedSessionMetadataTuplePatchV1<M, A>(params.current, prepared);
+    : await buildPreparedSessionMetadataTuplePatchV1<M, A>(params.current, prepared);
 }
 
 /**
@@ -849,7 +907,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
         );
       }
       params.assertCurrent?.();
-      const patch = buildOwnerMigrationPatchV1({
+      const patch = await buildOwnerMigrationPatchV1({
         current: source,
         prepared,
         currentness: ownerMigrationCurrentness,
@@ -981,6 +1039,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
           return current;
         }
         params.assertCurrent?.();
+        const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
         const result = await params.mutateLegacy({
           kind: 'metadata',
           usageTimingV1: projectUsageSessionTimingV1({ metadata: updatedMetadata, agentState: current.value.agentState }),
@@ -1001,6 +1060,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
         return current;
       }
       params.assertCurrent?.();
+      const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
       const result = await params.mutateLegacy({
         kind: 'agentState',
         usageTimingV1: projectUsageSessionTimingV1({ metadata: current.value.metadata, agentState: updatedAgentState }),
@@ -1045,7 +1105,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     }
 
     params.assertCurrent?.();
-    const tuplePatch = buildPreparedSessionMetadataTuplePatchV1(current, prepared);
+    const tuplePatch = await buildPreparedSessionMetadataTuplePatchV1(current, prepared);
     const patch = tuplePatch.mode === 'owner' ? {
       ...tuplePatch,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),

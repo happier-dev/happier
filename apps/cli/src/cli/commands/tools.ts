@@ -2,17 +2,58 @@ import chalk from 'chalk';
 import { TOOLS_USAGE } from './toolsHelp';
 
 import type { CommandContext } from '@/cli/commandRegistry';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import type { ToolsCommandDeps, AccountToolCallResult, listAccountTools } from './toolsAccount';
 import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
 import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
 import { hasSessionMcpContext, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
-import { logger } from '@/ui/logger';
-import { projectActionFailureForAgentV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+
+type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
+type ActionIdsModule = typeof import('@happier-dev/protocol/actions/actionIds');
+type QualifiedActionIdModule = typeof import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+type ControlErrorMappingModule = typeof import('@/cli/control/controlErrorMapping');
+type LoggerModule = typeof import('@/ui/logger');
+
+let actionExecutionResultPromise: Promise<ActionExecutionResultModule> | undefined;
+function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
+  return (actionExecutionResultPromise ??= import('@happier-dev/protocol/actions/actionExecutionResult').catch((error) => {
+    actionExecutionResultPromise = undefined;
+    throw error;
+  }));
+}
+
+let actionIdsPromise: Promise<ActionIdsModule> | undefined;
+function loadActionIds(): Promise<ActionIdsModule> {
+  return (actionIdsPromise ??= import('@happier-dev/protocol/actions/actionIds').catch((error) => {
+    actionIdsPromise = undefined;
+    throw error;
+  }));
+}
+
+let qualifiedActionIdPromise: Promise<QualifiedActionIdModule> | undefined;
+function loadQualifiedActionId(): Promise<QualifiedActionIdModule> {
+  return (qualifiedActionIdPromise ??= import('@happier-dev/protocol/plugins/actions/qualifiedActionId').catch((error) => {
+    qualifiedActionIdPromise = undefined;
+    throw error;
+  }));
+}
+
+let controlErrorMappingPromise: Promise<ControlErrorMappingModule> | undefined;
+function loadControlErrorMapping(): Promise<ControlErrorMappingModule> {
+  return (controlErrorMappingPromise ??= import('@/cli/control/controlErrorMapping').catch((error) => {
+    controlErrorMappingPromise = undefined;
+    throw error;
+  }));
+}
+
+let loggerPromise: Promise<LoggerModule> | undefined;
+function loadLogger(): Promise<LoggerModule> {
+  return (loggerPromise ??= import('@/ui/logger').catch((error) => {
+    loggerPromise = undefined;
+    throw error;
+  }));
+}
 export type { ToolsCommandDeps } from './toolsAccount';
 
 type AccountToolsListing = Awaited<ReturnType<typeof listAccountTools>>;
@@ -100,7 +141,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         if (!connection.ok) return refuseToolsScript(connection.errorCode, connection.error,
           'failureCause' in connection ? connection.failureCause : undefined);
         if (!connection.supported) {
-          await connection.close().catch(() => logger.debug('[tools] Session connection cleanup failed'));
+          await connection.close().catch(async () => (await loadLogger()).logger.debug('[tools] Session connection cleanup failed'));
           return refuseToolsScript('feature_disabled', 'Script runner is disabled for this Session.');
         }
         return connection;
@@ -126,7 +167,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         try { return await connection.execute(operation, input, activeSignal); }
         finally {
           try { await connection.close(); }
-          catch { logger.debug('[tools] Account connection cleanup failed'); }
+          catch { (await loadLogger()).logger.debug('[tools] Account connection cleanup failed'); }
         }
       })();
       if (result.ok) {
@@ -208,8 +249,14 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       const toolName = requireFlagValue(args, '--tool');
       const argsJson = requireFlagValue(args, '--args-json');
       const parsedArgs = JSON.parse(argsJson);
-      const qualifiedAction = source === 'happier'
-        && (ActionIdSchema.safeParse(toolName).success || Boolean(parseQualifiedPluginActionId(toolName)));
+      let qualifiedAction = false;
+      if (source === 'happier') {
+        const [{ ActionIdSchema }, { parseQualifiedPluginActionId }] = await Promise.all([
+          loadActionIds(),
+          loadQualifiedActionId(),
+        ]);
+        qualifiedAction = ActionIdSchema.safeParse(toolName).success || Boolean(parseQualifiedPluginActionId(toolName));
+      }
 
       let result: ToolCallResult;
       if (useSessionMcp) {
@@ -236,6 +283,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       }
 
       if (source === 'happier' && surface === 'agent' && !result.ok) {
+        const { projectActionFailureForAgentV1 } = await loadActionExecutionResult();
         result = { ...result, ...projectActionFailureForAgentV1(result) };
       }
 
@@ -256,7 +304,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
             ? result.candidates
             : undefined;
           const presentation = source === 'happier'
-            ? readActionFailurePresentationV1(result.errorCode, 'details' in result ? result.details : undefined)
+            ? (await loadActionExecutionResult()).readActionFailurePresentationV1(result.errorCode, 'details' in result ? result.details : undefined)
             : null;
           await printJsonEnvelope({
             ok: false,
@@ -283,6 +331,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
     throw new Error(TOOLS_USAGE);
   } catch (error) {
     if (!json) throw error;
+    const { mapUnknownErrorToControlError } = await loadControlErrorMapping();
     const mapped = mapUnknownErrorToControlError(error);
     await printJsonEnvelope(
       {
@@ -305,6 +354,7 @@ export async function handleToolsCliCommand(context: CommandContext): Promise<vo
     await handleToolsCommand(args, undefined, context.signal);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await loadControlErrorMapping();
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {

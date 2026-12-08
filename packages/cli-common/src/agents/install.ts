@@ -9,12 +9,62 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 
 import { existsSync } from 'node:fs';
 
-import { installManagedBinaryAgentCli, type ManagedInstallDeps } from './install/managedInstall.js';
-import { buildRuntimeInstallFailureResult } from './install/runtimeInstallFailureHandling.js';
-import { createRuntimeInstallLifecycleContext, disposeRuntimeInstallLifecycleContext } from './install/runtimeInstallLifecycleContext.js';
-import { updateInstalledAgentCli } from './install/nativeUpdateInstall.js';
-import { runRuntimeInstallCoordinator } from './install/runtimeInstallCoordinator.js';
-import { runRuntimeInstallPreflight } from './install/runtimeInstallPreflight.js';
+import type { ManagedInstallDeps } from './install/managedInstall.js';
+
+type ManagedInstallModule = typeof import('./install/managedInstall.js');
+type RuntimeInstallFailureHandlingModule = typeof import('./install/runtimeInstallFailureHandling.js');
+type RuntimeInstallLifecycleContextModule = typeof import('./install/runtimeInstallLifecycleContext.js');
+type NativeUpdateInstallModule = typeof import('./install/nativeUpdateInstall.js');
+type RuntimeInstallCoordinatorModule = typeof import('./install/runtimeInstallCoordinator.js');
+type RuntimeInstallPreflightModule = typeof import('./install/runtimeInstallPreflight.js');
+
+let managedInstallPromise: Promise<ManagedInstallModule> | undefined;
+function loadManagedInstall(): Promise<ManagedInstallModule> {
+  return (managedInstallPromise ??= import('./install/managedInstall.js').catch((error) => {
+    managedInstallPromise = undefined;
+    throw error;
+  }));
+}
+
+let failureHandlingPromise: Promise<RuntimeInstallFailureHandlingModule> | undefined;
+function loadRuntimeInstallFailureHandling(): Promise<RuntimeInstallFailureHandlingModule> {
+  return (failureHandlingPromise ??= import('./install/runtimeInstallFailureHandling.js').catch((error) => {
+    failureHandlingPromise = undefined;
+    throw error;
+  }));
+}
+
+let lifecycleContextPromise: Promise<RuntimeInstallLifecycleContextModule> | undefined;
+function loadRuntimeInstallLifecycleContext(): Promise<RuntimeInstallLifecycleContextModule> {
+  return (lifecycleContextPromise ??= import('./install/runtimeInstallLifecycleContext.js').catch((error) => {
+    lifecycleContextPromise = undefined;
+    throw error;
+  }));
+}
+
+let nativeUpdateInstallPromise: Promise<NativeUpdateInstallModule> | undefined;
+function loadNativeUpdateInstall(): Promise<NativeUpdateInstallModule> {
+  return (nativeUpdateInstallPromise ??= import('./install/nativeUpdateInstall.js').catch((error) => {
+    nativeUpdateInstallPromise = undefined;
+    throw error;
+  }));
+}
+
+let coordinatorPromise: Promise<RuntimeInstallCoordinatorModule> | undefined;
+function loadRuntimeInstallCoordinator(): Promise<RuntimeInstallCoordinatorModule> {
+  return (coordinatorPromise ??= import('./install/runtimeInstallCoordinator.js').catch((error) => {
+    coordinatorPromise = undefined;
+    throw error;
+  }));
+}
+
+let preflightPromise: Promise<RuntimeInstallPreflightModule> | undefined;
+function loadRuntimeInstallPreflight(): Promise<RuntimeInstallPreflightModule> {
+  return (preflightPromise ??= import('./install/runtimeInstallPreflight.js').catch((error) => {
+    preflightPromise = undefined;
+    throw error;
+  }));
+}
 import {
   resolveAgentCliManagedCommandPathForRuntime,
   resolveAgentCliManagedCommandRelativePathForRuntime,
@@ -244,6 +294,7 @@ export async function installAgentCliForRuntime(params: Readonly<{
     // A managed install continues to the managed reinstall below; every other owner is handled
     // here, so an update never adds a managed copy beside a CLI the user installed.
     if (facts.installSource !== 'managed') {
+      const { updateInstalledAgentCli } = await loadNativeUpdateInstall();
       return await updateInstalledAgentCli({
         runtimeSpec,
         plan: planned.ok ? planned.plan : createInstalledOnlyAgentCliInstallPlan({ runtimeSpec, platform: params.platform }),
@@ -277,6 +328,7 @@ export async function installAgentCliForRuntime(params: Readonly<{
         runtimeSpec,
         platform: params.platform,
       });
+      const { runRuntimeInstallPreflight } = await loadRuntimeInstallPreflight();
       const preflight = runRuntimeInstallPreflight({
         runtimeSpec,
         plan: installedOnlyPlan,
@@ -298,6 +350,7 @@ export async function installAgentCliForRuntime(params: Readonly<{
     return { ok: false, errorCode: planned.errorCode, errorMessage: planned.errorMessage, plan: null, logPath: null };
   }
 
+  const { runRuntimeInstallCoordinator } = await loadRuntimeInstallCoordinator();
   return runRuntimeInstallCoordinator({
     runtimeSpec,
     plan: planned.plan,
@@ -360,6 +413,10 @@ export async function installAgentCliForTarget(params: Readonly<{
   const staged = release();
   if (existsSync(staged.command)) return { ok: true, alreadyInstalled: true, ...staged };
 
+  const [{ createRuntimeInstallLifecycleContext, disposeRuntimeInstallLifecycleContext }, { installManagedBinaryAgentCli }] = await Promise.all([
+    loadRuntimeInstallLifecycleContext(),
+    loadManagedInstall(),
+  ]);
   const lifecycleContext = await createRuntimeInstallLifecycleContext({
     runtimeSpec, plan: planned.plan, env, logDir: params.logDir, onProgress: params.onProgress });
   try {
@@ -368,6 +425,7 @@ export async function installAgentCliForTarget(params: Readonly<{
       onProgress: lifecycleContext.onProgress, appendLogLine: lifecycleContext.appendLogLine });
   } catch (error) {
     params.signal?.throwIfAborted();
+    const { buildRuntimeInstallFailureResult } = await loadRuntimeInstallFailureHandling();
     return buildRuntimeInstallFailureResult({ error, plan: planned.plan, lifecycleContext }) as Extract<InstallAgentCliResult, { ok: false }>;
   } finally {
     await disposeRuntimeInstallLifecycleContext(lifecycleContext);

@@ -28,10 +28,16 @@ import {
 import type { PersonalHomeRelocationDestinationOwner } from '../firstPartyRuntime/personalHome/relocationDestination.js';
 import type { PersonalHomeMigrationProcessRunner } from '../firstPartyRuntime/personalHome/stagedMigrationFrontier.js';
 import { runCommandStreaming } from '../process/runCommandStreaming.js';
-import {
-  createPersonalHomeSystemTaskOperations,
-  type PersonalHomeSystemTaskOperations,
-} from '../systemTasks/kinds/relayRuntimeKinds.js';
+import type { PersonalHomeSystemTaskOperations } from '../systemTasks/kinds/relayRuntimeKinds.js';
+
+type RelayRuntimeKindsModule = typeof import('../systemTasks/kinds/relayRuntimeKinds.js');
+let relayRuntimeKindsPromise: Promise<RelayRuntimeKindsModule> | undefined;
+function loadRelayRuntimeKinds(): Promise<RelayRuntimeKindsModule> {
+  return (relayRuntimeKindsPromise ??= import('../systemTasks/kinds/relayRuntimeKinds.js').catch((error) => {
+    relayRuntimeKindsPromise = undefined;
+    throw error;
+  }));
+}
 import type { RelayHostEngine } from './relayHostEngine.js';
 
 /**
@@ -186,9 +192,13 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
   return Object.freeze({
     releaseRing,
     createOperations,
-    createSystemTaskOperations: async () => createPersonalHomeSystemTaskOperations({
-      operations: await createOperations(),
-    }),
+    createSystemTaskOperations: async () => {
+      const [{ createPersonalHomeSystemTaskOperations }, operations] = await Promise.all([
+        loadRelayRuntimeKinds(),
+        createOperations(),
+      ]);
+      return createPersonalHomeSystemTaskOperations({ operations });
+    },
     createRelocationDestinationOwner: async () => await createCanonicalPersonalHomeRelocationDestinationOwner({
       homeDir,
       mode,

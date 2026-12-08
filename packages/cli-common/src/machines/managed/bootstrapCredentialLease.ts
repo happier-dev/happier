@@ -1,6 +1,14 @@
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, PluginError } from '../../plugins/errors.js';
+
+type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
+let actionExecutionResultPromise: Promise<ActionExecutionResultModule> | undefined;
+function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
+    return (actionExecutionResultPromise ??= import('@happier-dev/protocol/actions/actionExecutionResult').catch(error => {
+        actionExecutionResultPromise = undefined;
+        throw error;
+    }));
+}
 
 export type ManagedBootstrapCredentialByteLease = Readonly<{
     kind: 'bytes';
@@ -51,6 +59,7 @@ export function createManagedBootstrapCredentialByteService(input: Readonly<{
             } catch (error) {
                 bytes?.fill(0);
                 if (isPluginError(error)) throw error;
+                const { readUnexpectedActionErrorDiagnosticV1 } = await loadActionExecutionResult();
                 const { errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
                 throw new PluginError({ code: errorCode ?? 'plugin_service_unavailable' });
             }

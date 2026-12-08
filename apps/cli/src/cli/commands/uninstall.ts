@@ -2,15 +2,7 @@ import { usage } from './uninstallHelp';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
-import {
-    applyCliUninstallPlan,
-    buildCliUninstallPlan,
-    cliUninstallPlanRequiresRoot,
-    discoverHappierInstallations,
-    discoverHappierServices,
-    parseUnsupportedInstallSourceFromInstallationId,
-} from '@happier-dev/cli-common/happierRuntime';
-import { cmd, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
+import { cmd, ok, warn } from '@happier-dev/cli-common/output';
 
 type UninstallFlags = Readonly<{
     json: boolean;
@@ -48,6 +40,14 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         return;
     }
 
+    const {
+        applyCliUninstallPlan,
+        buildCliUninstallPlan,
+        cliUninstallPlanRequiresRoot,
+        discoverHappierInstallations,
+        discoverHappierServices,
+        parseUnsupportedInstallSourceFromInstallationId,
+    } = await import('@happier-dev/cli-common/happierRuntime');
     const envInvokedPath = String(process.env.HAPPIER_CLI_INVOKED_PATH ?? '').trim();
     const invokedPath = envInvokedPath || process.argv[1] || null;
     const installations = await discoverHappierInstallations({

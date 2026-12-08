@@ -1,11 +1,8 @@
 import { printProvidersHelp } from './providers/help';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { errorFrame } from '@happier-dev/cli-common/output';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
-import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { ProviderCliError } from './providers/types';
 import { hasFlag } from './providers/args';
 import type { resolveProviderCliDependencies } from './providers/deps';
@@ -59,6 +56,7 @@ export async function handleProvidersCliCommand(
         const cliError = error instanceof ProviderCliError
             ? error
             : new ProviderCliError('operation_failed', error instanceof Error ? error.message : 'Unknown provider operation failure');
+        const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
         if (await tryHandleApprovalRequestCreated({ envelopeKind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
             json, result: cliError.details })) return;
         if (json) {
@@ -72,6 +70,10 @@ export async function handleProvidersCliCommand(
         // A typed Provider refusal already names its recovery action. Render it
         // through the canonical presenter so the direct CLI path keeps the same
         // guidance the other Provider surfaces show instead of a bare code.
+        const [{ ProviderErrorV1Schema }, { presentProviderCliRefusal }] = await Promise.all([
+            import('@happier-dev/protocol/providers/errors'),
+            import('@/providers/lifecycle/presentProviderCliRefusal'),
+        ]);
         const typed = ProviderErrorV1Schema.safeParse(cliError.details);
         console.error(typed.success
             ? errorFrame('The provider refused the request', presentProviderCliRefusal(typed.data))

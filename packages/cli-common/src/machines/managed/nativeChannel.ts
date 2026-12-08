@@ -1,7 +1,16 @@
 import { Duplex } from 'node:stream';
 import type { ManagedEnrollmentFullCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MachineProvisionerNativeStreamResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { MachineProvisionerNativeStreamResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedNativeInvocation } from './reconcile.js';
+
+type MachineProvisionersModule = typeof import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
+let machineProvisionersPromise: Promise<MachineProvisionersModule> | undefined;
+function loadMachineProvisioners(): Promise<MachineProvisionersModule> {
+    return (machineProvisionersPromise ??= import('@happier-dev/protocol/plugins/contributions/machineProvisioners').catch(error => {
+        machineProvisionersPromise = undefined;
+        throw error;
+    }));
+}
 
 // Node-only: `managed/index.ts` (bundled for the web UI) must not re-export this module.
 // Node callers import it through `@happier-dev/cli-common/machines/managed/nativeChannel`.
@@ -36,13 +45,14 @@ export class ManagedNativeChannel extends Duplex {
                 },
             },
         });
-        settled.then(result => {
+        settled.then(async result => {
+            const { MachineProvisionerNativeStreamResultV1Schema } = await loadMachineProvisioners();
             this.carrierTermination = MachineProvisionerNativeStreamResultV1Schema.parse(result).termination;
             this.sink = null;
             // Output already delivered stays readable; the channel closes once it is consumed.
             this.once('end', () => this.destroy());
             this.push(null);
-        }, (error: unknown) => {
+        }).catch((error: unknown) => {
             this.destroy(error instanceof Error ? error : new Error(String(error)));
         });
     }
