@@ -368,7 +368,7 @@ function createTarEntryValidator(
   budget: ArchiveBudget,
   allowedEntryRoots?: readonly string[],
   onFailure?: (error: Error) => void,
-  onEntry?: (entry: InspectedTarArchiveEntry) => void,
+  filterEntry?: (entry: InspectedTarArchiveEntry) => boolean,
 ): TarEntryValidator {
   const validatePath = createArchiveEntryValidator(allowedEntryRoots);
   const acceptedFilePaths = new Set<string>();
@@ -381,13 +381,13 @@ function createTarEntryValidator(
           budget.account('directory', 0);
           const path = validatePath(entry.path, 'directory');
           if (path !== null) {
-            onEntry?.({
+            return filterEntry?.({
               path,
               kind: 'directory',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
         }
@@ -396,13 +396,13 @@ function createTarEntryValidator(
           const path = validatePath(entry.path, 'file');
           if (path !== null) {
             acceptedFilePaths.add(path);
-            onEntry?.({
+            return filterEntry?.({
               path,
               kind: 'file',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
         }
@@ -423,14 +423,13 @@ function createTarEntryValidator(
             throw new Error(`[release-runtime] archive hardlink has an empty path: ${entry.path}`);
           }
           acceptedFilePaths.add(path);
-          onEntry?.({
+          return filterEntry?.({
             path,
             kind: 'file',
             mode: entry.mode ?? null,
             uid: entry.uid ?? null,
             gid: entry.gid ?? null,
-          });
-          return true;
+          }) ?? true;
         }
         if (linkPolicy === 'skip' && (entry.type === 'SymbolicLink' || entry.type === 'Link')) {
           budget.account('file', 0);
@@ -474,7 +473,10 @@ export async function inspectTarArchiveEntries(params: Readonly<{
     budget,
     undefined,
     abortContext.abort,
-    (entry) => entries.push(entry),
+    (entry) => {
+      entries.push(entry);
+      return true;
+    },
   );
   try {
     const parserOptions: BoundedTarOptions = {
@@ -817,16 +819,19 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   isXz: boolean;
   limits: ArchiveExtractionLimits;
   linkPolicy: TarLinkPolicy;
+  selectedFiles?: ReadonlySet<string>;
 }>): Promise<void> {
   const budget = createArchiveBudget({
     archiveBytes: params.archiveBytes,
     limits: params.limits,
   });
+  const { selectedFiles } = params;
   const validateEntry = createTarEntryValidator(
     params.linkPolicy,
     budget,
     params.allowedEntryRoots,
     params.abortContext.abort,
+    selectedFiles && ((entry) => entry.kind === 'file' && selectedFiles.has(entry.path)),
   );
   const pendingEntries = new Set<tar.ReadEntry>();
   const acceptedRoots = new Set<string>();
@@ -1519,6 +1524,8 @@ export type ArchiveExtractionParams = Readonly<{
   extractDir: string;
   limits?: Partial<ArchiveExtractionLimits>;
   signal?: AbortSignal;
+  /** Stage only these regular tar files. Every archive entry is still validated and counted. */
+  tarFilePaths?: readonly string[];
   tarLinkPolicy?: TarLinkPolicy;
 }>;
 
@@ -1549,6 +1556,13 @@ export async function extractArchivePayloadToDirectory(
   if (!archiveType) {
     throw new Error(`[release-runtime] unsupported archive type: ${params.archiveName}`);
   }
+  const tarLinkPolicy = params.tarLinkPolicy ?? 'reject';
+  if (params.tarFilePaths && (archiveType === 'zip' || tarLinkPolicy === 'allow-hard-links')) {
+    throw new Error('[release-runtime] file selection requires a tar archive with links rejected or skipped');
+  }
+  const selectedFiles = params.tarFilePaths && new Set(
+    params.tarFilePaths.map((path) => normalizeArchiveEntryPath(path, 'file')!),
+  );
 
   const limits = mergeArchiveExtractionLimits(params.limits);
   const { archiveFile, archiveBytes } = await openArchiveSource(params.archivePath, limits);
@@ -1591,7 +1605,8 @@ export async function extractArchivePayloadToDirectory(
         extractDir: stagingDir,
         isXz: archiveType === 'tar.xz',
         limits,
-        linkPolicy: params.tarLinkPolicy ?? 'reject',
+        linkPolicy: tarLinkPolicy,
+        selectedFiles,
       });
     }
 

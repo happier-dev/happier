@@ -1061,6 +1061,35 @@ test('extractArchivePayloadToDirectory rejects deflated zip decompression bombs 
   }
 });
 
+test('tar extraction stages only selected files and validates every archive member', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-selected-'));
+  try {
+    const archiveName = 'payload.tar.gz';
+    const archivePath = join(rootDir, archiveName);
+    const extractDir = join(rootDir, 'extract');
+    const params = { archiveName, archivePath, extractDir, tarFilePaths: ['bin/tool'] };
+    const files = [
+      { name: './bin/tool', contents: 'runtime' },
+      { name: 'bin/extra', contents: 'not installed' },
+      { name: 'resources/extra', contents: 'not installed' },
+    ];
+    await writeFile(archivePath, createTarGzip(files));
+
+    await extractArchivePayloadToDirectory(params);
+
+    assert.equal(await readFile(join(extractDir, 'bin', 'tool'), 'utf8'), 'runtime');
+    assert.deepEqual(await readdir(extractDir), ['bin']);
+    assert.deepEqual(await readdir(join(extractDir, 'bin')), ['tool']);
+
+    await writeFile(archivePath, createTarGzip([...files, { name: './bin/extra', contents: 'duplicate' }]));
+    const invalidDir = join(rootDir, 'invalid');
+    await assert.rejects(extractArchivePayloadToDirectory({ ...params, extractDir: invalidDir }), /duplicate/iu);
+    await assert.rejects(stat(invalidDir), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test('digest-verified archives have no byte ceilings but keep the compression-ratio guard', async () => {
   const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-verified-'));
   try {

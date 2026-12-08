@@ -96,11 +96,12 @@ The Windows x64 `rust-v0.174.0` package expands to 565,929,185 bytes, including 
 377,832,240-byte `codex.exe` (#660). The Codex catalog opts into a policy
 without absolute archive, per-file or expanded-byte ceilings so larger official
 packages can install. Path, link, entry-count and compression-ratio protections
-still apply. Extraction uses scratch space and promotion follows validation, so
-a failed extraction leaves the previous managed runtime intact. Other managed
-tools retain their existing extraction policies. The Updates UI gives a size
-limit explanation for `archive-expanded-byte-limit` and keeps raw diagnostics
-behind View log.
+still apply to the entire archive. The extractor writes only the runtime files
+declared in the provider catalog. Extraction uses scratch space and promotion
+follows validation, so a failed extraction leaves the previous managed runtime
+intact. Other managed tools retain their existing extraction policies. The
+Updates UI explains `archive-expanded-byte-limit` and keeps raw diagnostics behind
+View log.
 
 In current development source, Pi's vendor-managed launcher is a system-install candidate
 in the shared provider resolver: `PI_CODING_AGENT_DIR/bin/pi`, then `~/.pi/agent/bin/pi`,

@@ -123,6 +123,7 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
         archivePath: params.archivePath,
         extractDir: params.extractDir,
         limits: params.archiveExtractionLimits,
+        tarFilePaths: archiveName.endsWith('.zip') ? undefined : params.archiveEntries?.map((entry) => entry.archivePath),
         tarLinkPolicy: params.skipTarLinks ? 'skip' : 'reject',
         signal: params.signal,
       });
