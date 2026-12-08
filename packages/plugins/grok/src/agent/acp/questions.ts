@@ -11,7 +11,6 @@ export const GROK_ASK_USER_QUESTION_METHODS = Object.freeze([
 export const GROK_FREEFORM_OPTION_LABEL = 'Other' as const;
 
 const MAX_STRING_LENGTH = 16_384;
-const MAX_TOTAL_STRING_LENGTH = 65_536;
 
 type ProviderOption = Readonly<{
   id?: string;
@@ -159,17 +158,6 @@ export function parseGrokQuestionRequest(
     throw new Error('Grok question mode must be default or plan');
   }
   const questions = payload.questions.map(parseQuestion);
-  const totalStringLength = questions.reduce((total, question) => total
-    + (question.id?.length ?? 0)
-    + question.question.length
-    + question.options.reduce((optionTotal, option) => optionTotal
-      + (option.id?.length ?? 0)
-      + option.label.length
-      + (option.description?.length ?? 0)
-      + (option.preview?.length ?? 0), 0), 0);
-  if (totalStringLength > MAX_TOTAL_STRING_LENGTH) {
-    throw new Error('Grok question payload exceeds the total string limit');
-  }
   if (sessionId !== boundProviderSessionId) {
     throw new Error('Grok question session does not match the bound ACP session');
   }

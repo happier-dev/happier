@@ -1,3 +1,4 @@
+import { InteractionTransientAuthorRequestV1Schema } from '@happier-dev/plugin-sdk/interactions';
 import { describe, expect, it } from 'vitest';
 
 import { buildGrokHostQuestions, buildGrokQuestionResponse, parseGrokQuestionRequest } from './questions.js';
@@ -44,7 +45,7 @@ describe('Grok xAI question codec', () => {
     })).toThrow('ambiguous');
   });
 
-  it('accepts a method-consistent wrapped alias and rejects mismatched or oversized payloads', () => {
+  it('accepts a method-consistent wrapped alias and rejects a mismatched method', () => {
     expect(parseGrokQuestionRequest({
       method: '_x.ai/ask_user_question',
       params: {
@@ -59,11 +60,22 @@ describe('Grok xAI question codec', () => {
         questions: [{ question: 'Continue?', options: [] }],
       },
     }, 'provider-session', '_x.ai/ask_user_question')).toThrow('does not match');
-    expect(() => parseGrokQuestionRequest({
+  });
+
+  it('presents a batch of long provider questions that fits the host Interaction contract', () => {
+    const questions = Array.from({ length: 16 }, (_, index) => ({
+      id: `q${index}`, question: `${index.toString().padStart(2, '0')}${'x'.repeat(4_094)}`, options: [],
+    }));
+    const input = {
       sessionId: 'provider-session', toolCallId: 'tool-3', mode: 'default',
-      questions: Array.from({ length: 5 }, (_, index) => ({
-        question: `Q${index}${'x'.repeat(14_000)}`, options: [],
-      })),
-    }, 'provider-session')).toThrow('total string limit');
+      questions,
+    };
+    const request = parseGrokQuestionRequest(input, input.sessionId);
+    const interaction = InteractionTransientAuthorRequestV1Schema.parse({
+      kind: 'questions', questions: buildGrokHostQuestions(request),
+    });
+    expect(interaction).toEqual({ kind: 'questions', questions: questions.map(({ id, question }) => ({
+      id, prompt: question, type: 'text', required: true,
+    })) });
   });
 });
