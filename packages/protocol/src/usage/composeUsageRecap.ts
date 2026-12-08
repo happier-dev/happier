@@ -94,7 +94,7 @@ export function composeUsageRecap(args: Readonly<{
   const coverage = accounting.coverage;
   const accountingCoverage = coverage ? (({ sources: _sources, ...value }) => value)(coverage) : null;
   const source = snapshot.sources.find(row => row.source === 'accounting');
-  const execution = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions);
+  const execution = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions, { includeContributions: false });
   return UsageRecapComposeResultSchema.parse({ kind: 'composed', v: 1, style: input.style, format: input.format,
     sourceSelection: input.sourceSelection,
     selectedFields, unavailableFields: selectedFields.filter(field => field !== 'names' && !(field in facts)),

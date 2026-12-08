@@ -2,6 +2,29 @@ import { describe, expect, it } from 'vitest';
 import { summarizeUsageExecutionSources } from './usageSourceSummary.js';
 
 describe('summarizeUsageExecutionSources', () => {
+    it('retains zero contribution references for execution facts without detail', () => {
+        const rows = Array.from({ length: 512 }, (_, index) => ({
+            tokens: { total: 1 },
+            sourceContext: { execution: index % 2 === 0 ? 'happier' as const : 'outside' as const },
+        }));
+        const rowIdentities = new Set<unknown>(rows);
+        const push = Array.prototype.push;
+        let retainedReferences = 0;
+        Array.prototype.push = function (this: unknown[], ...values: unknown[]) {
+            for (const value of values) if (rowIdentities.has(value)) retainedReferences++;
+            return push.apply(this, values);
+        };
+        const facts = (() => {
+            try { return summarizeUsageExecutionSources(rows, { includeContributions: false }); }
+            finally { Array.prototype.push = push; }
+        })();
+        expect(retainedReferences, 'contribution references retained by the facts-only summary').toBe(0);
+        expect(facts).toEqual({ coverage: 'complete', totalTokens: 512, groups: [
+            { execution: 'happier', tokens: 256, share: 0.5 },
+            { execution: 'outside', tokens: 256, share: 0.5 },
+        ] });
+        expect(summarizeUsageExecutionSources(rows).groups[0]!.contributions).toEqual(rows.filter((_, index) => index % 2 === 0));
+    });
     it('adds reported totals and parts-only floors while retaining their provenance', () => {
         const result = summarizeUsageExecutionSources([
             { tokens: { total: 1000, input: 20 }, sourceContext: { execution: 'happier' as const } },

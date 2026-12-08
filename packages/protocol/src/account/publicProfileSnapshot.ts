@@ -93,7 +93,7 @@ export function buildPublicProfileSnapshot(input: Readonly<{ queryResult: UsageQ
   if (slice.workSummary?.mergedInPeriodCount !== undefined) facts.mergedPrsInPeriod = slice.workSummary.mergedInPeriodCount;
   Object.assign(facts, slice.publicProfileEvidence?.facts);
   Object.assign(facts, slice.publicProfileEvidence?.accountingFacts);
-  const sourceSummary = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions);
+  const sourceSummary = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions, { includeContributions: false });
   facts.sourceSplit = sourceSummary.groups.flatMap(group => group.share === null || group.tokens === null ? []
     : [{ execution: group.execution, tokens: group.tokens, share: group.share,
       ...(group.tokensFromParts ? { tokensFromParts: true as const } : {}) }]);

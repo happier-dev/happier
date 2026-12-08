@@ -212,7 +212,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         ? projectUsageAgentAccountingCalendar({ accounting: value, period,
             timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }).projection : undefined;
     if (calendar) yield;
-    const execution = summarizeUsageExecutionSources(rows);
+    const execution = summarizeUsageExecutionSources(rows, { includeContributions: false });
     yield;
     const groupedPricing: { pricing?: Record<string, UsagePricingPopulation>; rankedPricing?: RankedPricing; countedPricing?: boolean } =
         query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, hasUsageEventCounts(rows) ? admitted : undefined);
@@ -256,8 +256,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         ...(accountingCalendar ? { accountingCalendar } : {}),
         ...(publicProfileAccounting ? { publicProfileAccounting } : {}),
         accounts,
-        execution: { ...execution,
-            groups: execution.groups.map(({ contributions: _rows, ...group }) => group) } };
+        execution };
 }
 
 function projectSummaryFacts(value: UsageAnalyticsQueryResponse, summary: UsageAnalyticsSummary,
