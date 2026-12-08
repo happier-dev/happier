@@ -425,6 +425,14 @@ describe('ConnectedServicesSettingsView', () => {
             executable: false, projectedDescriptor: { id: 'account' }, projectedTitle: 'Bitbucket Cloud',
             projectionStatus: 'ready', availability: { state: 'blocked', reason: '/private/plugin/error' },
             diagnostics: ['missing_runtime', '/unexpected/path-shaped-diagnostic', 'token=never-render-this-primary', longDiagnostic],
+        }, {
+            serviceId: 'bitbucket-pipelines', supportsOauth: false,
+            service: { pluginId: 'happier.scm.forge.bitbucket', localId: 'bitbucket-pipelines' },
+            projectedTitle: 'Bitbucket Pipelines', availability: { state: 'disabled', reason: 'unresolved' },
+        }, {
+            serviceId: 'unrelated-service', supportsOauth: false,
+            service: { pluginId: 'acme.unrelated', localId: 'unrelated-service' },
+            projectedTitle: 'Unrelated service', availability: { state: 'blocked', reason: 'unresolved' },
         }];
         profileState.connectedServicesV2 = [];
 
@@ -453,9 +461,40 @@ describe('ConnectedServicesSettingsView', () => {
         await pressTestInstanceAsync(details);
         // Details opens the owning plugin's page, where its diagnostics are read in full; never an OK-only alert.
         expect(modalAlertSpy).not.toHaveBeenCalled();
-        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith({
+        const destination = {
             pathname: '/(app)/settings/plugins/[pluginId]', params: { pluginId: 'happier.scm.forge.bitbucket' },
+        };
+        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith(destination);
+
+        connectedServicesModuleState.searchParams = destination.params;
+        const { PluginDetailRoute } = await import('../plugins/detail/PluginDetailRoute');
+        await screen.update(<PluginDetailRoute />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId('settings.plugins.detail.happier.scm.forge.bitbucket.header')).not.toBeNull();
         });
+        const detailId = 'settings.plugins.detail.happier.scm.forge.bitbucket.connectedServiceDiagnostic';
+        const cloud = screen.findAllByTestId(`${detailId}.bitbucket-account`).find(node => typeof node.props.title === 'string');
+        const pipelines = screen.findAllByTestId(`${detailId}.bitbucket-pipelines`).find(node => typeof node.props.title === 'string');
+        expect(cloud?.props.title).toBe('Bitbucket Cloud');
+        expect(pipelines?.props.title).toBe('Bitbucket Pipelines');
+        const cloudDetails = screen.findHostByTestId(`${detailId}.bitbucket-account.message`);
+        const pipelinesDetails = screen.findHostByTestId(`${detailId}.bitbucket-pipelines.message`);
+        expect(cloudDetails?.props.selectable).toBe(true);
+        expect(cloudDetails?.props.children).toEqual(expect.stringContaining('connectedServicesSettings.runtimeNotLoaded'));
+        expect(cloudDetails?.props.children).toEqual(expect.stringContaining('common.blocked'));
+        expect(cloudDetails?.props.children).toEqual(expect.stringContaining('connectedServicesSettings.projectionErrorDescription'));
+        expect(pipelinesDetails?.props.children).toEqual(expect.stringContaining('common.disabled'));
+        expect(pipelinesDetails?.props.children).not.toEqual(expect.stringContaining('connectedServicesSettings.runtimeNotLoaded'));
+
+        const disclosure = screen.getTextContent();
+        expect(disclosure).toContain('Bitbucket Cloud');
+        expect(disclosure).toContain('Bitbucket Pipelines');
+        expect(disclosure).not.toContain('Unrelated service');
+        expect(disclosure).not.toContain('missing_runtime');
+        expect(disclosure).not.toContain('/private/plugin/error');
+        expect(disclosure).not.toContain('/unexpected/path-shaped-diagnostic');
+        expect(disclosure).not.toContain('token=never-render-this-primary');
+        expect(disclosure).not.toContain(longDiagnostic);
     });
 
     it('keeps projection failure detail product-safe in the failure banner, and retries the read', async () => {

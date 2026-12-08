@@ -22,6 +22,7 @@ import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/ava
 import { t } from '@/text';
 
 import { PluginDetailContributionsSection } from './PluginDetailContributionsSection';
+import { PluginDetailConnectedServiceDiagnosticsSection } from './PluginDetailConnectedServiceDiagnosticsSection';
 import { PluginDetailDiagnosticsSection } from './PluginDetailDiagnosticsSection';
 import { PluginDetailGenericSettingsSection } from './PluginDetailGenericSettingsSection';
 import { PluginDetailHeader, PluginDetailRecoveryHeader } from './PluginDetailHeader';
@@ -262,6 +263,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 registryDiagnostics={state.registryDiagnostics}
                 machineId={state.executionMachineId}
             />
+            <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             {installed ? (
                 <PluginDetailLeaveActions
                     pluginId={installed.pluginId}
@@ -350,6 +352,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     reason={state.readOnlySnapshotNotice.reason}
                     onRetry={state.refreshPluginTruth}
                 />}
+                <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
         if (!state.pluginTruthSettled) {
@@ -398,6 +401,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     pluginId={props.pluginId}
                     testIDPrefix="settings.plugins.detail.machineMatrix"
                 />
+                <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
     }
@@ -469,6 +473,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRelease`}
             />
             <PluginDetailInvocationLogsUnavailableSection pluginId={recoveryPluginId} />
+            <PluginDetailConnectedServiceDiagnosticsSection pluginId={recoveryPluginId} />
             <PluginDetailLeaveActions pluginId={recoveryPluginId} />
         </ItemList>
     );
