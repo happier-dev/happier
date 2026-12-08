@@ -11,6 +11,7 @@ import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering, resolveToolRowPresentation } from '@happier-dev/session-core/tools';
+import * as sessionTranscriptMod from '@happier-dev/session-core/transcript';
 
 const viewerBrowserScript = await bundlePublicShareViewerForVm();
 
@@ -1053,5 +1054,65 @@ describe("isolated public viewer browser boundary", () => {
         expect(elements.some(element => element.tag === "pre")).toBe(false);
         expect(elements.some(element => element.tag === 'a')).toBe(false);
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not build full transcript text during structured session load or pagination unless a consumer reads text", async () => {
+        const page1 = {
+            subject: { kind: "session", id: "session-lazy-text" }, encryptionMode: "plain", encryptedDataKey: null,
+            keyDerivation: "fragment_v1", isConsentRequired: false, messagesAccessToken: "grant", content: {
+                kind: "session", metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+                messages: [{ id: "m2", seq: 2, createdAt: 20, messageRole: "agent",
+                    content: { t: "plain", v: { role: "agent", content: { type: "codex", data: { type: "message", message: "Second message" } } } } }],
+                hasMore: true, nextBeforeSeq: 2,
+            },
+        };
+        const page2 = {
+            ...page1, content: {
+                ...page1.content,
+                messages: [{ id: "m1", seq: 1, createdAt: 10, messageRole: "user",
+                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "First message" } } } }],
+                hasMore: false, nextBeforeSeq: null,
+            },
+        };
+
+        const spy = vi.spyOn(sessionTranscriptMod, 'readPublishedSessionTranscript');
+        try {
+            const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValueOnce(new Response(JSON.stringify(page1)));
+            const loaded = await loadPublicShareViewerContent({ location, fetch });
+            expect(loaded.status).toBe("ready");
+            // Structured session loading must not eagerly parse/flatten transcript text until a consumer reads `.text`.
+            expect(spy).toHaveBeenCalledTimes(0);
+
+            const { root, elements } = createBrowserBoundary();
+            renderPublicShareViewer(root as unknown as HTMLElement, loaded);
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(attachedElements(elements).some(el => el.textContent === "Second message")).toBe(true);
+
+            // Reading `.text` derives lazily once and memoizes.
+            if (loaded.status === "ready") {
+                expect(loaded.text).toBe("Second message");
+                expect(spy).toHaveBeenCalledTimes(2);
+                expect(loaded.text).toBe("Second message");
+                expect(spy).toHaveBeenCalledTimes(2);
+            }
+        } finally {
+            spy.mockRestore();
+        }
+
+        // Verify the bundled browser pagination flow merges pages cleanly in seq order without relying on text reconstruction.
+        const { elements, document } = createBrowserBoundary();
+        const browserFetch = vi.fn<BrowserFetchBoundary>()
+            .mockResolvedValueOnce(new Response(JSON.stringify(page1)))
+            .mockResolvedValueOnce(new Response(JSON.stringify(page2)));
+        runInNewContext(viewerBrowserScript, { document, location, fetch: browserFetch, TextEncoder, TextDecoder,
+            URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
+        await vi.waitFor(() => expect(attachedElements(elements).some(el => el.textContent === "Second message")).toBe(true));
+        elements.find(el => el.tag === "button")?.click?.();
+        await vi.waitFor(() => expect(attachedElements(elements).some(el => el.textContent === "First message")).toBe(true));
+        const renderedOrder = attachedElements(elements)
+            .filter(el => el.tag === "section" && el.attributes["data-message-id"])
+            .map(el => el.attributes["data-message-id"]);
+        expect(renderedOrder).toEqual(["m1", "m2"]);
+        expect(browserFetch).toHaveBeenCalledTimes(2);
     });
 });

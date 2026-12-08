@@ -175,9 +175,15 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 raw, reference, ...(message.messageRole ? { messageRole: message.messageRole } : {}), ...(loadVisual ? { loadVisual } : {}) };
         }));
         messages.sort((a, b) => a.seq - b.seq);
-        return { status: "ready", title: "Shared Session", messages, text: readPublicSessionTranscriptText(messages),
+        let cachedText: string | undefined;
+        return {
+            status: "ready",
+            title: "Shared Session",
+            messages,
+            get text() { return (cachedText ??= readPublicSessionTranscriptText(messages)); },
             nextBeforeSeq: share.content.hasMore ? share.content.nextBeforeSeq : null,
-            messagesAccessToken: share.messagesAccessToken ?? null };
+            messagesAccessToken: share.messagesAccessToken ?? null,
+        };
     } catch { return { status: "invalid_content" }; }
 }
 

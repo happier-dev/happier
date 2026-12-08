@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { disposePublicShareViewerContent, loadPublicShareViewerContent, readPublicSessionTranscriptText, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
+import { disposePublicShareViewerContent, loadPublicShareViewerContent, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
 import { loadArtifactViewer } from 'happier:public-artifact-viewers';
 
 const root = document.getElementById("public-share-viewer");
@@ -22,14 +22,22 @@ if (root) {
         if (location.hash !== fragment) return;
         if (result.status === "ready") {
             token = result.messagesAccessToken ?? token;
-            text = beforeSeq === undefined ? result.text : [result.text, text].filter(Boolean).join("\n\n");
             if (result.messages) {
                 const byId = new Map((beforeSeq === undefined ? [] : messages).map(message => [message.id, message]));
                 for (const message of result.messages) byId.set(message.id, message);
                 messages = [...byId.values()].sort((left, right) => left.seq - right.seq);
-                text = readPublicSessionTranscriptText(messages);
+                current = {
+                    status: result.status,
+                    title: result.title,
+                    text: "",
+                    messages,
+                    nextBeforeSeq: result.nextBeforeSeq,
+                    messagesAccessToken: result.messagesAccessToken,
+                };
+            } else {
+                text = beforeSeq === undefined ? result.text : [result.text, text].filter(Boolean).join("\n\n");
+                current = { ...result, text };
             }
-            current = { ...result, text, ...(result.messages ? { messages } : {}) };
             renderPublicShareViewer(root, current, result.nextBeforeSeq === null ? undefined : () => { void load(result.nextBeforeSeq!); }, renderOptions);
         } else if (result.status === "network_error" && current && beforeSeq !== undefined) {
             renderPublicShareViewer(root, current, () => { void load(beforeSeq); }, renderOptions);
