@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -13,7 +14,18 @@ vi.mock('react-native-reanimated', async () =>
   (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
 );
 
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
+  const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+  return createInlinePopoverModuleMock(importOriginal);
+});
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
 const { SessionMachineField, SessionPlacementChips } = await import('./SessionPlacementChips');
+const network = await installSessionOpsNetworkBoundary();
+afterAll(() => network.dispose());
 
 function machine(id: string, name: string): Machine {
   return createMachineFixture({
@@ -30,6 +42,27 @@ function machine(id: string, name: string): Machine {
 }
 
 describe('SessionPlacementChips', () => {
+  it('settles the selected Machine without writing and closes the flow picker', async () => {
+    await network.addHome('https://server-a', 'account-a');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { linkMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+    const saved = storage.getState();
+    const current = { ...machine('machine-current', 'Studio'), active: true, activeAt: Date.now() };
+    storage.getState().applyMachines([current], false, { sourceServerId: 'server-a', sourceAccountId: 'account-a' });
+    linkMachineActivity(storage.getState().machineRecordsByServerId['server-a']![current.id]!, current);
+    const write = vi.fn();
+    const screen = await renderScreen(<SessionMachineField presentation="flow" testID="reselect"
+      serverId="server-a" title="Machine" machineId={current.id} machines={[current]} onSelectMachine={write} />);
+    try {
+      await screen.pressByTestIdAsync('reselect.trigger');
+      expect(screen.findHostByTestId('reselect.trigger')?.props.accessibilityState).toMatchObject({ expanded: true });
+      expect(screen.findHostByTestId('reselect-machine-option:machine-current')?.props.disabled).not.toBe(true);
+      await screen.pressByTestIdAsync('reselect-machine-option:machine-current');
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.findHostByTestId('reselect.trigger')?.props.accessibilityState).toMatchObject({ expanded: false });
+    } finally { await screen.unmount(); storage.setState(saved, true); }
+  });
+
   it('keeps a fixed flow Machine disabled with a themed chevron', async () => {
     const { HappierFieldBoxChevron } = await import('@happier-dev/plugin-ui/presentation');
     const screen = await renderScreen(<SessionMachineField presentation="flow" testID="flow-machine"

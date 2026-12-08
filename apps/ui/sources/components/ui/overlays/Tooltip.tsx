@@ -59,15 +59,16 @@ export function Tooltip(props: Readonly<{
     const touchReadout = Platform.OS !== 'web' && props.label !== '';
     // Below by default; a bar floating at the bottom of its page asks for its help above (flipped where no room).
     const side = React.use(HelpTextSideContext);
-    // RNW's Pressable filters focus to itself; a passive wrapper needs the View's bubbling focus events.
-    const Host = Platform.OS === 'web' && props.focusable === false && props.onPress === undefined ? View : Pressable;
+    // A help-only web wrapper must let clicks reach its enclosing control (for example a Machine row).
+    // RNW's Pressable consumes the click even without an onPress; View also preserves bubbling focus.
+    const Host = Platform.OS === 'web' && props.onPress === undefined ? View : Pressable;
     return (
         <Host
             ref={anchorRef}
             testID={props.testID}
             accessibilityRole={props.onPress ? 'button' : 'text'}
             onPress={props.onPress}
-            focusable={props.focusable}
+            focusable={props.focusable ?? true}
             accessibilityLabel={props.accessibilityLabel ?? (label === '' ? undefined : label)}
             // Pointer enter/leave, not Pressable hover: the web renderer's hover lock gives hover only to the
             // innermost hoverable, so a wrapped control (a chip, a button) would never show its tooltip.
