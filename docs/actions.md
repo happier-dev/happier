@@ -9008,8 +9008,12 @@ failure cause under the published `session_input_unauthorized` code. An Agent
 the Machine that owns the Session's runner before Home signs: Home mints that
 Machine's root with the calling Session as its source, the calling Machine
 records the Stop hold and delivers the root, and the Session's Machine runs the
-Stop. Stop decides no Machine reach, so it also works under This machine; another
-Account's Session stays refused by Home. Role-only
+Stop. Stop decides no Machine reach, so it also works under This machine. An
+Agent Stops only Sessions in its led subtree: a Session outside it, including
+another Account's Session, is refused as `target_outside_led_subtree` before
+the Stop owner records a hold or reaches any Machine, and Home separately requires the
+same Account and led-subtree membership for the Stop's Session reads and hold
+write. Role-only
 writes retain subtree admission
 without requiring Machine execution. Permission-changing Actions require a person
 decision for Agent and unresolved surfaces, and no waiver answers it. External MCP

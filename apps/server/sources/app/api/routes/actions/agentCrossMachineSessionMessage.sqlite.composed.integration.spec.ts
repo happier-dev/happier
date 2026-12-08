@@ -763,14 +763,28 @@ describe('Agent Session message to a Session on another Machine', () => {
           (await db.session.findUniqueOrThrow({ where: { id: f.s2.id } })).active,
         ).toBe(false);
 
-        // Another Account's Session reaches no Machine.
+        // Outside the led subtree, a same-Account Session on m2 and another Account's
+        // Session are refused by the Stop scope owner: no Machine RPC, no hold, still running.
+        const unled = await f.createSession(f.m2);
+        await rpc.publish(unled.id);
         const delivered = rpc.received.length;
-        const foreign = await f
-          .call('session.stop', { sessionId: f.foreign.id })
-          .catch((error: unknown) => error);
-        expect(foreign, JSON.stringify(foreign)).not.toMatchObject({ ok: true });
-        expect(rpc.received).toHaveLength(delivered);
-        expect(rpc.physicalStops).toEqual([f.s2.id]);
+        for (const sessionId of [unled.id, f.foreign.id]) {
+          const before = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+          const refused = await f
+            .call('session.stop', { sessionId })
+            .catch((error: unknown) => error);
+          expect(refused, JSON.stringify(refused)).toMatchObject({
+            ok: false,
+            errorCode: 'target_outside_led_subtree',
+            details: { cause: 'target_outside_led_subtree' },
+          });
+          expect(rpc.received).toHaveLength(delivered);
+          expect(rpc.physicalStops).toEqual([f.s2.id]);
+          const after = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+          expect(after.active).toBe(true);
+          expect({ metadata: after.metadata, ownerMetadata: after.ownerMetadata, version: after.metadataVersion })
+            .toEqual({ metadata: before.metadata, ownerMetadata: before.ownerMetadata, version: before.metadataVersion });
+        }
       } finally {
         await rpc.close();
         await f.close();
