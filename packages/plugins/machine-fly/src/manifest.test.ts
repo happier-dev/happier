@@ -453,6 +453,38 @@ describe('public fly machine provisioner', () => {
     expect(runtime.requests.every(request => request.method !== 'DELETE')).toBe(true);
     expect(runtime.requests.filter(request => request.method === 'POST').every(request => request.url.endsWith('/graphql'))).toBe(true);
   });
+  it.each(['owned-volume', 'owned-app', 'foreign-attachment', 'machine-still-present', 'confirmed'] as const)(
+    'observes bound FlyResourceV1 cleanup (%s) and qualifies retry when owned attachments remain',
+    async scenario => {
+      const owned = {
+        app: { name: 'managed', id: 'owned-app', ownership: scenario === 'owned-volume' ? 'existing' as const : 'created' as const },
+        machineId: resource.machineId,
+        volume: { id: 'vol-owned', ownership: 'created' as const },
+      };
+      const ownedVolume = { id: 'vol-owned', state: scenario === 'confirmed' ? 'destroyed' : 'created', attached_machine_id: null };
+      const runtime = await activated(request => {
+        if (request.url.endsWith(`/machines/${resource.machineId}`)) {
+          return { id: resource.machineId, state: scenario === 'machine-still-present' ? 'stopping' : 'destroyed', region: 'ams', config: { mounts: [], services: [] } };
+        }
+        if (request.url.endsWith('/machines')) return [];
+        if (request.url.endsWith('/volumes')) return scenario === 'owned-app' || scenario === 'confirmed' ? [] : [ownedVolume];
+        if (request.url.endsWith('/volumes/vol-owned')) return ownedVolume;
+        if (request.url.endsWith('/graphql')) return { data: { app: {
+          name: 'managed', certificates: { totalCount: scenario === 'foreign-attachment' ? 1 : 0 },
+          ipAddresses: { totalCount: 0 }, egressIpAddresses: { totalCount: 0 }, addOns: { totalCount: 0 },
+          secrets: [], services: [], allocations: [], hasDeploymentSource: false,
+        } } };
+        return { id: 'owned-app', name: 'managed' };
+      }, request => scenario === 'confirmed' && request.url.endsWith('/apps/managed') ? 404 : 200);
+      const cleanup = runtime.handlers.get('observe-cleanup');
+      expect(cleanup).toBeDefined();
+      const result = await cleanup!({ nativeOperation: owned }, runtime.context);
+      if (scenario === 'confirmed') expect(result).toEqual({ kind: 'confirmed' });
+      else if (scenario === 'owned-volume' || scenario === 'owned-app') expect(result).toEqual({ kind: 'retryable' });
+      else expect(result).toMatchObject({ kind: 'unknown' });
+      expect(runtime.requests.every(request => request.method !== 'DELETE')).toBe(true);
+    },
+  );
   it.each([403, 503])('retains pending cleanup on native observation failure %i without replay qualification', async status => {
     const runtime = await activated({ status: 'unknown', error: 'private native message' }, status);
     const cleanup = runtime.handlers.get('observe-cleanup');

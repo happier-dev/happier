@@ -318,12 +318,9 @@ export const PLUGIN = definePlugin({
     'observe-cleanup': { ...defaults, title: 'Observe exact pending Fly cleanup', dangerLevel: 'safe',
       inputSchema: reconciliation.cleanupInput, resultSchema: reconciliation.cleanupResult,
       async run(input, context) {
-        if ('machineId' in input.nativeOperation) {
-          const observed = await runtime(context).inspect(input.nativeOperation);
-          if ('nativeCause' in observed && observed.nativeCause) throw nativeFailure('native_cleanup_unconfirmed', observed.nativeCause);
-          return observed.kind === 'absent' ? { kind: 'confirmed' } : { kind: 'unknown', code: 'native_cleanup_unconfirmed' };
-        }
-        const result = await runtime(context).inspectPendingCleanup(input.nativeOperation.operation);
+        const result = 'machineId' in input.nativeOperation
+          ? await runtime(context).inspectCleanup(input.nativeOperation)
+          : await runtime(context).inspectPendingCleanup(input.nativeOperation.operation);
         if (result.nativeCause) throw nativeFailure(result.reason ?? 'native_cleanup_unconfirmed', result.nativeCause);
         return result.complete ? { kind: 'confirmed' } : result.retryable ? { kind: 'retryable' }
           : { kind: 'unknown', code: result.reason ?? 'native_cleanup_unconfirmed' };

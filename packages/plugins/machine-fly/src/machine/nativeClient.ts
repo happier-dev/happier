@@ -233,12 +233,13 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     return { kind: 'bound', resource: { app: { name: operation.app.name, ownership: operation.app.ownership, ...(operation.app.id ? { id: operation.app.id } : {}) }, machineId: candidates[0].id, volume: operation.volume } };
   }
 
+  const isDestroyedVolumeState = (state: string) => state === 'destroyed' || state === 'pending_destroy';
   async function inspectVolume(appName: string, volumeId: string) {
     const observed = await http(`${appPath(appName)}/volumes/${encodeURIComponent(volumeId)}`);
     if (observed.kind !== 'ok') return observed;
     const parsed = FlyVolumeSchema.safeParse(observed.value);
     if (!parsed.success || parsed.data.id !== volumeId) return invalid();
-    return parsed.data.state === 'destroyed' ? { kind: 'absent' as const } : { kind: 'ok' as const, value: parsed.data };
+    return isDestroyedVolumeState(parsed.data.state) ? { kind: 'absent' as const } : { kind: 'ok' as const, value: parsed.data };
   }
   async function inspect(input: FlyResourceV1): Promise<FlyInspection> {
     const resource = FlyResourceV1Schema.parse(input);
@@ -394,8 +395,9 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       }
       else if (!machineList?.success || !volumeList?.success) return cleanupFailure({ ...cleanup, app: 'retained' },
         machines.kind !== 'ok' && machines.kind !== 'absent' ? machines : volumes, 'app-inventory-unavailable');
-      else if (machineList.data.some(value => value.state !== 'destroyed') || volumeList.data.some(value => value.state !== 'destroyed'
-        && !(observeOnly && ownedVolumePresent && value.id === resource.volume?.id && value.attached_machine_id === null))) return { ...cleanup, app: 'retained', reason: 'app-not-empty' };
+      else if (machineList.data.some(value => value.state !== 'destroyed') || volumeList.data.some(value => !isDestroyedVolumeState(value.state)
+        && !(observeOnly && ownedVolumePresent && value.id === resource.volume?.id
+          && (value.attached_machine_id === null || (resource.machineId !== undefined && value.attached_machine_id === resource.machineId))))) return { ...cleanup, app: 'retained', reason: 'app-not-empty' };
       else {
         const identity = observedIdentity ?? await http(appPath(resource.app.name));
         const appIdentitySchema = z.object({ id: z.string(), name: z.string() });
@@ -472,12 +474,24 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     }
     return destroyAttachments({ app, ...(operation.volume ? { volume: operation.volume } : {}) }, observeOnly);
   }
+  async function inspectCleanup(input: FlyResourceV1): Promise<FlyCleanup> {
+    const resource = FlyResourceV1Schema.parse(input);
+    const unknown: FlyCleanup = { machine: 'unknown', volume: resource.volume.ownership === 'attached' ? 'retained' : 'unknown',
+      app: resource.app.ownership === 'existing' ? 'retained' : 'unknown', complete: false };
+    const machine = await http(machinePath(resource));
+    const observed = machine.kind === 'ok' ? FlyMachineSchema.safeParse(machine.value) : undefined;
+    if (machine.kind !== 'absent' && !(observed?.success && observed.data.id === resource.machineId && observed.data.state === 'destroyed')) {
+      if (observed?.success && observed.data.id === resource.machineId) return { ...unknown, reason: 'machine-deletion-unconfirmed' };
+      return cleanupFailure(unknown, machine, machine.kind === 'ok' ? 'invalid-response' : machine.reason);
+    }
+    return destroyAttachments(resource, true);
+  }
   async function inspectPendingCleanup(input: FlyAcquireOperationV1): Promise<FlyCleanup> {
     const cleanup = await destroyPending(input, true);
     // An uncertain Machine creation is not an attachment-only continuation.
     return input.phase === 'machine' && cleanup.retryable ? { ...cleanup, retryable: false, reason: 'machine-observation-unavailable' } : cleanup;
   }
-  return { check, options, acquire, recover, inspect, power, exec, putFile, configureProcess, destroy, destroyPending, inspectPendingCleanup };
+  return { check, options, acquire, recover, inspect, power, exec, putFile, configureProcess, destroy, destroyPending, inspectCleanup, inspectPendingCleanup };
 }
 
 /** Current native catalog and scope admission, shared by review and acquisition. */

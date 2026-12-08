@@ -1,4 +1,4 @@
-import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, FreestyleLaunchSchema, FreestyleOperationSchema, FreestyleResourceSchema, ROLE_SCHEMAS, reference, type FreestyleLaunch, type FreestyleOperation, type FreestyleResource } from './schemas.js';
 
@@ -17,7 +17,10 @@ const dtoSchema = defineProtocolObject({ id: text, slug: text, state: text,
   createdAt: text, autoDeleteSeconds: defineProtocolNumber({ integer: true, minimum: 0 }).nullable().optional(),
   ttlSeconds: defineProtocolNumber({ integer: true, minimum: 0 }).nullable().optional(),
 }, open);
-const missingVmSchema = defineProtocolObject({ error: defineProtocolObject({ code: defineProtocolString() }, open) }, open);
+const missingVmSchema = defineProtocolUnion([
+  defineProtocolObject({ code: defineProtocolString() }, open),
+  defineProtocolObject({ error: defineProtocolObject({ code: defineProtocolString() }, open) }, open),
+]);
 type Native = ProtocolSchemaOutput<typeof dtoSchema>;
 const executionSchema = defineProtocolObject({ statusCode: defineProtocolNumber({ integer: true }).nullable().optional(),
   stdout: defineProtocolString().nullable().optional(), stderr: defineProtocolString().nullable().optional() }, open);
@@ -38,7 +41,8 @@ export function createFreestyleHttp(request: typeof fetch, signal?: AbortSignal)
       ...(bytes ? { body: new Uint8Array(bytes) } : body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (!response.ok && response.status === 404 && method === 'GET') {
       const failure = missingVmSchema.safeParse(await response.json().catch(() => undefined));
-      if (failure.success && failure.data.error.code === 'NOT_FOUND') throw new NativeError('freestyle_vm_not_found', 404);
+      const errorCode = failure.success ? ('code' in failure.data ? failure.data.code : failure.data.error.code) : undefined;
+      if (errorCode === 'NOT_FOUND') throw new NativeError('freestyle_vm_not_found', 404);
     }
     if (!response.ok) throw new NativeError(readMachineProvisionerCredentialRefusal(response.status) ?? 'freestyle_http_' + response.status, response.status);
     if (response.status === 204) return null;

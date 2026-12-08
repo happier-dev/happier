@@ -153,4 +153,26 @@ describe('Freestyle HTTP leaf qualification', () => {
     expect(await createFreestyleNativeClient(request, cancel.signal).acquire(launch, 'managed')).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { name: 'happier-managed', managedId: 'managed' } } });
     expect(calls).toBe(1);
   });
+  it('recognizes live Freestyle v5 flat NOT_FOUND 404 responses in inspect and destroy', async () => {
+    const v = vendor();
+    let flatNotFound = true;
+    const flatRequest: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      if (response.status === 404) {
+        return Response.json(flatNotFound
+          ? { code: 'NOT_FOUND', message: 'not found: vm vm-owned' }
+          : { code: 'ROUTE_NOT_FOUND', message: 'not found' }, { status: 404 });
+      }
+      return response;
+    };
+    try {
+      const c = createFreestyleNativeClient(flatRequest);
+      const a = await c.acquire(launch, 'managed');
+      if (a.kind !== 'bound') throw new Error('Missing resource');
+      expect(await c.destroy({ resource: a.resource.value })).toEqual({ kind: 'confirmed' });
+      expect(await c.inspect(a.resource.value)).toMatchObject({ availability: 'absent' });
+      flatNotFound = false;
+      expect(await c.inspect(a.resource.value)).toMatchObject({ availability: 'unavailable', reason: 'freestyle_http_404' });
+    } finally { v.cleanup(); }
+  });
 });

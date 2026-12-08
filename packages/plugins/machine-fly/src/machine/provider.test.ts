@@ -465,6 +465,40 @@ describe('Fly exact native resource adapter', () => {
     expect(await failed.adapter.destroy(owned)).toMatchObject({ machine: 'absent', app: 'retained', complete: false, reason: 'app-deletion-unconfirmed' });
   });
 
+  it('treats pending_destroy volumes as absent so destroy proceeds to delete the owned Fly app', async () => {
+    const owned = {
+      ...resource,
+      app: { ...resource.app, ownership: 'created' as const, id: 'native-app-id' },
+      volume: { ...resource.volume, ownership: 'created' as const },
+    };
+    const pendingDestroyVol = { id: resource.volume.id, state: 'pending_destroy', attached_machine_id: null };
+    const { adapter, calls } = http([
+      { status: 200 }, // DELETE machine
+      { status: 200, body: machine('destroyed') }, // GET machine
+      { body: { id: resource.volume.id, state: 'created', attached_machine_id: null } }, // GET volume pre-delete
+      { body: { id: resource.volume.id, state: 'destroyed', attached_machine_id: null } }, // DELETE volume
+      { body: pendingDestroyVol }, // GET volume post-delete returns pending_destroy
+      { body: [machine('destroyed')] }, // GET machines
+      { body: [pendingDestroyVol] }, // GET volumes still lists pending_destroy
+      { body: { id: 'native-app-id', name: 'existing-app' } }, // GET app identity
+      { body: emptyAppInventory }, // GraphQL app inventory
+      { status: 202 }, // DELETE app
+      { status: 404 }, // GET app confirms absent
+    ]);
+    expect(await adapter.destroy(owned)).toMatchObject({ machine: 'absent', volume: 'absent', app: 'absent', complete: true });
+    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => new URL(call.url).pathname)).toEqual([
+      `/v1/apps/${resource.app.name}/machines/${resource.machineId}`,
+      `/v1/apps/${resource.app.name}/volumes/${resource.volume.id}`,
+      `/v1/apps/${resource.app.name}`,
+    ]);
+    const inspected = http([
+      { body: machine('destroyed') },
+      { body: pendingDestroyVol },
+      { status: 404 },
+    ]);
+    expect(await inspected.adapter.inspect(owned)).toEqual({ kind: 'absent' });
+  });
+
   it('retains an app with an unrelated IP and refuses a recycled app name', async () => {
     const owned = { ...resource, app: { ...resource.app, ownership: 'created' as const, id: 'native-app-id' } };
     const withIp = http([{ status: 200 }, { status: 404 }, { body: [] }, { body: [] }, { body: { id: 'native-app-id', name: 'existing-app' } }, { body: { data: { app: { ...emptyAppInventory.data.app, ipAddresses: { totalCount: 1 } } } } }]);
