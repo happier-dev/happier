@@ -1,7 +1,9 @@
 import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsCommandV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { buildCursorAcpArgs } from '../acp/connection.js';
+import { CURSOR_API_KEY_ENV } from '../auth/status.js';
 import { parseCursorCliModelsOutput } from '../cli/models.js';
-import { buildCursorAcpArgs, CURSOR_ACP_RUNTIME_DEFINITION } from '../acp/connection.js';
+import { selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { buildCursorEndpointArgs, resolveCursorRuntimeSettingsFromValues } from '../settings.js';
 
 export type CursorPreflightModel = Readonly<{
@@ -36,7 +38,7 @@ export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     kind: 'acp' as const,
     ...selectedTools,
     command: Object.freeze({ toolId: 'cursor-agent', args: Object.freeze(['acp']), prepareCommand: prepareCatalogs }),
-    authenticationMethodId: CURSOR_ACP_RUNTIME_DEFINITION.auth.methodId,
+    selectAuthentication: ({ probe }) => selectCursorAcpAuthentication(probe.nonblankEnvironment?.[CURSOR_API_KEY_ENV] === true),
   }),
   models: Object.freeze({
     ...selectedTools,

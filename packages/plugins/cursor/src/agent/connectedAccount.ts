@@ -6,6 +6,13 @@ import { resolveCursorResumeAction } from './resume/session.js';
 
 export const CURSOR_NATIVE_PURPOSE_ID = 'cursor-native';
 
+const CURSOR_CLI_LOGIN = Object.freeze({ methodId: 'cursor_login' });
+
+export function selectCursorAcpAuthentication(apiKeyAvailable: boolean): typeof CURSOR_CLI_LOGIN | null {
+  // Cursor consumes the API key from its environment. This ACP method authenticates with the stored CLI login.
+  return apiKeyAvailable ? null : CURSOR_CLI_LOGIN;
+}
+
 /** The host materializes the selected key once; both ACP opens retain that environment. */
 export const CURSOR_CONNECTED_ACCOUNT_LAUNCH = {
   environmentUses: [CURSOR_API_KEY_ENV, CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV].map(environmentKey => ({ purpose: CURSOR_NATIVE_PURPOSE_ID, environmentKey })),

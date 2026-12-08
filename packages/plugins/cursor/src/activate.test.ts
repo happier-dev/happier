@@ -115,6 +115,7 @@ describe('activate', () => {
 
     const [composedRequest, options] = open.mock.calls[0] ?? [];
     expect(composedRequest).toBe(request);
+    expect(options?.definition?.auth).toBeUndefined();
     expect(options).toMatchObject({
       transport: {
         kind: 'stdio',
@@ -129,7 +130,6 @@ describe('activate', () => {
         ],
       },
       definition: {
-        auth: { methodId: 'cursor_login' },
         parameterizedModelPicker: true,
         modelConfigOptionId: 'model',
         toolNameResolver: expect.any(Function),

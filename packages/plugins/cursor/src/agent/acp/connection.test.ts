@@ -1,5 +1,6 @@
 import type {
   AgentAcpRuntimeOptions,
+  AgentPreflightSessionControlsContributionV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
@@ -7,6 +8,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildCursorAcpArgs, openCursorAcpSession } from './connection.js';
+import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../preflight/models.js';
 
 it('selects the Cursor sandbox independently of its approval arguments', () => {
   expect(buildCursorAcpArgs('safe-yolo', '', undefined, 'off')).toEqual(['--force', '--sandbox', 'disabled', 'acp']);
@@ -47,6 +49,23 @@ function createFixture(request: AgentSessionOpenRequest) {
 }
 
 describe('openCursorAcpSession', () => {
+  it('lets a selected API key authenticate the vendor process without requesting stored CLI login', async () => {
+    const request: AgentSessionOpenRequest = {
+      kind: 'create',
+      sessionId: 'host-session',
+      cwd: '/tmp/cursor',
+      launchEnvironment: { values: { CURSOR_API_KEY: 'synthetic-key' }, unset: ['CURSOR_AUTH_TOKEN'] },
+    };
+    const { composedSession, context, open } = createFixture(request);
+    open.mockImplementation(async (launch, options) => {
+      if (options.definition?.auth) throw new Error('Cursor rejected stored CLI login in API-key mode');
+      expect(launch.launchEnvironment?.values.CURSOR_API_KEY).toBe('synthetic-key');
+      return composedSession;
+    });
+
+    await expect(openCursorAcpSession(request, context)).resolves.toBeDefined();
+  });
+
   it('uses canonical Cursor settings and preserves provider resume identity', async () => {
     const request: AgentSessionOpenRequest = {
       kind: 'resume',
@@ -73,6 +92,7 @@ describe('openCursorAcpSession', () => {
     expect(settings.forScope).toHaveBeenCalledWith({ kind: 'daemon' });
 
     expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
+      definition: expect.objectContaining({ auth: { methodId: 'cursor_login' } }),
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'cursor-agent-no-fallback' },
@@ -109,4 +129,14 @@ describe('openCursorAcpSession', () => {
       content: [{ type: 'diff', oldText: '--- a/file.ts\nold', newText: '+++ b/file.ts\nnew' }],
     })).toEqual({ content: [{ type: 'diff', oldText: 'old', newText: 'new' }] });
   });
+});
+
+it('uses the same credential choice when opening Cursor model and Session controls', () => {
+  const catalogs: AgentPreflightSessionControlsContributionV1['catalogs'] = CURSOR_PREFLIGHT_SESSION_CONTROLS.catalogs;
+  const select = catalogs?.kind === 'acp' ? catalogs.selectAuthentication : undefined;
+  const probe = { accountSettings: null, environment: { CURSOR_API_KEY: true } };
+
+  expect(select?.({ initializeResult: null, probe: { ...probe, nonblankEnvironment: { CURSOR_API_KEY: true } } })).toBeNull();
+  expect(select?.({ initializeResult: null, probe: { ...probe, nonblankEnvironment: { CURSOR_API_KEY: false } } }))
+    .toEqual({ methodId: 'cursor_login' });
 });

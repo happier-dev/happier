@@ -10,14 +10,15 @@ import type {
   AgentSessionSkillDelivery,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { CURSOR_API_KEY_ENV } from '../auth/status.js';
+import { selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { withCursorEmptyResponseFailure } from '../runtime/emptyResponse.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
 import { resolveCursorAcpToolName, sanitizeCursorDiffContent } from './transport.js';
 
-export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
-  auth: Object.freeze({ methodId: 'cursor_login' }),
+const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   parameterizedModelPicker: true,
   modelConfigOptionId: 'model',
   toolNameResolver: resolveCursorAcpToolName,
@@ -55,10 +56,11 @@ export function buildCursorAcpArgs(
 }
 
 async function resolveCursorAcpOptions(
-  request: Pick<AgentSessionOpenRequest, 'configuration' | 'skills'>,
+  request: Pick<AgentSessionOpenRequest, 'configuration' | 'launchEnvironment' | 'skills'>,
   context: Pick<AgentSessionRuntimeContext, 'services'>,
 ) {
   const settings = await readCursorRuntimeSettings(context.services.settings);
+  const auth = selectCursorAcpAuthentication(Boolean(request.launchEnvironment?.values[CURSOR_API_KEY_ENV]?.trim()));
   return {
     settings,
     options: {
@@ -74,7 +76,7 @@ async function resolveCursorAcpOptions(
         args: buildCursorAcpArgs(request.configuration?.permissionIntent.value ?? null, settings.apiEndpoint, request.skills,
           request.configuration?.nativeSandbox),
       }),
-      definition: CURSOR_ACP_RUNTIME_DEFINITION,
+      definition: { ...CURSOR_ACP_RUNTIME_DEFINITION, ...(auth ? { auth } : {}) },
     },
   };
 }
