@@ -168,10 +168,8 @@ async function withColdNativeLogTarget<T>(input: MachineServiceTargetInput,
 /** Native settlement survives generation retirement without publishing stale state. */
 export function withMachineServiceControlTarget(input: MachineServiceTargetInput,
   consume: (handle: MachineServiceTargetHandle) => Promise<MachineServiceControlResultV1 | ActionExecuteFailure>): Promise<MachineServiceControlResultV1 | ActionExecuteFailure> {
-  return withSelectedMachineServiceTarget(input, consume, result => {
-    if (!('kind' in result)) return { ok: false, errorCode: 'service_unavailable', error: 'service_unavailable' };
-    return result.kind === 'observed' ? { kind: 'accepted', operation: result.operation } : result;
-  });
+  return withSelectedMachineServiceTarget(input, consume, result =>
+    'kind' in result && result.kind === 'observed' ? { kind: 'accepted', operation: result.operation } : result);
 }
 
 /** Return the admitted finite command's actual settlement, including redacted output. */

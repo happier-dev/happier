@@ -29,7 +29,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { createMachineServicesRuntime } from './machineServices';
 import type { ProjectNativeRuntimeFacts } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
-import { withMachineServiceTarget } from './machineServiceTarget';
+import { withMachineServiceControlTarget, withMachineServiceTarget } from './machineServiceTarget';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalServiceActionRoutes } from '../actions/routes';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
@@ -103,7 +103,7 @@ describe('Machine service watch front door', () => {
         await runtime.dispose();
     });
 
-    it('retires exact transferred watches without stopping native services and hides residual watches when metadata custody is unavailable', async () => {
+    it('retires transferred watches without stopping services and preserves the control refusal when the deployment observation retires', async () => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const root = await mkdtemp(join(tmpdir(), 'happier-watch-takeover-'));
         const target = { serverId: 'home', machineId: 'machine' };
@@ -184,6 +184,23 @@ describe('Machine service watch front door', () => {
             expect(writes).toBe(settledWrites);
             expect(owner.listMachineServices()).toHaveLength(1);
             expect(nativeStops).toBe(0);
+            const refusal = {
+                ok: false,
+                errorCode: 'service_control_denied',
+                error: 'service_control_denied',
+                details: { reason: 'environment_deploy_permission_required' },
+            } as const;
+            const control = await withMachineServiceControlTarget({
+                ...target,
+                request: { ...target, serviceId: environmentHandle.serviceId, expectedGeneration: environmentHandle.instanceId },
+                approvalScope: { kind: 'environment', environmentId: environmentHandle.environmentId },
+                assertCurrent: async () => {},
+            }, async handle => {
+                // Retire the mounted observation while the authority's control answer is pending.
+                await handle.dispose();
+                return refusal;
+            });
+            expect(control).toEqual(refusal);
         } finally {
             // Shared-controller fixture retirement retains Environment residency.
             // This test owns the observation and must detach it even on failure.
