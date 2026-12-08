@@ -3,6 +3,11 @@ name: RELEASE — Validate exact source once
 on:
   workflow_call:
     inputs:
+      nightly:
+        description: Reuse production source proof without adding stable-only MySQL and platform lanes.
+        required: false
+        default: false
+        type: boolean
       resume_workflow:
         required: false
         default: .github/workflows/release.yml
@@ -190,8 +195,8 @@ jobs:
           RESUME_STACK_REQUESTED: ${{ inputs.resume_stack_requested }}
           RESUME_SERVER_REQUESTED: ${{ inputs.resume_server_requested }}
           RESUME_RUNNER_REQUESTED: ${{ inputs.resume_runner_requested }}
-          RISK_MYSQL_CONTRACT: ${{ steps.source.outputs.risk_mysql_contract }}
-          RISK_PLATFORM_SERVICES: ${{ steps.source.outputs.risk_platform_services }}
+          RISK_MYSQL_CONTRACT: ${{ inputs.nightly != true && steps.source.outputs.risk_mysql_contract }}
+          RISK_PLATFORM_SERVICES: ${{ inputs.nightly != true && steps.source.outputs.risk_platform_services }}
           RISK_TRUST_ROOTS: ${{ steps.source.outputs.risk_trust_roots }}
         run: node scripts/pipeline/release/resolve-source-validation-plan.mjs
 
@@ -200,7 +205,7 @@ jobs:
     needs: source_plan
     if: ${{ inputs.dry_run != true && (inputs.validation_profile == 'hotfix' || inputs.waive_ci != true) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.nightly == true && 180 || 15 }}
     permissions:
       actions: read
       contents: read

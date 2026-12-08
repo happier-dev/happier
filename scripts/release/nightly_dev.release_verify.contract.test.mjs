@@ -8,6 +8,29 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+for (const channel of ['dev', 'alpha']) test(`${channel} nightly consumes canonical exact-source and immutable resume proofs`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', `nightly-${channel}.yml`), 'utf8'));
+  const resume = workflow.jobs.resolve_resume;
+  if (resume.uses) {
+    assert.equal(resume.uses, './.github/workflows/resolve-release-resume.yml');
+    assert.equal(resume.with.verification_profile, 'integrated');
+  } else {
+    assert.equal(resume.steps.find(step => step.id === 'resolve').with.verification_profile, 'integrated');
+    assert.equal(resume.outputs.verified_versions_json, '${{ steps.resolve.outputs.verified_versions_json }}');
+  }
+  const source = workflow.jobs.verify_source_ci;
+  assert.equal(source.with.resume_run_id, '${{ inputs.resume_run_id }}');
+  assert.equal(source.with.resume_workflow, `.github/workflows/nightly-${channel}.yml`);
+  assert.equal(source.with.resume_channel, channel);
+  assert.equal(workflow.jobs.release_verify.with.resume_verified_versions_json, '${{ needs.resolve_resume.outputs.verified_versions_json }}');
+  const status = workflow.jobs.release_status;
+  assert.ok(status.needs.includes('verify_source_ci'));
+  const env = status.steps.find(step => step.name === 'Project nightly release status facts').env;
+  assert.equal(env.VERIFICATION_PROFILE, 'integrated');
+  for (const gate of ['platform', 'mysql', 'trust_roots']) assert.equal(env[`SOURCE_${gate.toUpperCase()}_RESULT`], `\${{ needs.verify_source_ci.outputs.${gate}_result }}`);
+  assert.equal(workflow.jobs.verify_promoted.with?.resume_verified_versions_json, undefined, 'mutable references consume no immutable skip');
+});
+
 for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} replays admitted risk instead of a moved rolling baseline`, async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
   const risk = workflow.jobs.resolve_validation_risk;
@@ -132,9 +155,9 @@ test('nightly-dev verifies exact immutable candidates before promoting any user-
   const orderedPromotions = ['promote_server', 'promote_hstack', 'promote_cli', 'promote_ui_web'];
   const requiredPredecessor = {
     promote_server: 'release_verify',
-    promote_hstack: 'promote_server',
-    promote_cli: 'promote_hstack',
-    promote_ui_web: 'promote_cli',
+    promote_hstack: 'release_verify',
+    promote_cli: 'release_verify',
+    promote_ui_web: 'release_verify',
   };
   const immutableVersionSource = {
     promote_server: '${{ needs.server_runtime.outputs.version }}',
@@ -157,12 +180,13 @@ test('nightly-dev verifies exact immutable candidates before promoting any user-
 
   assert.ok(workflow.jobs.ui_mobile.needs.includes('release_verify'));
   assert.ok(workflow.jobs.ui_desktop.needs.includes('release_verify'));
-  assert.ok(workflow.jobs.docker.needs.includes('promote_ui_web'));
+  assert.ok(workflow.jobs.docker.needs.includes('release_verify'));
   assert.ok(workflow.jobs.verify_promoted.needs.includes('docker'));
   assert.ok(workflow.jobs.verify_promoted.needs.includes('ui_mobile'));
   assert.ok(workflow.jobs.verify_promoted.needs.includes('ui_desktop'));
   assert.ok(workflow.jobs.verify_promoted.needs.includes('promote_runner'));
-  assert.equal(workflow.jobs.verify_promoted.with.verify_runner_release, true);
+  assert.equal(workflow.jobs.verify_promoted.uses, undefined);
+  assert.match(JSON.stringify(workflow.jobs.verify_promoted.steps), /runner-dev/);
 
   const status = workflow.jobs.release_status;
   assert.ok(status, 'nightly must project terminal release status even when upstream work fails');
@@ -196,9 +220,10 @@ test('scheduled nightlies require exact-SHA CI and safely no-op only after a com
   assert.equal(verify.permissions.actions, 'read');
   assert.deepEqual(verify.needs, ['prepare_release_candidate']);
   assert.equal(verify.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}");
-  assert.match(JSON.stringify(verify.steps), /verify-existing-ci\.mjs/);
-  assert.match(JSON.stringify(verify.steps), /tests\.yml/);
-  assert.match(JSON.stringify(verify.steps), /needs\.prepare_release_candidate\.outputs\.source_sha/);
+  assert.equal(verify.uses, './.github/workflows/release-source-validation.yml');
+  assert.equal(verify.with.source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
+  assert.equal(verify.with.source_branch, 'dev');
+  assert.equal(verify.with.ci_run_id, '${{ inputs.ci_run_id }}');
   assert.equal(noOp.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'false' }}");
   assert.match(JSON.stringify(noOp.steps), /already completed successfully/);
 });
@@ -221,4 +246,38 @@ test('ordinary nightlies advance the pre-bound source issue snapshot only after 
   assert.match(JSON.stringify(advance.steps), /reconcile-issue-stage\.mjs advance/);
   assert.match(JSON.stringify(advance.steps), /stage:source/);
   assert.match(JSON.stringify(advance.steps), /stage:dev/);
+});
+
+// REL-NIGHTLY-ALIGN-1208: callers must conform before GitHub can start a run.
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} passes only declared reusable workflow inputs and all required inputs`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8'));
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (!job.uses?.startsWith('./.github/workflows/')) continue;
+    const called = YAML.parse(await readFile(join(repoRoot, job.uses), 'utf8'));
+    const inputs = called.on.workflow_call.inputs ?? {};
+    for (const input of Object.keys(job.with ?? {})) assert.ok(Object.hasOwn(inputs, input), `${name}/${id}: undeclared ${input}`);
+    for (const [input, schema] of Object.entries(inputs)) if (schema.required) assert.ok(Object.hasOwn(job.with ?? {}, input), `${name}/${id}: missing ${input}`);
+  }
+  assert.equal(workflow.jobs.publish_npm.with.promotion_source_ref, name === 'nightly-dev.yml' ? 'dev' : '${{ inputs.source_ref }}');
+});
+
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} promotes verified products concurrently without repeating candidate verification`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8'));
+  const jobs = workflow.jobs;
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!id.startsWith('promote_')) continue;
+    assert.ok(job.needs.includes('release_verify'), `${id} must retain candidate verification`);
+    assert.equal(job.needs.some(dep => dep.startsWith('promote_')), false, `${id} must not wait on another product`);
+    assert.ok(jobs.verify_promoted.needs.includes(id), `${id} must join post-promotion verification`);
+  }
+  assert.equal(jobs.verify_promoted.uses, undefined, 'post-promotion check must not rerun release-verify');
+  assert.ok(jobs.verify_promoted.steps.some(step => /resolve_tag_commit/.test(step.run ?? '')));
+  if (name === 'nightly-dev.yml') for (const product of ['desktop']) {
+    const prepare = jobs[`prepare_ui_${product}`];
+    assert.ok(prepare.needs.includes('verify_source_ci'));
+    assert.equal(prepare.needs.includes('release_verify'), false);
+    assert.equal(prepare.with.preparation_only, true);
+    assert.equal(jobs[`ui_${product}`].with.use_prepared, true);
+    assert.ok(jobs[`ui_${product}`].needs.includes('release_verify'));
+  }
 });

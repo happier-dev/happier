@@ -185,8 +185,9 @@ for (const [name, buildJobs] of [
 test('nightly resume pins the prior source, reuses completed immutable candidates, and records future resume identities', () => {
   const parsed = workflow('nightly-dev.yml');
   assert.ok(parsed.on.workflow_dispatch.inputs.resume_run_id);
-  assert.equal(parsed.jobs.resolve_resume.uses, './.github/workflows/resolve-release-resume.yml');
-  assert.equal(parsed.jobs.resolve_resume.with.expected_workflow, '.github/workflows/nightly-dev.yml');
+  const inlineResume = parsed.jobs.resolve_resume.steps.find(step => step.id === 'resolve');
+  assert.equal(inlineResume.uses, './.github/actions/resolve-release-resume');
+  assert.equal(inlineResume.with.expected_workflow, '.github/workflows/nightly-dev.yml');
   assert.equal(parsed.jobs.ui_desktop.with.resume_run_id, '${{ inputs.resume_run_id }}');
   assert.ok(needs(parsed.jobs.prepare_release_candidate).includes('resolve_resume'));
   const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));

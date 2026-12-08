@@ -3,6 +3,53 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} consumes stable production proof through the shared exact-source owner`, async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { parse } = await import('yaml');
+  const nightly = parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
+  assert.equal(nightly.jobs.verify_source_ci.uses, './.github/workflows/release-source-validation.yml');
+  assert.equal(nightly.jobs.verify_source_ci.with.validation_profile, 'stable');
+  assert.equal(nightly.jobs.verify_source_ci.with.nightly, true);
+  assert.equal(nightly.jobs.verify_source_ci.with.base_refs, 'main');
+  assert.equal(nightly.jobs.release_verify.with.source_binary_smoke_validated, "${{ needs.verify_source_ci.outputs.binary_smoke_production == 'success' }}");
+  const source = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8'));
+  assert.equal(source.on.workflow_call.inputs.nightly.default, false);
+  assert.equal(source.jobs.ci['timeout-minutes'], '${{ inputs.nightly == true && 180 || 15 }}');
+  const selection = source.jobs.source_plan.steps.find((step) => step.id === 'selection');
+  assert.equal(selection.env.RISK_MYSQL_CONTRACT, '${{ inputs.nightly != true && steps.source.outputs.risk_mysql_contract }}');
+  assert.equal(selection.env.RISK_PLATFORM_SERVICES, '${{ inputs.nightly != true && steps.source.outputs.risk_platform_services }}');
+  assert.equal(selection.env.RISK_TRUST_ROOTS, '${{ steps.source.outputs.risk_trust_roots }}');
+  for (const job of Object.values(nightly.jobs)) {
+    if (job.with?.source_contracts_result) assert.equal(job.with.source_contracts_result, '${{ needs.verify_source_ci.outputs.source_contracts_production }}');
+  }
+});
+
+test('nightly production policy consumes proof or runs one fallback and never projects a failed fallback', async (t) => {
+  const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const { parse } = await import('yaml');
+  const nightly = parse(readFileSync(join(root, '.github/workflows/nightly-dev.yml'), 'utf8'));
+  const source = parse(readFileSync(join(root, nightly.jobs.verify_source_ci.uses), 'utf8'));
+  const step = source.jobs.source_contracts.steps.find((step) => step.id === 'contracts');
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-nightly-production-proof-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  // Only the external command boundary is replaced; policy selection and proof projection remain real.
+  for (const command of ['pnpm', 'yarn']) writeFileSync(join(scratch, command), '#!/bin/sh\nprintf "%s\\n" "$HAPPIER_EMBEDDED_POLICY_ENV" >> "$CALL_LOG"\nexit "${FALLBACK_EXIT:-0}"\n', { mode: 0o755 });
+  for (const [proof, exit, calls] of [['success', '0', ''], ['', '0', 'production\n'], ['', '7', 'production\n']]) {
+    const output = join(scratch, 'output'); const log = join(scratch, 'calls');
+    writeFileSync(output, ''); writeFileSync(log, '');
+    const result = spawnSync('bash', ['-c', step.run], { cwd: root, encoding: 'utf8', env: { ...process.env,
+      PATH: `${scratch}:${process.env.PATH}`, CALL_LOG: log, GITHUB_OUTPUT: output,
+      BASE_REFS: nightly.jobs.verify_source_ci.with.base_refs, PREVIEW_RESULT: '', PRODUCTION_RESULT: proof,
+      CONTROL_PREVIEW_RESULT: '', CONTROL_PRODUCTION_RESULT: '', FALLBACK_EXIT: exit } });
+    assert.equal(result.status === 0, exit === '0', result.stderr);
+    assert.equal(readFileSync(log, 'utf8'), calls);
+    assert.equal(readFileSync(output, 'utf8'), exit === '0' ? 'source_contracts_production=success\n' : '');
+  }
+});
 for (const [script, product] of [
   ['scripts/pipeline/release/publish-ui-web.mjs', []],
   ['scripts/pipeline/release/publishing/publish-binary-release.mjs', ['--product', 'cli']],
