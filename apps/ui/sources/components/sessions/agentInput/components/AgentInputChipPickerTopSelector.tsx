@@ -18,6 +18,8 @@ import {
 } from './agentInputChipPickerOptionStyles';
 import { normalizeAgentInputChipPickerOptionIcon } from './agentInputChipPickerOptionIcon';
 import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRovingFocus';
+import { AgentInputChipPickerSectionLabel } from './AgentInputChipPickerSectionLabel';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 export type AgentInputChipPickerTopSelectorProps = Readonly<{
@@ -52,6 +54,8 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
         () => props.sections.flatMap((section) => section.options),
         [props.sections],
     );
+    const blockedSections = React.useMemo(() => props.sections.filter((section): section is AgentInputChipPickerOptionSection & { label: string } => Boolean(section.label)
+        && section.options.length > 0 && section.options.every((option) => option.disabled === true)), [props.sections]);
     const roving = useAgentInputChipPickerRovingFocus({
         options,
         currentOptionId: props.focusedOptionId ?? props.selectedOptionId,
@@ -124,6 +128,16 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                     );
                 })}
             </HorizontalScrollableRow>
+            {/*
+              * The strip draws marks only, so a group whose every Agent is blocked says why under it, once: the
+              * wide rail's heading for the same section ("This Session has no machine to run another Agent.").
+              */}
+            {blockedSections.map((section) => (
+                <View key={section.id} style={styles.reason}>
+                    <AgentInputChipPickerSectionLabel testID={`agent-input-chip-picker.top-selector-reason:${section.id}`}
+                        label={section.label} inset={theme.space.s10 + MENU_ROW_METRICS.paddingHorizontalPx} />
+                </View>
+            ))}
         </View>
     );
 }
@@ -158,6 +172,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     iconSlot: {
         position: 'relative',
+    },
+    // Under the strip, on the text edge of the detail's section titles below it.
+    reason: {
+        paddingTop: theme.space.s8,
     },
     groupDivider: {
         width: StyleSheet.hairlineWidth,

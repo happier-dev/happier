@@ -8,6 +8,8 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
 import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from '../currentUiContext/currentUiContextSelection';
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
+import type { ShellColumn } from '@happier-dev/protocol/actions/scopeActionFamily';
+import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { addCatalogActionTargetChoice } from './catalogActionTargets';
 import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
@@ -113,7 +115,7 @@ export type PetCommandControls = Readonly<{
 }>;
 
 export type PaneCommandControls = Readonly<{
-  readColumn(column: 'navigation' | 'main' | 'side'): Readonly<{ present: boolean; visible: boolean; available: boolean; label?: string }> | null;
+  readColumn(column: ShellColumn): Pick<ShellColumnActionOwner, 'present' | 'visible' | 'available' | 'toggleAvailable' | 'label'> | null;
   toggleArrangement?: () => void;
   focusRegion?: (direction: 'next' | 'previous') => void;
 }>;
@@ -327,18 +329,22 @@ export function buildCommandPaletteCommands(
     category: t('commandPalette.commands.actionsCategory'), action: nav.openNewWindow,
   });
 
+  // The column owners decide these three; the keyboard fallback below must not list one the owner withholds
+  // (a phone detail page binds the keys, but its columns are not panels).
+  const columnOwnedCommandIds = new Set<KeyboardCommandId>();
   for (const [column, id, titleKey] of [
     ['navigation', 'shell.column.toggle', 'settingsKeyboard.commands.shellColumnToggle'],
     ['main', 'panes.main.toggle', 'settingsKeyboard.commands.panesMainToggle'],
     ['side', 'panes.side.toggle', 'settingsKeyboard.commands.panesSideToggle'],
   ] as const) {
     const control = params.paneControls?.readColumn(column);
-    if (!control?.present || !control.available) continue;
+    if (params.paneControls) columnOwnedCommandIds.add(id);
+    if (!control?.present || !(control.toggleAvailable ?? control.available)) continue;
     cmds.push({ id, actionSpecId: 'shell.column.set', title: control.label ?? t(titleKey),
       category: t('settingsKeyboard.paneGroups.panes'), shortcut: params.shortcutLabels?.[id],
       action: async () => {
         const current = params.paneControls?.readColumn(column);
-        if (!current?.present || !current.available) return;
+        if (!current?.present || !(current.toggleAvailable ?? current.available)) return;
         await actions.execute('shell.column.set', { column, visible: !current.visible }, { surface: 'ui' });
       },
     });
@@ -854,7 +860,7 @@ export function buildCommandPaletteCommands(
   }
   // Bespoke presenters above retain their target derivation; every other mounted registry verb
   // uses the same keyboard owner as its binding, including commands with no default key.
-  const represented = new Set(cmds.map(command => command.shortcutCommandId ?? command.id));
+  const represented = new Set([...cmds.map(command => command.shortcutCommandId ?? command.id), ...columnOwnedCommandIds]);
   const representedActions = new Set(cmds.map(command => command.actionSpecId));
   const focusedSessionSource = readFocusedSessionActionCommandSource();
   for (const command of defaultKeyboardCommands) {

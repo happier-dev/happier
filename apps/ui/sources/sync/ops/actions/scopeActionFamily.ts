@@ -47,6 +47,11 @@ export type ShellColumnActionOwner = Readonly<{
   present: boolean;
   visible: boolean;
   available: boolean;
+  /**
+   * Whether a show or hide without a tab changes anything; absent reads as `available`. A phone detail page's
+   * columns are surfaces picked from its bar, never panels beside the page (REREVIEW-D-1207).
+   */
+  toggleAvailable?: boolean;
   tabs?: readonly string[];
   activeTab?: string;
   label?: string;
@@ -373,6 +378,8 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
       // Side companion selection remains an effect because repeated selection may toggle that pane.
       if (columnId !== 'main' || column.activeTab !== update.tab) column.selectTab(update.tab);
     } else {
+      // The palette and this Action read one owner fact: a column that is not a panel here is never "ok".
+      if (column.toggleAvailable === false) return unavailable('client_control_unavailable');
       column.setVisible(update.visible);
     }
     return { ok: true };

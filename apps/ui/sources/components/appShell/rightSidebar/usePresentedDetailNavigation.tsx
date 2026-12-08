@@ -141,6 +141,7 @@ export function usePresentedDetailNavigation(input: Readonly<{
         const navigation: ShellColumnActionOwner = {
             present: main || entries.length > 0,
             available: entries.length > 0,
+            ...(phone ? { toggleAvailable: false } : {}),
             visible: main ? !controls?.hidden : current.companion?.activeId != null,
             tabs: entries.map(itemId), activeTab: main ? current.activeId : current.companion?.activeId ?? undefined,
             items: entries.map(item => ({ id: itemId(item), label: item.title, available: !item.disabledReason,

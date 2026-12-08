@@ -8,6 +8,7 @@ import { Text } from "@/components/ui/text/Text";
 import { normalizeNodeForView } from "@/components/ui/rendering/normalizeNodeForView";
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { AgentInputChipPickerTopSelector } from "./AgentInputChipPickerTopSelector";
+import { AgentInputChipPickerSectionLabel } from "./AgentInputChipPickerSectionLabel";
 import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import {
   createAgentInputChipPickerOptionTransientStyles,
@@ -115,7 +116,8 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
         <View key={section.id} style={[styles.sectionBlock, index > 0 && section.label ? styles.labelledGroup : null]}
           testID={index > 0 && section.label ? `agent-input-chip-picker.rail-group:${section.id}` : undefined}>
           {section.label ? (
-            <Text style={styles.sectionTitle}>{section.label}</Text>
+            // On the rows' own text edge.
+            <AgentInputChipPickerSectionLabel label={section.label} inset={MENU_ROW_METRICS.paddingHorizontalPx} />
           ) : null}
           <View style={styles.railOptionsColumn}>
             {section.options.map((option) => (
@@ -350,13 +352,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
-  },
-  // Sentence-case group label ("Favorites", "Agents"): the same anatomy as every picker group.
-  sectionTitle: {
-    // On the rows' own text edge.
-    paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-    ...Typography.variant('meta', 'medium'),
-    color: theme.colors.text.secondary,
   },
   railOptionsColumn: {},
   optionRow: {

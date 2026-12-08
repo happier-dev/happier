@@ -134,3 +134,51 @@ it('releases previous detail pages across remounts under one chrome provider', a
         await screen.unmount();
     }
 });
+
+// REREVIEW-D-1207 4c: at phone width a detail page's columns are surfaces picked from its bar, not panels beside
+// the page. The palette then offers no "Show or hide" for them (both ran and changed 0 px), while the bar's
+// tab selection through the same column owners keeps working. Desktop keeps both toggles.
+it.each([[true, false], [false, true]] as const)('offers column show/hide in the palette only beside the page (phone %s)', async (phone, offered) => {
+    const { buildCommandPaletteCommands } = await import('../commandPalette/buildCommandPaletteCommands');
+    const scope = { serverId: 'home', accountId: 'alice' };
+    const items = resolveDetailNavigationItems({ scope: 'environment', companions: ['logs'] });
+    const selected: string[] = [];
+    function Detail() {
+        usePresentedDetailNavigation({ pageKind: 'environment', identity: 'staging', scope, items, activeId: 'overview',
+            phone, presented: true, selectPage: () => {},
+            companion: { activeId: null, select: id => { selected.push(id); }, close: () => {} } });
+        return null;
+    }
+    // On web the pane layout reports `tablet` at every width; the host's beside-page fact arrives as the props.
+    const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: false, mainDrawerOpen: true,
+        effectiveDetailsOpen: false, detailsAvailable: false, containerWidthPx: phone ? 390 : 1200, containerHeightPx: 844,
+        mainRegionWidthPx: phone ? 390 : 800, mainRegionHeightPx: 844, multiPaneEnabled: true, deviceType: 'tablet',
+        layout: { kind: 'twoPane', main: 'docked', right: 'docked', details: 'hidden' }, bottomPresentation: 'hidden' };
+    const screen = await renderScreen(<PresentedDetailNavigationProvider><AppPaneScopeLayoutProvider value={layout}>
+        <AppPaneScopeControls scopeId="environment" descriptor={{ hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Staging' } }}
+            rightOpen detailsOpen={false} sideAvailable={!phone} arrangementHonoured={!phone} setHidden={() => {}}
+            setSideVisible={() => {}} sideActions={{ current: null }}><Detail /></AppPaneScopeControls>
+    </AppPaneScopeLayoutProvider></PresentedDetailNavigationProvider>);
+    try {
+        const commands = buildCommandPaletteCommands({
+            sessionsById: {}, isDev: false, activeSessionId: null,
+            features: { executionRunsEnabled: false, voiceEnabled: false },
+            nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openExecutionRunDraft: () => {} },
+            actions: { execute: vi.fn(async () => ({ ok: true })) }, alert: () => {},
+            paneControls: { readColumn: readShellColumnActionOwner },
+            // The mounted pane scope binds both keys at every width, so the palette's keyboard fallback sees them.
+            keyboardCommands: { isAvailable: id => id === 'panes.side.toggle' || id === 'panes.main.toggle', execute: () => false },
+        });
+        const toggles = commands.map(command => command.id).filter(id => id === 'panes.side.toggle' || id === 'panes.main.toggle');
+        expect(toggles).toEqual(offered ? ['panes.main.toggle', 'panes.side.toggle'] : []);
+        await act(async () => { expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'logs' })).toEqual({ ok: true }); });
+        expect(selected).toEqual(['logs']);
+        // The Agent Action reads the same owner fact: a show or hide with no tab is refused on a phone, never "ok".
+        await act(async () => {
+            expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: false })).toEqual(offered ? { ok: true }
+                : { ok: false, errorCode: 'client_control_unavailable', error: 'client_control_unavailable' });
+        });
+    } finally {
+        await screen.unmount();
+    }
+});

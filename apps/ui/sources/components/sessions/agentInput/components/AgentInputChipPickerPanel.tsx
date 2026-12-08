@@ -1,5 +1,5 @@
 import React from "react";
-import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { Platform, ScrollView, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -130,9 +130,21 @@ export function AgentInputChipPickerPanel(
     typeof props.maxHeight === "number"
       ? props.maxHeight
       : AGENT_INPUT_CHIP_PICKER_DETAIL_MIN_HEIGHT;
+  // A bounded wide sheet holds its height so the rail and detail never resize while switching. A phone sheet on the
+  // web hugs its content instead of leaving the rest blank (REREVIEW-D-1207 #5: a Session with no machine), and
+  // never shrinks while open, so search and switching Agents only ever grow it. Native keeps the fixed height: a
+  // flexing list under an auto-height parent collapses there.
+  const hugsContent = detailedLayout === "stacked" && Platform.OS === "web";
+  const [heldHeight, setHeldHeight] = React.useState(0);
+  const holdLaidOutHeight = React.useCallback((event: LayoutChangeEvent) => {
+    const height = Math.round(event.nativeEvent.layout.height);
+    setHeldHeight((held) => (height > held ? height : held));
+  }, []);
   const boundedDetailStyle = props.detailContentOwnsScroll === true
     && typeof props.maxHeight === "number"
-    ? { height: props.maxHeight, maxHeight: props.maxHeight }
+    ? hugsContent
+      ? { maxHeight: props.maxHeight, minHeight: Math.min(heldHeight, props.maxHeight) }
+      : { height: props.maxHeight, maxHeight: props.maxHeight }
     : null;
 
   const showCloseButton = props.showCloseButton !== false;
@@ -156,6 +168,7 @@ export function AgentInputChipPickerPanel(
     <View
       testID="agent-input-chip-picker"
       style={[styles.container, boundedDetailStyle]}
+      onLayout={hugsContent && boundedDetailStyle ? holdLaidOutHeight : undefined}
     >
       {!detailed ? (
         <View style={styles.body}>
@@ -273,6 +286,7 @@ export function AgentInputChipPickerPanel(
                   ) : null}
                   <AgentInputChipPickerDetailPane
                     style={detailPaneStyle}
+                    reserveDeferredHeight={!hugsContent}
                     option={focusedOption}
                     onApply={() => {
                       if (focusedOption.disabled) return;

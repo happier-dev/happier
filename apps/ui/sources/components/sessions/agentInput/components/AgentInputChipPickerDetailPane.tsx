@@ -24,6 +24,8 @@ export type AgentInputChipPickerDetailPaneProps = Readonly<{
   onSelectDetailOption: (id: string) => void;
   onRequestClose: () => void;
   style?: any;
+  /** A sheet that hugs its content reserves nothing for deferred detail: the reserve would read as blank space. */
+  reserveDeferredHeight?: boolean;
 }>;
 
 const renderedDeferredDetailContentKeys = new Set<string>();
@@ -97,7 +99,7 @@ export function AgentInputChipPickerDetailPane(
       {shouldDeferDetailContent && !canRenderDetailContent ? (
         <View
           testID="agent-input-chip-picker.detail-deferred-placeholder"
-          style={styles.detailDeferredPlaceholder}
+          style={props.reserveDeferredHeight === false ? null : styles.detailDeferredPlaceholder}
         />
       ) : null}
 
