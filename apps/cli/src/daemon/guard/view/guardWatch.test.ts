@@ -340,7 +340,7 @@ describe('Guard requester view and parked watch', () => {
     const controller = new AbortController();
     const guest = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal);
     await h.parked();
-    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     const owner = h.view.watch({ machineId: 'machine', since: first.since }, { ...requester, isCustodian: true }, controller.signal);
     // A finite read stays fresh even while observation is active.
     const finite = await h.view.readView(requester);
@@ -351,7 +351,7 @@ describe('Guard requester view and parked watch', () => {
       .rejects.toMatchObject({ reason: 'wrong_target' });
     await expect(h.view.watch({ machineId: 'elsewhere', since: first.since }, requester))
       .rejects.toMatchObject({ reason: 'wrong_target' });
-    expect(reads).toHaveBeenCalledTimes(3);
+    expect(reads).toHaveBeenCalledTimes(2);
     await h.activityLog.append({ v: 1, id: 'owner-private', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done',
       attribution: { ...attribution, accountId: 'bob' } });
     const [guestResult, ownerResult] = await Promise.all([guest, owner]);
@@ -362,11 +362,11 @@ describe('Guard requester view and parked watch', () => {
     expect(guestResult.view.idle.map(row => row.sessionRef)).toEqual(['s0']);
     expect(ownerResult.view.recentActivity.map(row => row.id)).toContain('owner-private');
     expect(ownerResult.view.idle).toHaveLength(3);
-    expect(reads).toHaveBeenCalledTimes(4);
+    expect(reads).toHaveBeenCalledTimes(3);
     expect(h.listeners()).toBe(0);
     const resumed = h.view.watch({ machineId: 'machine', since: guestResult.since }, requester, controller.signal);
     await h.parked();
-    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(5));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
     controller.abort();
     expect(await resumed).toEqual({ changed: false });
     expect(h.listeners()).toBe(0);
@@ -447,10 +447,10 @@ describe('Guard requester view and parked watch', () => {
 
   it('refreshes parked previews at the summary cadence and releases observations on cancellation', async () => {
     const h = await setup('bob', 'settled', false, false, false, 15_000);
+    h.setGuardName('earlyoom');
     const first = await h.view.watch({ machineId: 'machine' }, requester);
     expect(first.changed).toBe(true);
     if (!first.changed) throw new Error('Expected initial view');
-    h.setGuardName('earlyoom');
     await vi.advanceTimersByTimeAsync(1_000);
     const controller = new AbortController();
     const pending = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal);
@@ -619,10 +619,8 @@ describe('Guard requester view and parked watch', () => {
 
   it('closes the read-subscribe gap and wakes for Activity without another sampling timer', async () => {
     const h = await setup();
-    const first = await h.view.watch({ machineId: 'machine' }, requester);
-    if (!first.changed) throw new Error('Expected initial view');
     h.onSubscribe(() => { h.tracked[0]!.happySessionId = 'new-session'; });
-    const gap = await h.view.watch({ machineId: 'machine', since: first.since }, requester);
+    const gap = await h.view.watch({ machineId: 'machine', since: 0 }, requester);
     expect(gap.changed).toBe(true);
     if (!gap.changed) throw new Error('Expected gap-closing view');
     expect(gap.view.idle.map(row => row.sessionRef)).toEqual(['new-session']);
@@ -711,5 +709,50 @@ describe('Guard requester view and parked watch', () => {
     expect(view.ladder.steps[2]?.status).toBe('run');
     expect(view.ladder.steps[2]?.candidates[0]?.label).toBe('private-s0');
     expect(view.recentActivity).toContainEqual(expect.objectContaining({ kind: 'stop_failed', note: 'browser_still_running' }));
+  });
+
+  it('reuses the observed snapshot across baseline-to-watch and 1->0->1 wake-to-repark without redundant reads', async () => {
+    const h = await setup();
+    const reads = vi.spyOn(h.activityLog, 'list');
+    const nativeBefore = h.nativeReads();
+
+    // (a) Baseline followed immediately by watch(since): 1 read instead of 2.
+    const first = await h.view.watch({ machineId: 'machine' }, requester);
+    expect(first.changed).toBe(true);
+    if (!first.changed) throw new Error('Expected baseline');
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(h.nativeReads() - nativeBefore).toBe(1);
+
+    const controller = new AbortController();
+    const parked = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal);
+    await h.parked();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(h.nativeReads() - nativeBefore).toBe(1);
+
+    // Trigger one real change so the single watcher wakes (1 -> 0).
+    await h.activityLog.append({
+      v: 1, id: 'wake-once', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done', attribution,
+    });
+    const woken = await parked;
+    expect(woken.changed).toBe(true);
+    if (!woken.changed) throw new Error('Expected woken publication');
+    expect(woken.view.recentActivity.map(row => row.id)).toContain('wake-once');
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(h.nativeReads() - nativeBefore).toBe(2);
+    expect(h.listeners()).toBe(0);
+
+    // (b) Immediate re-park (0 -> 1) at the returned revision: 0 extra reads.
+    const reparked = h.view.watch({ machineId: 'machine', since: woken.since }, requester, controller.signal);
+    await h.parked();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(h.nativeReads() - nativeBefore).toBe(2);
+
+    controller.abort();
+    expect(await reparked).toEqual({ changed: false });
+    expect(h.listeners()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.nativeReads() - nativeBefore).toBe(2);
   });
 });

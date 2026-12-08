@@ -58,8 +58,10 @@ export function createGuardWatch(input: GuardWatchInput) {
   const watchers = new Set<Watcher>();
   const lifetime = new AbortController();
   let stopped = false;
-  // Retain the shared read only while observation has consumers.
+  // Retain the last observed snapshot across immediate baseline->watch and 1->0->1 transitions
+  // so parking a watch at the current revision does not trigger a redundant full read().
   let observed: (Read & { revision: number }) | undefined;
+  let activityEpoch = 0;
   let fingerprint: string | undefined;
   let measurementFingerprint: string | undefined;
   let since = 0;
@@ -204,9 +206,18 @@ export function createGuardWatch(input: GuardWatchInput) {
     const names = new Set(facts.ownership.snapshot.rows.map(row => row.name));
     return (['systemd-oomd', 'earlyoom'] as const).filter(name => names.has(name));
   };
-  const releaseObservation = () => {
+  const readReusableObserved = (): (Read & { revision: number }) | undefined => {
+    if (!observed) return undefined;
+    const currentPolicy = input.policy.read();
+    if (currentPolicy.status !== 'ready' || currentPolicy.revision !== observed.view.policyRevision) {
+      observed = undefined;
+      return undefined;
+    }
+    return observed;
+  };
+  const releaseObservation = (clearObserved = false) => {
     observation?.abort(); observation = undefined;
-    observed = undefined;
+    if (clearObserved) observed = undefined;
     pendingSummary = undefined;
     for (const release of releases.splice(0)) release();
   };
@@ -242,13 +253,13 @@ export function createGuardWatch(input: GuardWatchInput) {
   };
   // A committed journal change can alter a longer Activity query while Today stays identical.
   // Keep only this invalidation across parked-watch gaps; it never starts work without a viewer.
-  const releaseActivity = input.activityLog.subscribe(() => { fingerprint = undefined; refresh(); });
+  const releaseActivity = input.activityLog.subscribe(() => { activityEpoch++; fingerprint = undefined; observed = undefined; refresh(); });
   const park = createParkWatch({ onWatcherCountChanged(count) {
     if (!count) { releaseObservation(); return; }
     if (releases.length) return;
     observation = new AbortController();
     let sampleCursor = input.sampler.latest()?.sampledAt ?? 0;
-    // Subscribe before the gap-closing read so owner changes cannot be missed.
+    // Subscribe before any gap-closing read so owner changes cannot be missed.
     // Viewed previews share the sampler's clock and the canonical census, but refresh
     // native measurements at most every 15 s even when a faster viewing cadence is active.
     releases = [input.sampler.demand('summary'), input.sampler.subscribe(() => {
@@ -260,7 +271,7 @@ export function createGuardWatch(input: GuardWatchInput) {
       refresh();
     }),
       input.policy.subscribeKey('guard', refresh), input.subscribe(refresh)];
-    refresh();
+    if (!readReusableObserved()) refresh();
   } });
   return {
     async readView(requester: GuardViewRequester, signal?: AbortSignal): Promise<MachineGuardViewV1> {
@@ -275,11 +286,17 @@ export function createGuardWatch(input: GuardWatchInput) {
         throw new GuardViewUnavailableError('wrong_target');
       }
       if (requester.serverId !== target.serverId) throw new GuardViewUnavailableError('wrong_target');
-      // A cold baseline is finite. Arming instead subscribes before its single gap-closing read.
-      let next: Read | undefined = observed;
-      let revision = observed?.revision ?? 0;
+      // Reuse `observed` while observation is active, or when parking against the last observed revision.
+      // A cold baseline (`since === undefined`) without an active observation still reads fresh and seeds `observed`.
+      let next: Read | undefined = observation || request.since !== undefined ? readReusableObserved() : undefined;
+      let revision = next?.revision ?? 0;
       if (!next && request.since === undefined && !observation) {
-        try { next = await read(signal); revision = publish(next.view); }
+        const baselineEpoch = activityEpoch;
+        try {
+          next = await read(signal);
+          revision = publish(next.view);
+          if (!stopped && !observation && activityEpoch === baselineEpoch) observed = { ...next, revision };
+        }
         catch (error) {
           if (signal?.aborted || stopped) return { changed: false };
           throw error;
@@ -307,6 +324,6 @@ export function createGuardWatch(input: GuardWatchInput) {
       });
       return result.changed ? { changed: true, ...result.snapshot } : result;
     },
-    dispose() { if (stopped) return; stopped = true; lifetime.abort(); releaseObservation(); releaseActivity(); },
+    dispose() { if (stopped) return; stopped = true; lifetime.abort(); releaseObservation(true); releaseActivity(); },
   };
 }

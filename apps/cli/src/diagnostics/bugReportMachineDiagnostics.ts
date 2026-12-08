@@ -158,11 +158,12 @@ export async function collectBugReportMachineDiagnosticsSnapshot(
     ? Math.max(4_096, Math.floor(options.stackRuntimeMaxChars!))
     : 400_000;
 
-  const daemonState = await readDaemonState();
-  const daemonLogs = await listDaemonLogFiles(daemonLogLimit);
-  const stackContext = await collectStackBugReportContext({ stackLogLimit, stackRuntimeMaxChars });
-
-  const doctorSnapshot = await collectMachineDoctorSnapshot();
+  const [daemonState, daemonLogs, stackContext, doctorSnapshot] = await Promise.all([
+    readDaemonState(),
+    listDaemonLogFiles(daemonLogLimit),
+    collectStackBugReportContext({ stackLogLimit, stackRuntimeMaxChars }),
+    collectMachineDoctorSnapshot(),
+  ]);
 
   return {
     daemonState: daemonState

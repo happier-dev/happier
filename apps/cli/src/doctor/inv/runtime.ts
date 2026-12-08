@@ -34,11 +34,14 @@ export async function readDoctorRuntimeInventory(): Promise<DoctorRuntimeInvento
     readServerProfileObservations(),
   ]);
 
-  const warnings = await readDoctorWarnings({
-    ...(daemonStatus ? { daemonStatus } : {}),
-  });
+  const [warnings, rawResourceVitals] = await Promise.all([
+    readDoctorWarnings({
+      ...(daemonStatus ? { daemonStatus } : {}),
+    }),
+    daemonStatus?.daemon.running ? daemonPost('/doctor/vitals', {}) : Promise.resolve(null),
+  ]);
   const resourceVitals = daemonStatus?.daemon.running
-    ? DoctorSnapshotResourceVitalsSchema.safeParse(await daemonPost('/doctor/vitals', {})) : null;
+    ? DoctorSnapshotResourceVitalsSchema.safeParse(rawResourceVitals) : null;
 
   return {
     settings,
