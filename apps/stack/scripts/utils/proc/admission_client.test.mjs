@@ -78,19 +78,27 @@ peer.close()
   return resetting;
 }
 
-test('a waiting client carries its original arrival through a broker reconnect',
+test('a waiting client carries its arrival and reports only changed queue positions through a broker reconnect',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
     const requests = [];
     let firstSocket;
+    const queue = (queuePosition, waitingCount) => JSON.stringify({
+      kind: 'queued', queuePosition, countAhead: queuePosition - 1, waitingCount,
+    }) + '\n';
     let firstArrival;
     const arrived = new Promise(resolve => { firstArrival = resolve; });
     const server = createServer(socket => {
       const lines = createInterface({ input: socket });
       lines.once('line', line => {
         requests.push(JSON.parse(line));
-        if (requests.length === 1) { firstSocket = socket; firstArrival(); }
-        else socket.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+        if (requests.length === 1) {
+          firstSocket = socket;
+          firstArrival();
+        } else {
+          socket.end(queue(2, 3) + queue(1, 2)
+            + JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+        }
       });
     });
     server.listen(brokerAddress(fixture.native.admissionRoot));
@@ -99,14 +107,15 @@ test('a waiting client carries its original arrival through a broker reconnect',
     const client = fixture.start('process.stdout.write("unexpected");');
     await arrived;
     assert.ok(Number.isSafeInteger(requests[0].arrivedAt), 'the admission request carries its original arrival time');
-    // Cross the real clock boundary so recomputing the timestamp on reconnect
-    // cannot accidentally pass when both requests fall in one millisecond.
+    // Cross the real clock boundary so a new timestamp cannot pass by chance.
     while (Date.now() === requests[0].arrivedAt) await new Promise(setImmediate);
-    firstSocket.destroy();
+    firstSocket.end(queue(2, 2));
     assert.deepEqual(await client.closed, [75, null]);
     assert.equal(requests.length, 2);
     assert.equal(requests[1].arrivedAt, requests[0].arrivedAt);
     assert.equal(client.stdout(), '');
+    const waiting = client.stderr().split('\n').filter(line => line.includes('waiting for admission'));
+    assert.deepEqual(waiting.map(line => Number(line.match(/position=(\d+)/u)?.[1])), [2, 1]);
   });
 
 test('admitted callbacks preserve their result and failure, and refusal never runs their work',

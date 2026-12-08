@@ -336,6 +336,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       return state?.isSocket() ? `${state.dev}:${state.ino}:${state.ctimeNs}` : null;
     };
     let unansweredEndpoint;
+    let lastQueuePosition;
     while (!cancellation.signal.aborted) {
       const socketIdentity = readSocketIdentity();
       let answered = false;
@@ -347,9 +348,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
         for await (const response of brokerResponses(control, request, cancellation.signal)) {
           answered = true;
           if (response.kind === 'refused') throw new AdmissionRefusal(response.reason, response.cause);
-          if (response.kind === 'queued') {
-            const position = response.queuePosition === undefined ? ''
-              : `, position=${response.queuePosition}, ahead=${response.countAhead}`;
+          if (response.kind === 'queued' && (response.queuePosition ?? null) !== lastQueuePosition) {
+            lastQueuePosition = response.queuePosition ?? null;
+            const position = lastQueuePosition === null ? ''
+              : `, position=${lastQueuePosition}, ahead=${response.countAhead}`;
             console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount})`);
           }
           if (response.kind === 'capacity-wait') priorityScope?.suspend();
