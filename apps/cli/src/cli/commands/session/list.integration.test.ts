@@ -269,7 +269,7 @@ describe('happier session list (integration)', () => {
     }
   });
 
-  it('gives a continuation command that keeps the archived view and explicit limit', async () => {
+  it('guides continuation of the same archived listing and explicit limit', async () => {
     paginateArchived = true;
     const { handleSessionCommand } = await import('./index');
     const output = captureConsoleLogAndMuteStdout();
@@ -285,11 +285,14 @@ describe('happier session list (integration)', () => {
     };
 
     try {
-      await handleSessionCommand(['list', '--archived', '--include-system', '--limit', '10'], deps);
-      const continuation = `happier session list --archived --include-system --limit 10 --cursor ${archivedCursor}`;
-      expect(output.logs.join('\n')).toContain(continuation);
+      const listing = ['list', '--archived', '--include-system', '--limit', '10'];
+      await handleSessionCommand(listing, deps);
+      const hint = output.logs.find((line) => line.includes('More sessions available'));
+      expect(hint).toContain(`Re-run the same listing with --cursor ${archivedCursor}`);
 
-      await handleSessionCommand(continuation.split(' ').slice(2), deps);
+      const cursor = hint?.match(/--cursor ([A-Za-z0-9_-]+)/)?.[1];
+      expect(cursor).toBe(archivedCursor);
+      await handleSessionCommand([...listing, '--cursor', cursor!], deps);
 
       expect(archivedQueries.map((query) => ({ limit: query.get('limit'), cursor: query.get('cursor') }))).toEqual([
         { limit: '10', cursor: null },

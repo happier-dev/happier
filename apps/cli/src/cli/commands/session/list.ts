@@ -137,17 +137,7 @@ export async function cmdSessionList(
   if (hasNext && nextCursor) {
     console.log();
     if (/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(nextCursor)) {
-      const continuation = [
-        'happier', 'session', 'list',
-        ...(activeOnly ? ['--active'] : []),
-        ...(archivedOnly ? ['--archived'] : []),
-        ...(includeSystem ? ['--include-system'] : []),
-        ...(resumableOnly ? ['--resumable'] : []),
-        ...(limit !== undefined ? ['--limit', String(limit)] : []),
-        '--cursor', nextCursor,
-      ].join(' ');
-      console.log(chalk.gray(`More sessions available. Continue with ${cmd(continuation)}.`));
-      console.log(chalk.gray('Keep any explicit relay options from the original command before session.'));
+      console.log(chalk.gray(`More sessions available. Re-run the same listing with ${cmd(`--cursor ${nextCursor}`)}, replacing any previous --cursor.`));
     } else {
       console.log(chalk.gray('More sessions available. Use --json to read nextCursor and pass it as the --cursor argument.'));
     }

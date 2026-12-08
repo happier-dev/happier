@@ -101,9 +101,9 @@ happier session list --archived
 happier session list --resumable
 ```
 
-When the table shows a continuation command, use it for the next page. Keep
-any explicit relay selection from your original command. Scripts can reuse
-the JSON result's `nextCursor` as `--cursor` while `hasNext` is true.
+When the table shows a continuation cursor, repeat the original listing with
+that `--cursor` value to keep the same account, relay, filters, and page size.
+Scripts can reuse the JSON result's `nextCursor` while `hasNext` is true.
 
 ## Status
 
