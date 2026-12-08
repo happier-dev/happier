@@ -117,6 +117,7 @@ describe('W17-C Server Artifacts & Prompt Library SQL cost contracts (real SQLit
             const memberQuery = await observed.$transaction(tx => resolveTeamArtifactQueryInTx(tx, {
                 actorAccountId: member.id,
                 sharedWithTeamId: team.id,
+                fixedBindings: 0,
             }));
             expect(memberQuery.ok).toBe(true);
             if (memberQuery.ok) {

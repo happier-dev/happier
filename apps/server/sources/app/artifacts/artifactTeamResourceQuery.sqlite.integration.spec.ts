@@ -1,0 +1,114 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as privacyKit from "privacy-kit";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { getArtifactTeamResourceStoredKindsV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+
+import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+
+import { listArtifactHeaderPageForCaller } from "./artifactAccessService";
+import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
+
+describe("Team shared Artifact pages on SQLite", () => {
+    let sqlite: LightSqliteHarness | undefined;
+
+    beforeAll(async () => {
+        sqlite = await createLightSqliteHarness({ tempDirPrefix: "happier-team-artifact-batch-", initAuth: false });
+    }, 180_000);
+
+    afterAll(async () => {
+        await sqlite?.close();
+    });
+
+    it("pages and counts a large Team grant set with the exact member, admin and outsider scopes", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const admin = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Large Artifact Team" } });
+        const otherTeam = await db.team.create({ data: { name: "Other Artifact Team" } });
+        const memberMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: team.id, accountId: owner.id, role: "owner" },
+                { teamId: team.id, accountId: admin.id, role: "admin" },
+                { teamId: otherTeam.id, accountId: member.id, role: "member" },
+            ],
+        });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Group") } });
+        await db.teamGroupMembership.create({
+            data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: memberMembership.id, nativeContribution: true },
+        });
+
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const base = {
+            accountId: owner.id,
+            header: bytes({ title: "Doc" }),
+            body: bytes("Body"),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            headerVersion: 1,
+            bodyVersion: 1,
+        };
+        const kinds = getArtifactTeamResourceStoredKindsV1();
+        const baseTime = 1_700_000_000_000;
+        const teamArtifacts = Array.from({ length: 1_050 }, (_, i) => ({
+            ...base,
+            id: `batch-art-${String(i).padStart(4, "0")}-${randomUUID().slice(0, 6)}`,
+            kind: kinds.prompts[0]!,
+            updatedAt: new Date(baseTime + i * 1_000),
+        }));
+        const groupOnly = { ...base, id: `batch-art-group-only-${randomUUID().slice(0, 6)}`, kind: null, updatedAt: new Date(baseTime + 2_000_000) };
+        const groupWithDirectAdmin = { ...base, id: `batch-art-group-admin-${randomUUID().slice(0, 6)}`, kind: "v1:other:custom.v1", updatedAt: new Date(baseTime + 3_000_000) };
+        const otherTeamArt = { ...base, id: `batch-art-other-${randomUUID().slice(0, 6)}`, kind: null, updatedAt: new Date(baseTime + 4_000_000) };
+
+        for (const chunk of portableQueryChunks({ values: [...teamArtifacts, groupOnly, groupWithDirectAdmin, otherTeamArt], bindingsPerValue: 8 })) {
+            await db.artifact.createMany({ data: [...chunk] });
+        }
+        const grants = [
+            ...teamArtifacts.map((a) => ({
+                artifactId: a.id,
+                principalKind: "team",
+                teamId: team.id,
+                accessLevel: "view" as const,
+                createdByAccountId: owner.id,
+            })),
+            { artifactId: groupOnly.id, principalKind: "group", teamGroupId: group.id, accessLevel: "view" as const, createdByAccountId: owner.id },
+            { artifactId: groupWithDirectAdmin.id, principalKind: "group", teamGroupId: group.id, accessLevel: "view" as const, createdByAccountId: owner.id },
+            { artifactId: groupWithDirectAdmin.id, principalKind: "account", accountId: admin.id, accessLevel: "view" as const, createdByAccountId: owner.id },
+            { artifactId: otherTeamArt.id, principalKind: "team", teamId: otherTeam.id, accessLevel: "view" as const, createdByAccountId: owner.id },
+        ];
+        for (const chunk of portableQueryChunks({ values: grants, bindingsPerValue: 6 })) {
+            await db.artifactGrant.createMany({ data: [...chunk] });
+        }
+
+        const read = (actorAccountId: string, cursor: { updatedAt: Date; id: string } | null = null) =>
+            listArtifactHeaderPageForCaller({ actorAccountId, sharedWithTeamId: team.id, limit: 3, cursor });
+        const first = await read(member.id);
+        expect(first.items.map(item => item.id)).toEqual([groupWithDirectAdmin.id, groupOnly.id, teamArtifacts[1_049]!.id]);
+        expect(first.items.map(item => item.sharedWithTeamScope)).toEqual(["group", "group", "team"]);
+        const last = first.items.at(-1)!;
+        const second = await read(member.id, { id: last.id, updatedAt: last.updatedAt });
+        expect(second.items.map(item => item.id)).toEqual(teamArtifacts.slice(-4, -1).reverse().map(artifact => artifact.id));
+
+        const adminPage = await read(admin.id);
+        expect(adminPage.items.map(item => item.id)).toEqual([groupWithDirectAdmin.id, teamArtifacts[1_049]!.id, teamArtifacts[1_048]!.id]);
+        expect((await read(outsider.id)).items).toEqual([]);
+
+        const listInput = { actorAccountId: member.id, sharedWithTeamId: team.id, limit: 3, cursor: null } as const;
+        const received = await listArtifactHeaderPageForCaller({ ...listInput, audience: "received" });
+        expect(received.coverage).toEqual({ status: "partial", unclassifiedCount: 1, reason: "unclassified_legacy_rows" });
+        const prompts = await listArtifactHeaderPageForCaller({ ...listInput, teamResourceKind: "prompts" });
+        expect(prompts.items.map(item => item.id)).toEqual(teamArtifacts.slice(-3).reverse().map(artifact => artifact.id));
+
+        const counted = await inReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, {
+            actorAccountId: member.id, sharedWithTeamId: team.id,
+        }));
+        expect(counted).toEqual({
+            ok: true, counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 2 },
+        });
+    });
+});

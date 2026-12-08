@@ -184,7 +184,11 @@ export async function resolveArtifactAccessBatchInTx(tx: Tx, input: Readonly<{
 /** Candidate discovery is a database predicate per access arm; only the access owner admits rows.
  * `owned` is the caller's owner index (absent for a selected-Team scope); `received` arms
  * exclude the caller's own Artifacts and may overlap each other. */
-export type ArtifactCandidateAccess = Readonly<{ owned: Prisma.ArtifactWhereInput | null; received: readonly Prisma.ArtifactWhereInput[] }>;
+export type ArtifactCandidateAccess = Readonly<{
+    owned: Prisma.ArtifactWhereInput | null;
+    received: readonly Prisma.ArtifactWhereInput[];
+    disjointReceivedBindings?: number;
+}>;
 
 /** Index-servable access for ordered inventory pages and their counts (see the grant owner). */
 export function readArtifactCandidateAccess(actorAccountId: string): ArtifactCandidateAccess {
@@ -727,6 +731,18 @@ function artifactListFixedBindings(input: Parameters<typeof listArtifactHeadersF
         + (input.kinds?.includes(APPROVAL_ARTIFACT_KINDS_V1.builtIn) ? ArtifactCoarseKindV1Schema.options.length : 0);
 }
 
+async function resolveArtifactListTeamScopeInTx(tx: Tx, input: Parameters<typeof listArtifactHeadersForCallerInTx>[1]) {
+    if (input.sharedWithTeamId === undefined) return null;
+    const additionalBindingLists = Number(input.approvalSessionIds !== undefined && !input.unclassified)
+        + Number(input.kinds !== undefined);
+    // Coverage counts also bind the approval classifier when no approval selector is present.
+    const coverageBindings = ArtifactCoarseKindV1Schema.options.length + approvalStoredKinds.length + approvalStoredKindPrefixes.length;
+    return await resolveTeamArtifactQueryInTx(tx, {
+        ...input, sharedWithTeamId: input.sharedWithTeamId, additionalBindingLists,
+        fixedBindings: artifactListFixedBindings(input) + coverageBindings,
+    });
+}
+
 const compareArtifactPagePositions = (left: Readonly<{ id: string; updatedAt: Date }>, right: Readonly<{ id: string; updatedAt: Date }>) =>
     right.updatedAt.getTime() - left.updatedAt.getTime() || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0);
 
@@ -778,10 +794,9 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
 }>, candidateAccess?: ArtifactCandidateAccess,
     sharingScopes?: ReadonlyMap<string, ResourceTeamShareScopeV1>): Promise<ArtifactInventoryItemForCaller[]> {
     // One candidate access resolution serves every chunk and page of this read.
-    const teamScope = candidateAccess === undefined && input.sharedWithTeamId !== undefined
-        ? await resolveTeamArtifactQueryInTx(tx, { ...input, sharedWithTeamId: input.sharedWithTeamId }) : null;
+    const teamScope = candidateAccess === undefined ? await resolveArtifactListTeamScopeInTx(tx, input) : null;
     if (teamScope && !teamScope.ok) throw Object.assign(new Error(teamScope.error), { code: teamScope.error });
-    const access = candidateAccess ?? (teamScope?.ok ? { owned: null, received: [teamScope.where] } : readArtifactCandidateAccess(input.actorAccountId));
+    const access = candidateAccess ?? (teamScope?.ok ? { owned: null, ...teamScope } : readArtifactCandidateAccess(input.actorAccountId));
     const scopes = teamScope?.ok ? teamScope.sharingScopes : sharingScopes;
     const projectScopes = (items: ArtifactInventoryItemForCaller[]) => scopes
         ? items.map(item => ({ ...item, sharedWithTeamScope: scopes.get(item.id) })) : items;
@@ -790,7 +805,8 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
         // Both sets can be unbounded. Reserve an equal bind share for kinds when
         // present; each physical query still uses the canonical portable ceiling.
         for (const sessionIds of portableQueryChunks({ values: [...new Set(input.approvalSessionIds)],
-            bindingsPerValue: input.kinds === undefined ? 1 : 2, fixedBindings: artifactListFixedBindings(input) })) {
+            bindingsPerValue: input.kinds === undefined ? 1 : 2,
+            fixedBindings: artifactListFixedBindings(input) + (access.disjointReceivedBindings ?? 0) })) {
             selected.push(...await listArtifactHeaderQueryInTx(tx, { ...input, approvalSessionIds: sessionIds }, access));
         }
         return projectScopes(mergeArtifactHeaderPages(selected, input.limit));
@@ -818,7 +834,8 @@ async function listArtifactHeaderQueryInTx(tx: Tx, input: Parameters<typeof list
         const annotatedParents = new Set([...exactKinds].filter(artifactKindHasIndexedChildrenV1)
             .flatMap(kind => ArtifactCoarseKindV1Schema.options.map(coarse => `v1:${coarse}:${kind}`)));
         for (const kinds of portableQueryChunks({ values, bindingsPerValue: annotatedParents.size === 0 ? 1 : 2,
-            fixedBindings: artifactListFixedBindings(input) + (input.approvalSessionIds?.length ?? 0) })) {
+            fixedBindings: artifactListFixedBindings(input) + (candidateAccess.disjointReceivedBindings ?? 0)
+                + (input.approvalSessionIds?.length ?? 0) })) {
             const annotations = kinds.filter(kind => annotatedParents.has(kind));
             selected.push(...await listArtifactHeaderSelectionInTx(tx, input, candidateAccess, { OR: [
                 { kind: { in: [...kinds] } }, ...annotations.map(kind => ({ kind: { startsWith: `${kind}#` } })),
@@ -888,12 +905,17 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
             ] }] : [])];
         const scope = await readArtifactCandidatePageScopeInTx(tx, access, where, conditions, input.limit);
         if (scope === null) break;
+        // MySQL's browser selection supplies a page of IDs. A merged Team scope
+        // is already a subset of those IDs, so hydration needs only the merged list.
+        const { id: _browserPositions, ...whereWithoutPositions } = where;
+        const repeatsBrowserPositions = input.browserListed && selection.id !== undefined
+            && candidateAccess.disjointReceivedBindings !== undefined && access.received.length > 1;
         const rows = await tx.artifact.findMany({
             // Populated PostgreSQL inventories spend most page time JIT-compiling
             // the joined access projection before LIMIT.
             // Prisma batches these relations inside the same read snapshot.
             ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
-            where: { ...where, AND: [scope, ...conditions] },
+            where: { ...(repeatsBrowserPositions ? whereWithoutPositions : where), AND: [scope, ...conditions] },
             orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: input.limit, select: {
                 ...artifactReadAdmissionSelect(input.actorAccountId),
                 body: !input.unclassified && input.includeBody === true, bodyVersion: true, provenance: true,
@@ -957,14 +979,15 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     candidateAccess: ArtifactCandidateAccess;
 }>): Promise<number> {
     const access = selectArtifactCandidateArms(input.candidateAccess, input);
-    if (access.received.length <= 1) {
-        // This covers owned-only queries and the already admitted selected-Team scope.
-        const arm = access.owned ?? access.received[0];
-        return arm ? tx.artifact.count({ where: { ...artifactVisibleWhere,
+    if (access.received.length <= 1 || input.candidateAccess.disjointReceivedBindings !== undefined) {
+        // The selected Team scope partitions exact Artifact IDs into disjoint arms.
+        const arms = access.owned ? [access.owned] : access.received;
+        const counts = await Promise.all(arms.map(arm => tx.artifact.count({ where: { ...artifactVisibleWhere,
             ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
             ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
             AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])],
-        } }) : 0;
+        } })));
+        return counts.reduce((total, count) => total + count, 0);
     }
 
     // The ordinary three-arm scope is a semi-join: a resource with several live
@@ -1007,12 +1030,9 @@ export async function listArtifactHeaderPageForCaller(input: Parameters<typeof l
             includeApprovalState: !input.browserListed, candidateAccess }) : 0;
     const capture = async (tx: Tx) => {
         // The page and its completeness witness share one candidate access resolution in this snapshot.
-        const teamScope = input.sharedWithTeamId === undefined ? null : await resolveTeamArtifactQueryInTx(tx, {
-            actorAccountId: input.actorAccountId, sharedWithTeamId: input.sharedWithTeamId,
-            teamResourceKind: input.teamResourceKind, authentication: input.authentication,
-        });
+        const teamScope = await resolveArtifactListTeamScopeInTx(tx, input);
         if (teamScope && !teamScope.ok) throw Object.assign(new Error(teamScope.error), { code: teamScope.error });
-        const candidateAccess = teamScope?.ok ? { owned: null, received: [teamScope.where] } : readArtifactCandidateAccess(input.actorAccountId);
+        const candidateAccess = teamScope?.ok ? { owned: null, ...teamScope } : readArtifactCandidateAccess(input.actorAccountId);
         const items = await listArtifactHeadersForCallerInTx(tx, input, candidateAccess, teamScope?.ok ? teamScope.sharingScopes : undefined);
         const unclassifiedCount = await readCount(tx, candidateAccess);
         const coverage: ArtifactKindCoverageV1 = unclassifiedCount === 0

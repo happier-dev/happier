@@ -1,10 +1,11 @@
 import type { Prisma } from '@prisma/client';
-import { ArtifactTeamResourceKindV1Schema, getArtifactTeamResourceStoredKindsV1,
+import { getArtifactTeamResourceStoredKindsV1,
     type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
@@ -107,7 +108,7 @@ async function teamArtifactCandidatesInTx(tx: Tx, input: TeamArtifactQuery) {
         if (scope) sharingScopes.set(artifactId, scope);
     }
     const candidateIds = [...flags.keys()];
-    return { candidateIds, where: { id: { in: candidateIds } } satisfies Prisma.ArtifactWhereInput, sharingScopes };
+    return { candidateIds, sharingScopes };
 }
 
 /** Expand only admitted Source attachment metadata; no Source or Artifact body is opened. */
@@ -150,20 +151,38 @@ function artifactTeamBucketWhere(kind: ArtifactTeamResourceKindV1, documentIds: 
     }
 }
 
-/** Count and page consume one scope and the same disjoint bucket predicates. */
+/** Each admitted Artifact belongs to one query arm, so filtered counts can sum the arms. */
 export async function resolveTeamArtifactQueryInTx(tx: Tx, input: TeamArtifactQuery & Readonly<{
-    teamResourceKind?: ArtifactTeamResourceKindV1; allBuckets?: boolean;
-}>): Promise<Readonly<{ ok: true; where: Prisma.ArtifactWhereInput;
-    sharingScopes: ReadonlyMap<string, ResourceTeamShareScopeV1>;
-    buckets: Readonly<Record<ArtifactTeamResourceKindV1, Prisma.ArtifactWhereInput>> }> | QueryFailure> {
+    teamResourceKind?: ArtifactTeamResourceKindV1; selectedArtifactIds?: readonly string[];
+    fixedBindings: number; additionalBindingLists?: number;
+}>): Promise<Readonly<{ ok: true; received: readonly Prisma.ArtifactWhereInput[]; disjointReceivedBindings: number;
+    sharingScopes: ReadonlyMap<string, ResourceTeamShareScopeV1> }> | QueryFailure> {
     const candidates = await teamArtifactCandidatesInTx(tx, input);
-    const needsDocuments = input.allBuckets || input.teamResourceKind === 'projectDocuments' || input.teamResourceKind === 'prompts';
+    const bucket = input.teamResourceKind;
+    const needsDocuments = bucket === 'projectDocuments' || bucket === 'prompts';
     const documents = needsDocuments ? await sourceContextDocumentIdsInTx(tx, input) : { ok: true as const, ids: [] };
     if (!documents.ok) return documents;
-    const buckets = Object.fromEntries(ArtifactTeamResourceKindV1Schema.options.map(kind =>
-        [kind, artifactTeamBucketWhere(kind, documents.ids)])) as Record<ArtifactTeamResourceKindV1, Prisma.ArtifactWhereInput>;
-    return { ok: true, buckets, sharingScopes: candidates.sharingScopes, where: { AND: [candidates.where,
-        ...(input.teamResourceKind === undefined ? [] : [buckets[input.teamResourceKind]])] } };
+    const stored = getArtifactTeamResourceStoredKindsV1();
+    const bucketBindings = bucket === 'projectDocuments' ? stored.projectDocument.length
+        : bucket === 'prompts' ? stored.prompts.length + stored.projectDocument.length
+            : bucket === 'workflows' ? stored.workflows.length
+                : bucket === 'reviews' ? stored.reviews.length
+                    : bucket === 'otherArtifacts' ? stored.prompts.length + stored.workflows.length + stored.reviews.length : 0;
+    const selectedIds = input.selectedArtifactIds === undefined ? null : new Set(input.selectedArtifactIds);
+    const ids = selectedIds === null ? candidates.candidateIds : candidates.candidateIds.filter(id => selectedIds.has(id));
+    const documentIds = new Set(documents.ids);
+    const bindingsPerId = documentIds.size === 0 ? 1 : 2;
+    const received: Prisma.ArtifactWhereInput[] = [];
+    let disjointReceivedBindings = 0;
+    for (const chunk of portableQueryChunks({ values: ids,
+        bindingsPerValue: bindingsPerId * (1 + (input.additionalBindingLists ?? 0)),
+        fixedBindings: input.fixedBindings + bucketBindings })) {
+        const documentChunk = needsDocuments ? chunk.filter(id => documentIds.has(id)) : [];
+        const candidate: Prisma.ArtifactWhereInput = { id: { in: [...chunk] } };
+        received.push(bucket === undefined ? candidate : { AND: [candidate, artifactTeamBucketWhere(bucket, documentChunk)] });
+        disjointReceivedBindings = Math.max(disjointReceivedBindings, bucketBindings + chunk.length + documentChunk.length);
+    }
+    return { ok: true, received, disjointReceivedBindings, sharingScopes: candidates.sharingScopes };
 }
 
 /** Header aggregates retain admitted locked rows and never acquire content keys. */

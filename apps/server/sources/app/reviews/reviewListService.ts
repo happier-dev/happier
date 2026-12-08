@@ -66,7 +66,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         : parsed.spaceMembershipMode === 'filter_or_manual' ? { reviewMetadata: { isNot: null }, OR: [smart, membership] }
         : { reviewMetadata: { isNot: null }, ...membership };
     const conditions: Prisma.ArtifactWhereInput[] = [selection];
-    if (reviewIds !== undefined) conditions.push({ id: { in: reviewIds } });
+    if (reviewIds !== undefined && parsed.sharedWithTeamId === undefined) conditions.push({ id: { in: reviewIds } });
     if (parsed.cursor) {
         let decoded: unknown;
         try { decoded = JSON.parse(Buffer.from(parsed.cursor, 'base64url').toString('utf8')); }
@@ -80,10 +80,13 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         conditions.push({ OR: [{ updatedAt: { lt: at } }, { updatedAt: at, id: { lt: decoded.id } }] });
     }
     const team = parsed.sharedWithTeamId === undefined ? null : await resolveTeamArtifactQueryInTx(tx, {
-        actorAccountId, sharedWithTeamId: parsed.sharedWithTeamId, teamResourceKind: 'reviews',
+        actorAccountId, sharedWithTeamId: parsed.sharedWithTeamId, teamResourceKind: 'reviews', selectedArtifactIds: reviewIds,
+        // Metadata fields, update range/keyset, space membership, triage and Prisma paging.
+        fixedBindings: Object.keys(metadata).length + 2 + 3 + 2
+            + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + 2,
     });
     if (team && !team.ok) throw Object.assign(new Error(team.error), { code: team.error });
-    const access = team?.ok ? { owned: null, received: [team.where] } : readArtifactCandidateAccess(actorAccountId);
+    const access = team?.ok ? { owned: null, received: team.received } : readArtifactCandidateAccess(actorAccountId);
     const rows = mergeResourceGrantArmPages(await Promise.all([...(access.owned ? [access.owned] : []), ...access.received].map(arm =>
         tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...conditions, arm] },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
