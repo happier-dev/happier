@@ -17,7 +17,7 @@ export function useWheelZoom(target: React.RefObject<unknown>, handlers: WheelZo
         return attachWheelZoom(target.current, {
             onZoom: (factor, focal) => latest.current.onZoom(factor, focal),
             onPan: (delta) => latest.current.onPan(delta),
-            isZoomed: () => latest.current.isZoomed(),
+            plainWheel: () => latest.current.plainWheel(),
         });
     }, [target]);
 }

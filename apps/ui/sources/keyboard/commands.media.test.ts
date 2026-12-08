@@ -21,7 +21,7 @@ describe('media stage keyboard commands', () => {
         ['annotation.rectangle', 'r'], ['annotation.text', 't'], ['annotation.blur', 'b'],
     ] as const)('dispatches %s only while a stage handler is registered and yields to text inputs', (id, key) => {
         const run = vi.fn();
-        const code = key === ' ' ? 'Space' : key === '+' ? 'Equal' : /^[01]$/.test(key) ? `Digit${key}` : /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : key;
+        const code = key === ' ' ? 'Space' : key === '+' ? 'Equal' : key === '-' ? 'Minus' : /^[01]$/.test(key) ? `Digit${key}` : /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : key;
         const event: NormalizedKeyboardEvent = { key, code, metaKey: false,
             ctrlKey: false, altKey: false, shiftKey: key === '+', repeat: false, isComposing: false };
         const options = { platform: 'macos' as const, surface: 'web' as const,

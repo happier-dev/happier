@@ -228,7 +228,7 @@ export function createPdfCanvasViewer(input: Readonly<{
         goToPage(page: number) { const slot = slots[Math.max(0, Math.min(slots.length - 1, Math.floor(page) - 1))]; if (slot) container.scrollTop = slot.element.offsetTop; },
         dispose() { if (disposed) return; disposed = true; observer.disconnect(); listeners.abort(); removeWheel(); removeTouch(); clearPinch(); for (const slot of slots) release(slot); container.replaceChildren(); input.signal?.removeEventListener('abort', viewer.dispose); },
     };
-    const removeWheel = attachWheelZoom(container, { isZoomed: () => false, onPan: () => {},
+    const removeWheel = attachWheelZoom(container, { plainWheel: () => 'pass', onPan: () => {},
         onZoom: (factor, focal) => {
             const next = scale * factor;
             viewer.setScale(next, { x: focal.x + container.clientWidth / 2, y: focal.y + container.clientHeight / 2 });

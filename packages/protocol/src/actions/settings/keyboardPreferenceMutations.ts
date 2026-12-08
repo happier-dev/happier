@@ -44,6 +44,7 @@ const codeByDisplayKey: Readonly<Record<string, string>> = {
     '\\': 'Backslash',
     '=': 'Equal',
     NumpadAdd: 'NumpadAdd',
+    NumpadSubtract: 'NumpadSubtract',
 };
 
 function codeForToken(token: string): string | undefined {

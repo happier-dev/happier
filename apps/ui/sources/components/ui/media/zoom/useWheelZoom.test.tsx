@@ -20,28 +20,33 @@ function wheel(target: WheelTarget, props: Record<string, unknown>) {
 }
 
 describe('web wheel zoom boundary', () => {
-    it('anchors pinch-wheel to the pointer, pans plain wheel only when zoomed, and detaches on unmount', async () => {
+    it('anchors pinch-wheel to the pointer, lets each caller decide the plain wheel, and detaches on unmount', async () => {
         const target = new WheelTarget();
         const onZoom = vi.fn();
         const onPan = vi.fn();
-        let zoomed = false;
+        let plainWheel: 'pan' | 'zoom' | 'pass' = 'pass';
         function Harness() {
-            useWheelZoom({ current: target }, { onZoom, onPan, isZoomed: () => zoomed });
+            useWheelZoom({ current: target }, { onZoom, onPan, plainWheel: () => plainWheel });
             return null;
         }
         const screen = await renderScreen(<Harness />);
+        // A scrolling document keeps its plain wheel.
         expect(wheel(target, { deltaY: 100 }).defaultPrevented).toBe(false);
         expect(onPan).not.toHaveBeenCalled();
         const pinch = wheel(target, { deltaY: -100, ctrlKey: true, clientX: 310 });
         expect(pinch.defaultPrevented).toBe(true);
         expect(onZoom).toHaveBeenCalledWith(Math.exp(100 / 150), { x: 100, y: 0 });
-        zoomed = true;
+        // A fitted picture has nothing to pan: a mouse wheel zooms around the pointer like a pinch.
+        plainWheel = 'zoom';
+        expect(wheel(target, { deltaY: -100, clientX: 110 }).defaultPrevented).toBe(true);
+        expect(onZoom).toHaveBeenLastCalledWith(Math.exp(100 / 150), { x: -100, y: 0 });
+        plainWheel = 'pan';
         expect(wheel(target, { deltaX: 10, deltaY: 20 }).defaultPrevented).toBe(true);
         expect(onPan).toHaveBeenCalledWith({ x: -10, y: -20 });
         wheel(target, { deltaX: 1, deltaY: 1, deltaMode: 2 });
         expect(onPan).toHaveBeenLastCalledWith({ x: -400, y: -200 });
         await act(async () => screen.unmount());
         expect(wheel(target, { deltaY: 30, metaKey: true }).defaultPrevented).toBe(false);
-        expect(onZoom).toHaveBeenCalledTimes(1);
+        expect(onZoom).toHaveBeenCalledTimes(2);
     });
 });

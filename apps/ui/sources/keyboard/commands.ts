@@ -132,16 +132,17 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     ...([
         ['media.previous', 'mediaPrevious', 'ArrowLeft'],
         ['media.next', 'mediaNext', 'ArrowRight'],
-        ['media.zoomIn', 'mediaZoomIn', 'Shift+='],
-        ['media.zoomOut', 'mediaZoomOut', '-'],
+        // The numeric keypad's + and − zoom too.
+        ['media.zoomIn', 'mediaZoomIn', 'Shift+=', 'NumpadAdd'],
+        ['media.zoomOut', 'mediaZoomOut', '-', 'NumpadSubtract'],
         ['media.fit', 'mediaFit', '0'],
         ['media.actualSize', 'mediaActualSize', '1'],
         ['media.playPause', 'mediaPlayPause', 'Space'],
         ['media.annotate', 'mediaAnnotate', 'e'],
-    ] as const).map(([id, title, binding]): KeyboardCommand => ({
+    ] as const).map(([id, title, ...bindings]): KeyboardCommand => ({
         id, settingsTitleKey: `settingsKeyboard.commands.${title}`,
         ...(id === 'media.annotate' ? { singleKeyScope: 'focused' as const } : {}),
-        defaultBindings: (id === 'media.zoomIn' ? [binding, 'NumpadAdd'] : [binding])
+        defaultBindings: bindings
             .map(binding => ({ binding, conflictScope: 'mediaStage', nativeConsumable: true })),
         when: context => !context.isEditableTarget,
     })),

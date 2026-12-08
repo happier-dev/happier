@@ -279,7 +279,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     const backdropStyle = useAnimatedStyle(() => ({ opacity: dismissPresentation(dismissY.value, viewport.value.height).backdrop }));
     const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pageTranslation.value }] }));
     const wheelHandlers = React.useMemo<WheelZoomHandlers>(() => ({
-        isZoomed: () => scale.value > resolveZoomBounds(image.value, viewport.value, dpr.value).min,
+        plainWheel: () => (scale.value > resolveZoomBounds(image.value, viewport.value, dpr.value).min ? 'pan' : 'zoom'),
         onZoom: (factor, focal) => {
             stopMotion();
             const bounds = resolveZoomBounds(image.value, viewport.value, dpr.value);
