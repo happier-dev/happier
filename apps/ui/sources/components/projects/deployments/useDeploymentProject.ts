@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { createDeploymentReadControllerV1, isDeploymentReadDemandActiveV1, type DeploymentReadControllerV1, type DeploymentReadDemandV1, type DeploymentCollectionQueryV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, isDeploymentReadDemandActiveV1, type DeploymentReadControllerV1, type DeploymentReadDemandV1, type DeploymentCollectionQueryV1, type DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -57,6 +57,41 @@ export function hasDeploymentActivityHomeWake(event: HomeAccountChangeEvent): bo
 
 function findProjectOwner(lifetime: ServerAccountScopeLifetime | null, sourceId: string | undefined) {
     return lifetime?.isCurrent() ? projects.get(lifetime)?.get(sourceId) ?? null : null;
+}
+
+/**
+ * Returns an already-loaded, complete, ready Environment collection for `projectSourceId` without
+ * creating a controller or triggering network reads. Returns `null` when no complete single-page
+ * collection is available (e.g. cold wizard, multi-page inventory, partial coverage, or names-only).
+ */
+export function readLoadedProjectEnvironmentCollection(
+    lifetime: ServerAccountScopeLifetime | null,
+    projectSourceId: string,
+): DeploymentEnvironmentReadCollectionV1 | null {
+    if (!lifetime?.isCurrent()) return null;
+    const ownerLifetime = readServerAccountScopeOwnerLifetime(lifetime);
+    const candidates = [
+        findProjectOwner(ownerLifetime, projectSourceId)?.controller,
+        findProjectOwner(ownerLifetime, undefined)?.controller,
+    ];
+    const queries: readonly DeploymentCollectionQueryV1[] = [{}, { includeDeleted: true }];
+    for (const controller of candidates) {
+        if (!controller) continue;
+        for (const query of queries) {
+            const snapshot = controller.getCollectionSnapshot(query);
+            if (snapshot?.status !== 'ready' || !snapshot.value) continue;
+            const collection = snapshot.value;
+            if (collection.hasNextPage || collection.coverage === 'partial') continue;
+            const hasRuntimeLinkMetadata = collection.items.every(item =>
+                item.environment.projectSourceId !== projectSourceId
+                || item.environment.deletedAtMs !== undefined
+                || item.environment.runtimeTargetLinkId === undefined
+                || item.runtimeTargetLink !== undefined,
+            );
+            if (hasRuntimeLinkMetadata) return collection;
+        }
+    }
+    return null;
 }
 
 function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined) {

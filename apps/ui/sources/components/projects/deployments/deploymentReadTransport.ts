@@ -510,6 +510,66 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             ...(cancellable === undefined ? {} : { cancellable }),
             ...(cancellationConsequence ? { cancellationConsequence } : {}) } };
     });
+    type InFlightDataSize = {
+        controller: AbortController;
+        waiters: number;
+        promise: Promise<DeploymentDatabaseSizeV1>;
+    };
+    const inFlightDataSizes = new Map<string, InFlightDataSize>();
+    const readDeduplicatedDataSize = (
+        key: string,
+        run: (signal: AbortSignal) => Promise<DeploymentDatabaseSizeV1>,
+        signal: AbortSignal,
+    ): Promise<DeploymentDatabaseSizeV1> => {
+        if (signal.aborted) {
+            return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        }
+        let entry = inFlightDataSizes.get(key);
+        if (!entry) {
+            const controller = new AbortController();
+            const promise = run(controller.signal).finally(() => {
+                if (inFlightDataSizes.get(key) === entry) inFlightDataSizes.delete(key);
+            });
+            entry = { controller, waiters: 0, promise };
+            inFlightDataSizes.set(key, entry);
+        }
+        const activeEntry = entry;
+        activeEntry.waiters += 1;
+        return new Promise<DeploymentDatabaseSizeV1>((resolve, reject) => {
+            let settled = false;
+            const release = () => {
+                signal.removeEventListener('abort', onAbort);
+                activeEntry.waiters -= 1;
+                if (activeEntry.waiters <= 0) {
+                    activeEntry.controller.abort();
+                }
+            };
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                release();
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            activeEntry.promise.then(
+                value => {
+                    if (settled) return;
+                    settled = true;
+                    signal.removeEventListener('abort', onAbort);
+                    activeEntry.waiters -= 1;
+                    resolve(value);
+                },
+                error => {
+                    if (settled) return;
+                    settled = true;
+                    signal.removeEventListener('abort', onAbort);
+                    activeEntry.waiters -= 1;
+                    reject(error);
+                },
+            );
+        });
+    };
+
     const transport = {
         listDomainPage: (scope, query, options) => scoped(scope, options, async account => {
             const parsed = DeploymentDomainPageResultV1Schema.safeParse(await execute('deployments.domains.page',
@@ -540,7 +600,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return { ok: true, value: { items, nextCursor: page.nextCursor, ...(coverage === undefined ? {} : { coverage }) } };
         }),
         listDataServicePage: (scope, query, options) => scoped<Extract<Awaited<ReturnType<NonNullable<DeploymentReadTransportV1['listDataServicePage']>>>, { ok: true }>['value']>(scope, options, async account => {
-            let page: Pick<DeploymentDataPageSuccessV1, 'items' | 'nextCursor' | 'coverage' | 'projectSources'>;
+            let page: Pick<DeploymentDataPageSuccessV1, 'items' | 'nextCursor' | 'coverage' | 'projectSources' | 'runtimeTargetLinks'>;
             let byId: Map<string, ReadArtifactContentResult | undefined>;
             let selectedMetadata: Extract<Awaited<ReturnType<typeof readEnvironmentMetadata>>, { ok: true }>['value'] | undefined;
             let selectedContent: Extract<ReturnType<typeof readDeploymentEnvironmentArtifactV1>, { ok: true }> | undefined;
@@ -606,6 +666,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 page = parsed.data;
                 if (!page.items.every(({ environment }) => (scope.projectSourceId === undefined || environment.projectSourceId === scope.projectSourceId)
                     && areServerProfileIdentifiersEquivalent(environment.serverId, scope.serverId))) return failure('invalid_response');
+                if (page.runtimeTargetLinks?.length) {
+                    const environmentsById = new Map(page.items.map(({ environment }) => [environment.id, environment]));
+                    if (page.runtimeTargetLinks.some(link => environmentsById.get(link.environmentId)?.runtimeTargetLinkId !== link.id)) {
+                        return failure('invalid_response');
+                    }
+                }
                 const opened = await account.openArtifactContents(parsed.data.artifacts, { signal: options.signal });
                 byId = new Map(parsed.data.artifacts.map((artifact, index) => [artifact.id, opened[index]]));
             }
@@ -632,11 +698,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             }
             const databaseEnvironmentIds = rows.flatMap(({ environment, content }) => content?.template?.data?.length
                 ? [environment.id] : []);
-            const pageMetadata = selectedMetadata === undefined && databaseEnvironmentIds.length > 0
+            const hasPageRuntimeLinks = page.runtimeTargetLinks !== undefined;
+            const pageMetadata = selectedMetadata === undefined && !hasPageRuntimeLinks && databaseEnvironmentIds.length > 0
                 ? await readEnvironmentPageMetadata(scope, { environmentIds: databaseEnvironmentIds }, options) : undefined;
-            const metadataEnvironments = new Map(pageMetadata?.ok ? pageMetadata.value.items.map(environment => [environment.id, environment]) : []);
-            const runtimeByEnvironment = new Map(pageMetadata?.ok
-                ? pageMetadata.value.runtimeTargetLinks?.map(link => [link.environmentId, link]) : []);
+            const metadataEnvironments = new Map(pageMetadata?.ok
+                ? pageMetadata.value.items.map(environment => [environment.id, environment])
+                : hasPageRuntimeLinks ? page.items.map(({ environment }) => [environment.id, environment]) : []);
+            const runtimeByEnvironment = new Map(hasPageRuntimeLinks
+                ? page.runtimeTargetLinks?.map(link => [link.environmentId, link])
+                : pageMetadata?.ok ? pageMetadata.value.runtimeTargetLinks?.map(link => [link.environmentId, link]) : []);
             const measuredRows = await Promise.all(rows.map(async (item): Promise<DeploymentDataServiceReadItemV1 | Extract<DeploymentReadResultV1<never>, { ok: false }>> => {
                 const { environment, content } = item;
                 const previous = previousById.get(environment.id);
@@ -731,18 +801,30 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     return Promise.all(data.map(async (service): Promise<DeploymentDatabaseSizeV1> => {
                         const unavailable = (reason: string): DeploymentDatabaseSizeV1 => ({ service: service.service,
                             size: { status: 'unavailable', reason }, growth: { status: 'unavailable', reason } });
+                        if (service.engine !== 'postgres' && service.engine !== 'mysql') {
+                            return unavailable('unsupported_engine');
+                        }
                         if (!nativeTarget || !deploymentId) {
                             return unavailable(pageMetadata && !pageMetadata.ok ? pageMetadata.failure.code : 'active_deployment_required');
                         }
+                        const dedupeKey = `${nativeTarget.machineId}\0${nativeTarget.installationId}\0${nativeTarget.environmentId}\0${nativeTarget.targetLinkId}\0${deploymentId}\0${nativeTarget.expectedRevision}\0${service.service}`;
                         try {
-                            const measured = DeploymentDataSizeResultV1Schema.safeParse(await execute(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1,
-                                { ...home, ...nativeTarget, deploymentId, service: service.service,
-                                    previous: previous?.databaseSizes?.find(size => size.service === service.service) },
-                                { signal: options.signal, externalActionTarget: { kind: 'machine', machineId: nativeTarget.machineId } }));
-                            if (measured.success) {
-                                return measured.data.ok ? measured.data.size : unavailable(measured.data.error);
-                            }
-                            return unavailable('invalid_response');
+                            return await readDeduplicatedDataSize(dedupeKey, async sharedSignal => {
+                                try {
+                                    const measured = DeploymentDataSizeResultV1Schema.safeParse(await execute(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1,
+                                        { ...home, ...nativeTarget, deploymentId, service: service.service,
+                                            previous: previous?.databaseSizes?.find(size => size.service === service.service) },
+                                        { signal: sharedSignal, externalActionTarget: { kind: 'machine', machineId: nativeTarget.machineId } }));
+                                    if (measured.success) {
+                                        return measured.data.ok ? measured.data.size : unavailable(measured.data.error);
+                                    }
+                                    return unavailable('invalid_response');
+                                } catch (error) {
+                                    sharedSignal.throwIfAborted();
+                                    // Size telemetry can fail independently of the admitted Database subject.
+                                    return unavailable(failureFromError(error).failure.code);
+                                }
+                            }, options.signal);
                         } catch (error) {
                             options.signal.throwIfAborted();
                             // Size telemetry can fail independently of the admitted Database subject.

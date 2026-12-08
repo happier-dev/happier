@@ -771,6 +771,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       return machine ? getMachineDisplayName(machine, allMachines ?? []) : t('approvals.machineNotKnown');
     };
 
+    const wizardAbortRef = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => { wizardAbortRef.current?.abort(); }, []);
+
     // Save is explicit creation intent; the host prepares omitted defaults and
     // retains the exact operands. Create runs that retained invocation, never a second preparation.
     const save = async (retryLink?: PlatformLinkRetry) => {
@@ -808,13 +811,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
       let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
+      wizardAbortRef.current?.abort();
+      const wizardAbort = new AbortController();
+      wizardAbortRef.current = wizardAbort;
       try {
         if (!retryLink && !run) {
           if (stepped && sourceId && !props.copyFrom) {
             const existing = await findWizardEnvironment(props.lifetime, {
               projectSourceId: sourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
               machineId: controllerMachineId, platform: onPlatform ? platformTarget : null,
-            });
+            }, { signal: wizardAbort.signal });
             if (existing) {
               const { environment } = existing;
               if (existing.kind === 'open') openSavedEnvironment(environment.id, environment.projectSourceId);
@@ -1000,6 +1006,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
       } catch (error) {
+        if (wizardAbort.signal.aborted) return;
         setHandoff(null);
         // Declining the controller's review in this step is the person's answer, not a failure.
         if (isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code)) return;
@@ -1030,8 +1037,11 @@ export const DeploymentEnvironmentDraft = React.memo(
       setRefusal(null);
       const handoffTarget = { environmentId: existing.environmentId, projectSourceId: existing.projectSourceId, redeploy: true as const };
       setRedeployEarlierId(undefined);
+      wizardAbortRef.current?.abort();
+      const wizardAbort = new AbortController();
+      wizardAbortRef.current = wizardAbort;
       try {
-        const environment = await readWizardEnvironmentDeploy(props.lifetime, existing);
+        const environment = await readWizardEnvironmentDeploy(props.lifetime, existing, { signal: wizardAbort.signal });
         let sentDeploy = false;
         const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
           environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, ref: environment.ref,
@@ -1056,6 +1066,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
       } catch (error) {
+        if (wizardAbort.signal.aborted) return;
         setHandoff(null);
         if (isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code)) return;
         setRefusal(readDeploymentActionError(error));

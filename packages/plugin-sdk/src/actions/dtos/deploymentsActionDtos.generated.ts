@@ -1076,6 +1076,7 @@ export type DeploymentsActionResultById = {
         artifacts: ActionDtoShape_e03441a581de1012[];
         nextCursor: null | string;
         projectSources?: ActionDtoShape_2fa42166e72b7fb1;
+        runtimeTargetLinks?: ActionDtoShape_84788350bd8e1b3e;
         coverage?: 'complete' | 'partial' | undefined;
     };
     readonly "deployments.publish.prepare": {

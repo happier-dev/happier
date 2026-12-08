@@ -18,6 +18,7 @@ import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { deploymentFailure, projectDeploymentSourceAdmission, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
 import { projectDeploymentEnvironmentHeader, type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
 import { projectDeploymentDomainHeader } from './deploymentDomainService';
+import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { admitDeploymentStoredContentReadsInTx, projectDeploymentStoredContentAuthority, projectDeploymentStoredContentRevision, type DeploymentContentReference } from './deploymentStoredContent';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
@@ -25,13 +26,18 @@ import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincip
 
 type Kind = 'domains' | 'data';
 type Input = DeploymentDomainPageInputV1 | DeploymentDataPageInputV1;
+type RuntimeTargetLinkRow = Parameters<typeof projectDeploymentTargetHeader>[0];
 type Environment = DeploymentEnvironmentRow & {
     principals: DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment: { previewTemplateEnvironmentId: string | null } | null;
+    runtimeTargetLink?: RuntimeTargetLinkRow | null;
 };
 type Domain = Parameters<typeof projectDeploymentDomainHeader>[0];
 type CapturedDates<T, K extends keyof T> = Omit<T, K> & { [P in K]: T[P] extends Date ? number : number | null };
-type CapturedEnvironment = CapturedDates<Environment, 'createdAt' | 'updatedAt' | 'deletedAt'>;
+type CapturedRuntimeTargetLink = CapturedDates<RuntimeTargetLinkRow, 'createdAt' | 'updatedAt' | 'deletedAt' | 'detachedAt'>;
+type CapturedEnvironment = Omit<CapturedDates<Environment, 'createdAt' | 'updatedAt' | 'deletedAt'>, 'runtimeTargetLink'> & {
+    runtimeTargetLink?: CapturedRuntimeTargetLink | null;
+};
 type CapturedDomain = CapturedDates<Domain, 'createdAt' | 'updatedAt' | 'deletedAt' | 'observedAt'>;
 type Candidate = { key: string; environment: Environment; domain: Domain | null;
     environmentArtifact: ArtifactPageReadCapture | null; domainArtifact: ArtifactPageReadCapture | null };
@@ -68,7 +74,13 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
                         'principalId', dp."principalId", 'principalTeamId', dp."principalTeamId"))
                     FROM "DeploymentEnvironmentDeployer" dp WHERE dp."environmentId" = e."id"), '[]'::jsonb),
                 'previewCompanionOfEnvironment', (SELECT jsonb_build_object('previewTemplateEnvironmentId', parent."previewTemplateEnvironmentId")
-                    FROM "DeploymentEnvironment" parent WHERE parent."id" = e."previewCompanionOfEnvironmentId")) AS environment,
+                    FROM "DeploymentEnvironment" parent WHERE parent."id" = e."previewCompanionOfEnvironmentId"),
+                'runtimeTargetLink', ${kind === 'data' ? sql`(SELECT to_jsonb(rtl) || jsonb_build_object(
+                    'createdAt', EXTRACT(EPOCH FROM rtl."createdAt") * 1000, 'updatedAt', EXTRACT(EPOCH FROM rtl."updatedAt") * 1000,
+                    'deletedAt', EXTRACT(EPOCH FROM rtl."deletedAt") * 1000, 'detachedAt', EXTRACT(EPOCH FROM rtl."detachedAt") * 1000,
+                    'machines', COALESCE((SELECT jsonb_agg(to_jsonb(rtm) ORDER BY rtm."position" ASC)
+                        FROM "DeploymentTargetLinkMachine" rtm WHERE rtm."targetLinkId" = rtl."id"), '[]'::jsonb))
+                    FROM "DeploymentTargetLink" rtl WHERE rtl."id" = e."runtimeTargetLinkId")` : sql`NULL::jsonb`}) AS environment,
             ${domain} AS domain
         FROM "DeploymentEnvironment" e
         JOIN "ProjectSource" s ON s."id" = e."projectSourceId"
@@ -96,7 +108,14 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
     const capture = rows[0]!;
     const candidates: Candidate[] = capture.candidates.map(row => ({ ...row,
         environment: { ...row.environment, createdAt: new Date(row.environment.createdAt), updatedAt: new Date(row.environment.updatedAt),
-            deletedAt: row.environment.deletedAt === null ? null : new Date(row.environment.deletedAt) },
+            deletedAt: row.environment.deletedAt === null ? null : new Date(row.environment.deletedAt),
+            runtimeTargetLink: row.environment.runtimeTargetLink ? {
+                ...row.environment.runtimeTargetLink,
+                createdAt: new Date(row.environment.runtimeTargetLink.createdAt),
+                updatedAt: new Date(row.environment.runtimeTargetLink.updatedAt),
+                deletedAt: row.environment.runtimeTargetLink.deletedAt === null ? null : new Date(row.environment.runtimeTargetLink.deletedAt),
+                detachedAt: row.environment.runtimeTargetLink.detachedAt === null ? null : new Date(row.environment.runtimeTargetLink.detachedAt),
+            } : null },
         domain: row.domain ? { ...row.domain, createdAt: new Date(row.domain.createdAt), updatedAt: new Date(row.domain.updatedAt),
             deletedAt: row.domain.deletedAt === null ? null : new Date(row.domain.deletedAt),
             observedAt: row.domain.observedAt === null ? null : new Date(row.domain.observedAt) } : null,
@@ -114,7 +133,8 @@ async function capturePortablePage(
     sourceScopeWhere: Prisma.Sql,
 ): Promise<Candidate[]> {
     const include = { principals: deploymentEnvironmentPrincipalSelect,
-        previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } as const;
+        previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
+        ...(kind === 'data' ? { runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } } } } } : {}) } as const;
     const identifiers = (fragment: string) => prismaRuntime.raw(dialect === 'mysql' ? fragment.replaceAll('"', '`') : fragment);
     const sourceFilter = input.projectSourceId ? prismaRuntime.sql`AND ${identifiers('e."projectSourceId"')} = ${input.projectSourceId}` : prismaRuntime.empty;
     const domainIds = kind === 'domains' && 'domainIds' in input && input.domainIds !== undefined ? [...new Set(input.domainIds)] : undefined;
@@ -187,7 +207,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         const scope = await resolveProjectSourceQueryScopeInTx(tx, { actorAccountId, authentication, includeDeleted: true });
         if (!scope.ok) {
             const empty = { artifacts: [], projectSources: [], nextCursor: null, coverage: 'complete' as const };
-            return kind === 'domains' ? { ok: true as const, items: [], ...empty } : { ok: true as const, items: [], ...empty };
+            return kind === 'domains' ? { ok: true as const, items: [], ...empty } : { ok: true as const, items: [], runtimeTargetLinks: [], ...empty };
         }
         portableScopeWhere = scope.where;
     }
@@ -216,6 +236,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
     const domains: { domain: ReturnType<typeof projectDeploymentDomainHeader>; environment: ReturnType<typeof projectDeploymentEnvironmentHeader> }[] = [];
     const projectSources = new Map<string, ReturnType<typeof projectDeploymentSourcePresentation>>();
     const data: { environment: ReturnType<typeof projectDeploymentEnvironmentHeader> }[] = [];
+    const runtimeTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
     let partial = false;
     type AdmittedRow = {
         row: Candidate;
@@ -308,7 +329,18 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         const domain = row.domain ? projectDeploymentListRow(() => projectDeploymentDomainHeader(row.domain!)) : null;
         if (!environment || row.domain && !domain) { partial = true; continue; }
         if (domain) domains.push({ domain, environment });
-        else data.push({ environment });
+        else {
+            data.push({ environment });
+            if (row.environment.runtimeTargetLink) {
+                if (row.environment.runtimeTargetLink.environmentId !== row.environment.id) {
+                    partial = true;
+                } else {
+                    const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(row.environment.runtimeTargetLink!));
+                    if (projected) runtimeTargetLinks.push(projected);
+                    else partial = true;
+                }
+            }
+        }
         if (!projectSources.has(admission.source.id)) {
             projectSources.set(admission.source.id, projectDeploymentSourcePresentation(admission.source));
         }
@@ -318,7 +350,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         nextCursor: nextCursorKey !== null ? sealDeploymentReadCursor(actorAccountId, cursorInput, nextCursorKey) : null,
         coverage: partial ? 'partial' as const : 'complete' as const };
     return kind === 'domains' ? { ok: true as const, items: domains, ...page }
-        : { ok: true as const, items: data, ...page };
+        : { ok: true as const, items: data, runtimeTargetLinks, ...page };
 }
 
 export function listDeploymentDomainPageInTx(tx: Tx, actorAccountId: string, input: DeploymentDomainPageInputV1, authentication: DeploymentAuthentication = {}) {
