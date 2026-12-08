@@ -55,8 +55,8 @@ export function useProviderFoundContinuation(input: Readonly<{
     };
     const startLocalInstallation = async (installation: Readonly<{ contributionKey: string }>) => {
         if (!machineId) return null;
-        return await mutation.run({ action: 'startLocal', machineId, connectionId: `pc_${randomUUID()}`,
-            contributionKey: installation.contributionKey }, providerInstallationPendingKey(installation.contributionKey));
+        return await mutation.run({ action: 'startLocal', machineId, contributionKey: installation.contributionKey },
+            providerInstallationPendingKey(installation.contributionKey));
     };
     return { mutation, selectionError, connectDetectedCandidate, startLocalInstallation };
 }

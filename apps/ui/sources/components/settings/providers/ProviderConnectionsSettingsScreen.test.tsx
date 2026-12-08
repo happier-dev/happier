@@ -1732,10 +1732,13 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await React.act(async () => {
             await startButton.props.onPress?.();
         });
-        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledOnce());
+        const [startRequest, pendingKey] = run.mock.calls[0] ?? [];
+        expect(startRequest).toMatchObject({
             action: 'startLocal', machineId: 'machine-a', contributionKey: 'plugin/ollama',
-            connectionId: expect.stringMatching(/^pc_/u),
-        }), 'start:plugin/ollama'));
+        });
+        expect(startRequest).not.toHaveProperty('connectionId');
+        expect(pendingKey).toBe('start:plugin/ollama');
     });
 
     it('shows the existing pending spinner while managed Start awaits readiness', async () => {
