@@ -13273,15 +13273,16 @@ Current loose error-event readers tolerate the optional field; older producers
 without it remain valid. Matching CLI and UI consume the typed issue together.
 No persisted format, wire epoch or compatibility adapter changes.
 
-Unreleased 0.3 price Actions accept optional `modelIds` for exact tariff delivery.
-Agent/MCP defaults return a closed count/provenance summary; selected reads return
-the existing closed V1 catalog shape with only matching entries. UI/CLI defaults
-and native HTTP catalog responses remain unchanged. The Action input, both result
-objects, provenance and rate entries are closed; unknown fields are rejected.
-The selector changes delivery and is not safely ignorable. Protocol hosts and
-generated SDK DTOs refresh together under the unpublished 0.3 direct cut, without
-a new wire epoch, persistence or adapter. Older closed development result readers
-reject summaries. The scoped-clean `../0.2` frontier
+Unreleased 0.3 price Actions return a closed count/provenance summary by default
+on every surface. The optional `modelIds` selector returns the closed V1 catalog
+shape with the matching entries. Requests with `includeCatalog: true` and no
+`modelIds` receive the full V1 catalog. The price editor uses this selector to
+show freshly added mapping choices. The Action input, both result objects,
+provenance and rate entries remain closed. Native price HTTP catalog routes keep
+their full-catalog contract. Match Protocol hosts and generated SDK DTOs under
+the unpublished 0.3 direct cut. Older development readers that expect only the
+catalog reject summaries, and older hosts reject the `includeCatalog` field.
+The scoped-clean `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no Usage price schema or Action
 contract at the corresponding paths.
 

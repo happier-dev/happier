@@ -16,6 +16,13 @@ it('registers reset redemption as an approved Account Action over the redemption
     expect(spec.surfaces.agent).toBe(true);
 });
 
+it('asks before external MCP can consume a personal plan reset under default policy', async () => {
+    const executor = createActionExecutor({} as ActionExecutorDeps);
+    await expect(executor.execute(PLANS_RESET_REDEEM_ACTION_ID, { grantId: 'personal-reset' }, {
+        surface: 'mcp', authority: 'account_automation',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+});
+
 it('settles local checkout with a typed refusal when the requested offer is unavailable', async () => {
     const executor = createActionExecutor({
         planActions: {

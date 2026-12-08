@@ -202,6 +202,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe', sideEffectClass: 'write',
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority' },
+    mcp: true,
     cliPath: ['plans', 'reset', 'redeem'],
     path: '/v1/account/plan/resets/redeem',
     inputSchema: PlanResetRedeemByGrantInputV1Schema,

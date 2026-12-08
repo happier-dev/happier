@@ -4634,10 +4634,13 @@ with visible provenance; a usage query does not trigger an outward refresh.
 The bundled offline snapshot carries its upstream revision, timestamp and MIT
 licence. Only standard text-token tariffs are projected; unsupported models or
 missing tariffs remain unpriced.
-Agent and MCP price Actions return the model count and provenance by default.
-Supply `modelIds` to read exact catalog entries; unknown ids remain absent.
-UI and CLI calls without selectors, and the native price HTTP routes, retain
-the full catalog.
+Price Actions return the model count and provenance by default on every surface.
+Supply `modelIds` to read exact catalog entries. Unknown ids remain absent.
+Use `includeCatalog: true` without `modelIds` to read the full catalog, as the
+price editor does to populate its mapping choices. Public HTTP uses the existing
+24,000,000-byte Action response envelope limit. Pi limits rendered tool output
+to 50 KiB. Request exact model IDs when working through that tool.
+The native price HTTP routes supply the full catalog to the Action's price port.
 Malformed external entries are skipped individually so valid model prices can
 still refresh. A file with no valid prices remains a failed refresh and retains
 the previous cached or bundled catalog with error provenance.

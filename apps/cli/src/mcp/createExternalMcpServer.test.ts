@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { PLANS_RESET_REDEEM_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import fastify from 'fastify';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerHappierMcpResources';
@@ -7,7 +9,8 @@ import { createExternalMcpServer as createExternalMcpServerStatic } from '@/mcp/
 
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
 function publishActionSettings(actions: Record<string, unknown>) {
   const rawSettings = { actionsSettingsV1: { v: 1, actions } };
@@ -85,6 +88,51 @@ describe('createExternalMcpServer', () => {
     } finally {
       await client.close();
       await mcp.close();
+    }
+  });
+
+  it('redeems a personal plan reset through the requesting Account Home and preserves its typed refusal', async () => {
+    const app = fastify();
+    const origin = 'http://plan-reset-home.test';
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const token = 'token';
+    const input = { grantId: 'personal-reset' };
+    const reset = { amount: 1, meter: 'sandbox', period: '2026-12', expiresAt: '2027-01-01T00:00:00Z' };
+    let redeemed = false;
+    app.post('/v1/account/plan/resets/redeem', async (request, reply) => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(request.body).toEqual(input);
+      if (redeemed) return reply.code(404).send({ error: 'reset_token_not_found' });
+      redeemed = true;
+      return reset;
+    });
+    const rawSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [PLANS_RESET_REDEEM_ACTION_ID]: ['mcp'] } } };
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+      settingsVersion: 1, settings: accountSettingsParse(rawSettings), rawSettings,
+      settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
+    const { mcp } = runWithServerHttpBaseUrl(origin, () => createExternalMcpServerStatic({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      daemonControlTarget: null,
+      serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { plans: { enabled: true } }, capabilities: {} }) },
+    }));
+    const client = new Client({ name: 'plan-reset-mcp-test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const call = async () => {
+        const result = await client.callTool({ name: 'action_execute', arguments: { actionId: PLANS_RESET_REDEEM_ACTION_ID, input } });
+        if (!Array.isArray(result.content) || result.content[0]?.type !== 'text') throw new Error('Missing MCP text payload');
+        return { isError: result.isError ?? false, payload: JSON.parse(result.content[0].text) as unknown };
+      };
+      expect(await call()).toEqual({ isError: false, payload: reset });
+      expect(await call()).toMatchObject({ isError: true, payload: { errorCode: 'reset_token_not_found' } });
+    } finally {
+      await client.close();
+      await mcp.close();
+      restore();
+      await app.close();
     }
   });
 

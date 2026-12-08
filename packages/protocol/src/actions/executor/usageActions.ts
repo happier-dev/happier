@@ -83,7 +83,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     const refusal = readActionFailureEnvelope(raw);
     if (refusal) return refusal;
     const parsed = UsageModelPriceCatalogSchema.safeParse(raw);
-    return parsed.success ? { ok: true, result: projectUsageModelPriceDelivery(parsed.data, request, context.surface) }
+    return parsed.success ? { ok: true, result: projectUsageModelPriceDelivery(parsed.data, request) }
       : failure('usage_price_catalog_invalid');
   }
   const read = async (input: UsageQueryBatchInput, recapSourceSelection?: readonly string[]): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {

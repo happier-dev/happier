@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { UsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
+import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -270,12 +270,9 @@ function UsagePriceProvenance(
       refreshInFlight.current = true;
       setState('refreshing');
       try {
-        const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, {});
+        const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, { includeCatalog: true });
         if (execution.isCurrent()) {
-          if (result.ok) {
-            const delivered = UsageModelPriceReadResultSchema.parse(result.result);
-            if ('models' in delivered) props.onCatalog(delivered);
-          }
+          if (result.ok) props.onCatalog(UsageModelPriceCatalogSchema.parse(result.result));
           setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)
             ? 'idle'
             : { failureMessage: resolveActionExecutionFailureMessage(result, fallback) ?? fallback });

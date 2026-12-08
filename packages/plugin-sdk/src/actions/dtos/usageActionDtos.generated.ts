@@ -35,9 +35,11 @@ export type UsageActionInputById = {
     };
     readonly "usage.prices.get": {
         modelIds?: string[] | undefined;
+        includeCatalog?: true | undefined;
     };
     readonly "usage.prices.refresh": {
         modelIds?: string[] | undefined;
+        includeCatalog?: true | undefined;
     };
     readonly "usage.sources.importCoverage": {
         sources?: string[] | undefined;

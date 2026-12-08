@@ -484,6 +484,30 @@ describe('Usage settings UI Action admission', () => {
         expect(screen.getTextContent()).toContain('15');
         await screen.unmount();
     });
+    it('offers newly fetched model tariffs as mapping targets after Refresh', async () => {
+        const newTarget = 'qa-newly-priced-mapping-target';
+        let refreshes = 0;
+        harness.answer(serverId, 'POST /v1/account/usage/prices/refresh', { select: () => {
+            refreshes++;
+            return { body: { v: 1, models: {
+                [newTarget]: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 },
+            }, provenance: { source: 'litellm', origin: 'fetched', asOfMs: 100, revision: 'refreshed', fetchStatus: 'ready' } } };
+        } });
+        const { slice } = priceSlice();
+        const beforeRefresh = { ...slice, accounting: { ...slice.accounting,
+            priceCatalog: { ...bundledUsageModelPriceCatalog, models: {} },
+        } };
+        const screen = await renderScreen(<UsageModelPricesEditor slice={beforeRefresh} serverId={serverId} testID="prices" />);
+        await screen.pressByTestIdAsync('prices.model.qa-private-model.set');
+        const mapping = () => screen.findByTestId('prices.model.qa-private-model.map');
+        expect(mapping()?.props.accessibilityState?.disabled).toBe(true);
+        await screen.pressByTestIdAsync('prices.provenance.refresh');
+        await waitForHomeGovernance(() => {
+            expect(refreshes).toBe(1);
+            expect(mapping()?.props.accessibilityState?.disabled).toBe(false);
+        });
+        await screen.unmount();
+    });
     it('shows the typed refusal when the Home denies model-price Refresh', async () => {
         harness.answer(serverId, 'POST /v1/account/usage/prices/refresh', {
             status: 403, body: { error: 'credential_scope_denied' },

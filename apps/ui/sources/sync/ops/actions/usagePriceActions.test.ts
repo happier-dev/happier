@@ -15,6 +15,7 @@ let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
 const catalog = { v: 1, models: { reference: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
     provenance: { source: 'litellm', origin: 'bundled', asOfMs: 100, revision: 'test', fetchStatus: 'ready' } };
+const summary = { v: 1, modelCount: 1, provenance: catalog.provenance };
 
 describe('Usage model prices through captured UI Account Actions', () => {
     it('shares price acquisition across independent Action callers without sharing their cancellation', async () => {
@@ -33,7 +34,7 @@ describe('Usage model prices through captured UI Account Actions', () => {
         const abort = new AbortController();
         const departed = executor.execute('usage.prices.get', {}, { ...caller, signal: abort.signal });
         void departed.catch(() => {});
-        const live = executor.execute('usage.prices.get', {}, caller);
+        const live = executor.execute('usage.prices.get', { includeCatalog: true }, caller);
         const requests = () => home!.requests.filter(request => request.path === '/v1/account/usage/prices');
         try {
             await vi.waitFor(() => expect(requests().length).toBeGreaterThan(0));
@@ -43,7 +44,7 @@ describe('Usage model prices through captured UI Account Actions', () => {
             held.resolve();
             await expect(departed).rejects.toMatchObject({ name: 'AbortError' });
             expect(await live).toMatchObject({ ok: true, result: catalog });
-            expect(await executor.execute('usage.prices.get', {}, caller)).toMatchObject({ ok: true, result: catalog });
+            expect(await executor.execute('usage.prices.get', {}, caller)).toEqual({ ok: true, result: summary });
             expect(requests()).toHaveLength(2);
         } finally { held.resolve(); await Promise.allSettled([departed, live]); }
     });
@@ -85,15 +86,15 @@ describe('Usage model prices through captured UI Account Actions', () => {
         const account = captureUiUsageQueryAccountContext(credentials);
         if (!account) throw new Error('Expected admitted Account');
         const executor = createDefaultActionExecutor();
-        expect(await executor.execute('usage.prices.get', {}, caller)).toMatchObject({ ok: true, result: catalog });
+        expect(await executor.execute('usage.prices.get', {}, caller)).toEqual({ ok: true, result: summary });
         const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [normalizeUsageQuery({})] }) });
         const release = entry.subscribe(() => {}, true);
         const read = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!;
         try {
             await entry.refresh();
             expect(read().costFactTotals?.find(fact => fact.kind === 'api_equivalent')?.amountUsd).toBe(4);
-            expect(await executor.execute('usage.prices.refresh', {}, caller)).toMatchObject({ ok: true,
-                result: { provenance: { revision: 'refreshed' } } });
+            const delivered = await executor.execute('usage.prices.refresh', { includeCatalog: true }, caller);
+            expect(delivered.ok ? delivered.result : delivered).toEqual(currentCatalog());
             await expect.poll(() => read().costFactTotals?.find(fact => fact.kind === 'api_equivalent')?.amountUsd).toBe(8);
             expect(read().accounting?.totals.cost).toMatchObject(cost);
             denied = true;

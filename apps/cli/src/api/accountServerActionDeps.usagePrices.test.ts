@@ -43,9 +43,9 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
       serverHttpBaseUrl: 'http://usage.test', isCredentialCurrent: () => current }) });
     const initial = await executor.execute('usage.prices.get', {}, { surface: 'mcp', serverId: 'home' });
     expect(initial, JSON.stringify(initial))
-      .toMatchObject({ ok: true, result: { provenance: catalog.provenance } });
+      .toEqual({ ok: true, result: { v: 1, modelCount: 1, provenance: catalog.provenance } });
     expect(await executor.execute('usage.prices.refresh', {}, { surface: 'cli', serverId: 'home', authority: 'present_user' }))
-      .toMatchObject({ ok: true, result: { provenance: { revision: 'refreshed' } } });
+      .toEqual({ ok: true, result: { v: 1, modelCount: 1, provenance: { ...catalog.provenance, revision: 'refreshed' } } });
     denied = true;
     expect(await executor.execute('usage.prices.get', {}, { surface: 'mcp', serverId: 'home' })).toMatchObject({ ok: false });
     denied = false; retireOnRead = true;
