@@ -18,6 +18,11 @@ import {
     type PluginAccountCollectionContributionV1,
 } from '@happier-dev/protocol';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import {
+    computePluginUiArtifactFileSetSha256DigestV1,
+    computePluginUiArtifactSha256DigestV1,
+    PluginUiArtifactsManifestV2Schema,
+} from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
 import type { StoredCredentials } from '@/persistence';
 
@@ -29,6 +34,10 @@ import { resolvePluginContributes } from '@/plugins/projection/registry/resolveP
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createBundledPluginPublicationFsFixture } from '@/plugins/projection/registry/builtIn/locators.testkit';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+import {
+    collectResolvedGeneratedReactNativeCollectionMigrationArtifactOwners,
+    findGeneratedReactNativeCollectionMigrationsModule,
+} from '../projection/registry/ui/generatedUiArtifactOwners';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
 import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/sourceModule';
 import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
@@ -39,7 +48,11 @@ import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRu
 const pluginId = 'acme.collection-candidate';
 const collectionId = 'tasks';
 const targetVersion = '2.0.0';
-const currentArtifactDigest = PluginUiArtifactDigestV1Schema.parse(`sha256:${'a'.repeat(64)}`);
+const migrationArtifact = { artifactId: 'candidate-migrations-artifact', exportName: 'collectionMigrations' };
+const migrationArtifactEntry = `react-native/${migrationArtifact.artifactId}/entry.cjs.bundle`;
+const migrationArtifactBytes = Buffer.from('exports.collectionMigrations = {};');
+const artifactFiles = [{ relativePath: migrationArtifactEntry, bytes: migrationArtifactBytes }];
+const currentArtifactDigest = computePluginUiArtifactFileSetSha256DigestV1(artifactFiles);
 const forgedArtifactDigest = PluginUiArtifactDigestV1Schema.parse(`sha256:${'b'.repeat(64)}`);
 const moduleLoadMarker = '__happier_collection_candidate_module_loads__';
 
@@ -65,6 +78,7 @@ const sourceCollection: PluginAccountCollectionContributionV1 = {
 
 const targetCollection = Object.freeze({
     id: collectionId,
+    migrationArtifact,
     schemaVersion: 2,
     readableSchemaVersions: [1],
     schema: {
@@ -131,7 +145,7 @@ async function seedCandidateFixture(input: Readonly<{
         displayName: 'Candidate preparation fixture',
         engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
-        entrypoints: { daemon: './daemon.mjs', ...(input.readCollection ? { development: './daemon.mjs' } : {}) },
+        entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
         hostAccess: { required: input.readCollection ? [{ id: 'account-state', capability: 'storage.account', reason: 'Read retained tasks.', scope: { enabled: true } }] : [], optional: [] },
         contributes: {
             actions: [{
@@ -155,43 +169,34 @@ async function seedCandidateFixture(input: Readonly<{
             },
         },
     };
-    const artifactManifest = {
-        version: 1,
+    const artifactManifest = PluginUiArtifactsManifestV2Schema.parse({
+        version: 2,
         entries: [{
-            contributionId: 'candidate-migrations-artifact',
+            artifactId: migrationArtifact.artifactId,
             tier: 'reactNative',
-            platform: 'ios',
-            entry: 'react-native/candidate/ios.bundle',
+            entry: migrationArtifactEntry,
             files: [{
-                relativePath: 'react-native/candidate/ios.bundle',
-                digest: currentArtifactDigest,
-                byteSize: 1,
+                relativePath: migrationArtifactEntry,
+                digest: computePluginUiArtifactSha256DigestV1(migrationArtifactBytes),
+                byteSize: migrationArtifactBytes.length,
             }],
             digest: currentArtifactDigest,
-            builtWith: { bundler: 'repack', version: '5.2.5' },
-            repack: {
-                containerName: 'candidate_migrations',
-                modulePath: './renderSurface',
-                exportName: 'renderSurface',
-            },
-            collectionMigrations: {
-                containerName: 'candidate_migrations',
-                modulePath: './renderSurface',
-                exportName: 'collectionMigrations',
-            },
-            hostUiApiVersion: '1.0.0',
-            compat: { react: '19.2.0', reactNative: '0.83.4' },
+            builtWith: { bundler: 'esbuild', version: '0.27.2' },
+            executable: { exports: [migrationArtifact.exportName, 'renderSurface'] },
+            hostUiApiRange: '^1.0.0',
         }],
-    };
+    });
     await mkdir(join(input.pluginRoot, '.happier-plugin'), { recursive: true });
-    await mkdir(join(input.pluginRoot, 'dist', 'happier-plugin-ui'), { recursive: true });
+    const artifactRoot = join(input.pluginRoot, 'dist', 'happier-plugin-ui');
+    await mkdir(join(artifactRoot, 'react-native', migrationArtifact.artifactId), { recursive: true });
+    await writeFile(join(artifactRoot, migrationArtifactEntry), migrationArtifactBytes);
     await writeFile(
         join(input.pluginRoot, '.happier-plugin', 'plugin.json'),
         JSON.stringify(manifest),
         'utf8',
     );
     await writeFile(
-        join(input.pluginRoot, 'dist', 'happier-plugin-ui', 'ui-artifacts.json'),
+        join(artifactRoot, 'ui-artifacts.json'),
         JSON.stringify(artifactManifest),
         'utf8',
     );
@@ -219,6 +224,27 @@ async function seedCandidateFixture(input: Readonly<{
         pluginId,
         manifestVersion: targetVersion,
     });
+}
+
+async function prepareFixtureDevelopmentGraph(happyHomeDir: string, pluginRoot: string) {
+    const contributes = await resolvePluginContributes({ happyHomeDir, existingAgentIds: new Set() });
+    const target = contributes.activationTargets?.find((entry) => entry.pluginId === pluginId);
+    if (!target?.daemonEntryPath) throw new Error('Expected the fixture daemon entry');
+    const sourceRoot = target.sourceSpec?.resolvedPath ?? pluginRoot;
+    if (typeof sourceRoot !== 'string') throw new Error('Expected the resolved fixture source root');
+    const physicalSource = await resolveLocalPathPluginSource({ locator: sourceRoot });
+    if (!physicalSource.ok) throw new Error('Expected the physical fixture source');
+    const authority = bindPluginRuntimeSourceAuthority({
+        custody: { kind: 'development', registeredRootId: physicalSource.pluginRootPath },
+        resolvedRoot: physicalSource.pluginRootPath,
+        observedRevision: 1,
+    });
+    if (authority.kind !== 'development') throw new Error('Expected development source custody');
+    const { graph } = await evaluateManifestPluginDevelopmentCandidate({ source: physicalSource, sourceAuthority: authority });
+    return {
+        contributes: createResolvedContributionRegistry(contributes),
+        preparedDevelopmentActivationGraphsByPluginId: new Map([[pluginId, graph]]),
+    };
 }
 
 describe('Collection candidate preparation runtime owner', () => {
@@ -340,28 +366,12 @@ describe('Collection candidate preparation runtime owner', () => {
         const requests: string[] = [];
         try {
             await seedCandidateFixture({ happyHomeDir, pluginRoot, readCollection: true });
-            const contributes = await resolvePluginContributes({ happyHomeDir, existingAgentIds: new Set() });
-            const target = contributes.activationTargets?.find((entry) => entry.pluginId === pluginId);
-            if (!target?.daemonEntryPath) throw new Error('Expected the fixture daemon entry');
-            const sourceRoot = target.sourceSpec?.resolvedPath ?? pluginRoot;
-            if (typeof sourceRoot !== 'string') throw new Error('Expected the resolved fixture source root');
-            const physicalSource = await resolveLocalPathPluginSource({ locator: sourceRoot });
-            if (!physicalSource.ok) throw new Error('Expected the physical fixture source');
-            // The process-boundary fixture admits a real evaluated development graph,
-            // not a callback/loader replacement or an unaccepted devWatch flag.
-            const authority = bindPluginRuntimeSourceAuthority({
-                custody: { kind: 'development', registeredRootId: physicalSource.pluginRootPath },
-                resolvedRoot: physicalSource.pluginRootPath,
-                observedRevision: 1,
-            });
-            if (authority.kind !== 'development') throw new Error('Expected development source custody');
-            const development = await evaluateManifestPluginDevelopmentCandidate({ source: physicalSource, sourceAuthority: authority });
+            const development = await prepareFixtureDevelopmentGraph(happyHomeDir, pluginRoot);
             const dependencies = accountStorageDependencies([]);
             const openActionRuntime = (scopeKey = dependencies.resolveAccountScopeKey!(),
                 baseUrl = dependencies.resolveBaseUrl!()) => resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir, pluginIds: [pluginId],
-                contributes: createResolvedContributionRegistry(contributes),
-                preparedDevelopmentActivationGraphsByPluginId: new Map([[pluginId, development.graph]]),
+                ...development,
                 resolveCurrentMachineId: () => 'candidate-machine',
                 resolveCurrentMachineExecutionOriginContext: async () => ({
                     serverIdentityId: 'srv_candidate_fixture',
@@ -439,23 +449,51 @@ describe('Collection candidate preparation runtime owner', () => {
 
         try {
             await seedCandidateFixture({ happyHomeDir, pluginRoot });
+            const development = await prepareFixtureDevelopmentGraph(happyHomeDir, pluginRoot);
+            const [writable] = normalizePluginAccountCollectionContractsV1({
+                pluginId,
+                contributions: [targetCollection],
+            });
+            if (!writable) throw new Error('Expected the declared fixture Collection');
+            const dependencies = accountStorageDependencies(postCalls);
+            let admitted = false;
             runtime = await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir,
                 pluginIds: [pluginId],
+                ...development,
                 resolveCurrentMachineId: () => 'candidate-machine',
                 resolveCurrentMachineExecutionOriginContext: async () => ({
                     serverIdentityId: 'srv_candidate_fixture',
                     machineId: 'candidate-machine',
                 }),
-                accountStorageDependencies: accountStorageDependencies(postCalls),
+                accountStorageDependencies: {
+                    ...dependencies,
+                    http: {
+                        ...dependencies.http!,
+                        async post(url, body) {
+                            if (admitted || !url.endsWith('/collection-writers/claim')) {
+                                return await dependencies.http!.post(url, body);
+                            }
+                            return { status: 200, data: { intent: { pluginId, desiredVersion: null, enabled: true,
+                                offlineUiHosting: 'disabled', writableCollections: [ref(writable)], revision: '1' },
+                                ...(JSON.parse(body).prepare ? { preparation: [] } : {}) } };
+                        },
+                    },
+                },
             });
             await expect(runtime.activateContributionsOnDemand([{
                 pluginId,
                 family: 'actions',
                 localId: 'candidate-action',
             }])).resolves.toEqual([expect.objectContaining({ pluginId, diagnostics: [] })]);
-            postCalls.length = 0;
+            admitted = true;
             Reflect.set(globalThis, moduleLoadMarker, 0);
+
+            const owner = collectResolvedGeneratedReactNativeCollectionMigrationArtifactOwners(runtime.contributes)
+                .find((entry) => entry.pluginId === pluginId && entry.pluginVersion === targetVersion);
+            if (!owner) throw new Error('Expected the current Collection migration artifact owner');
+            expect(findGeneratedReactNativeCollectionMigrationsModule({ owner, platform: 'web' }).entry?.digest)
+                .toBe(currentArtifactDigest);
 
             const sourceContract = normalizePluginAccountCollectionContractsV1({
                 pluginId,
