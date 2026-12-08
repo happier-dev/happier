@@ -106,13 +106,11 @@ export async function connectDatabasePrivately(input: Readonly<{
     const fields = { connectionId, ownerAccountId, label, savedSecretRef, agentAccess,
         projectKey: scope.projectKey, originScope: scope, placement: 'machine' } as const;
     const connectionString = await services.secrets.readSavedSecret(savedSecretRef, { signal });
-    const connection = await openDatabaseConnection({ connectionString, access: 'read', signal, databaseEngines: services.databaseEngines,
-        async onSelectedEngine(engine) {
-            await collection.put({ ...fields, engine }, { expectedRevision: stored?.revision ?? 'absent', signal });
-        },
-    });
+    const connection = await openDatabaseConnection({ connectionString, access: 'read', signal, databaseEngines: services.databaseEngines });
     try {
-        return { ...fields, engine: connection.engine };
+        const record = { ...fields, engine: connection.engine };
+        await collection.put(record, { expectedRevision: stored?.revision ?? 'absent', signal });
+        return record;
     } finally {
         try { await connection.close(); }
         catch (error) {

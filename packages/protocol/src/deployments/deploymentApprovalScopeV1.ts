@@ -3,12 +3,12 @@ import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actions/actio
 import { readActionFailureEnvelope } from '../actions/executor/actionFailureEnvelope.js';
 import { artifactSavedByFromActionContextV1 } from '../artifacts/artifactBinaryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, isDatabaseActionIdV1, isTelemetryCollectorDestructiveActionV1, type DatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
-import { databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isDatabaseActionIdV1, isTelemetryCollectorDestructiveActionV1, type DatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
+import { databaseActionOperationClass, isSavedDatabaseQueryReadActionV1 } from '../actions/databaseActionMetadata.js';
 import { readDeploymentDatabaseReadAccessSetupV1, readDeploymentTelemetryEnvironmentAddressV1, readDeploymentTelemetryEnvironmentSourceV1 } from './deploymentReadAdmissionV1.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDelegatedActionRequesterV1 } from '../actions/delegatedRequesterV1.js';
-import { DatabaseTargetV1Schema, SavedDatabaseQueryRefV1Schema } from '../databases/databaseTargetIdentityV1.js';
+import { DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { DatabaseAgentLevelV1 } from './deploymentEnvironmentDeployerV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -145,12 +145,6 @@ function isWorktreeCaptureClear(actionId: string, input: unknown): boolean {
 type DatabaseTargetV1 = z.infer<typeof DatabaseTargetV1Schema>;
 export type DatabaseMachineLocalTargetV1 = Extract<DatabaseTargetV1, Readonly<{ kind: 'worktree' | 'connection' }>>;
 
-function isSavedDatabaseQueryRead(actionId: DatabaseActionIdV1, input: unknown): boolean {
-  if (actionId !== DATABASE_STATEMENT_RUN_ACTION_ID_V1) return false;
-  const { mode, target, savedQuery } = readRecord(input);
-  return mode === 'read' && target === undefined && SavedDatabaseQueryRefV1Schema.safeParse(savedQuery).success;
-}
-
 function readMachineLocalDatabaseTarget(input: unknown): DatabaseMachineLocalTargetV1 | null {
   const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target);
   return target.success && (target.data.kind === 'worktree' || target.data.kind === 'connection') ? target.data : null;
@@ -168,7 +162,7 @@ export function withMachineLocalDatabaseAgentLevelV1(
 ): NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']> {
   return async args => {
     if (!isDatabaseActionIdV1(args.actionId)) return await resolveEnvironment(args);
-    if (isWorktreeCaptureClear(args.actionId, args.input) || isSavedDatabaseQueryRead(args.actionId, args.input)) return { scope: null };
+    if (isWorktreeCaptureClear(args.actionId, args.input) || isSavedDatabaseQueryReadActionV1(args.actionId, args.input)) return { scope: null };
     const target = readMachineLocalDatabaseTarget(args.input);
     if (!target) return await resolveEnvironment(args);
     if (databaseActionOperationClass(args.actionId, args.input) === 'read') return { scope: null };
@@ -203,7 +197,7 @@ async function resolveCollectorClearApprovalScope(read: NonNullable<ActionExecut
 /** A database Action names its Environment inside its target; Machine-local databases have no Environment scope. */
 async function resolveDatabaseTargetApprovalScope(read: NonNullable<ActionExecutorDeps['deploymentAction']>, actionId: DatabaseActionIdV1, input: unknown,
   context: ActionExecutorContext): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> {
-  if (isSavedDatabaseQueryRead(actionId, input)) return { scope: null };
+  if (isSavedDatabaseQueryReadActionV1(actionId, input)) return { scope: null };
   const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target);
   if (!target.success) return failure('invalid_parameters');
   if (target.data.kind !== 'deployment_service' && target.data.kind !== 'managed_deployment') return { scope: null };

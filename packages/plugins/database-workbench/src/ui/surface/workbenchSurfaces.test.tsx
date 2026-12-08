@@ -29,6 +29,7 @@ import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_A
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
+import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../../resources.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
@@ -3643,11 +3644,30 @@ describe('Database workbench surfaces', () => {
     const target = { ...scope, source: { kind: 'sqlite_file' as const, path } };
     const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'sqlite', label: path, origin: { label: path } };
     const describe = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
+    const daemon = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: {
+      storage: createMemoryDaemonStorageFixture().storage,
+      worktreeEnvironment: {
+        async resolveExistingFile() { return undefined; },
+        async readDotenv() { return undefined; },
+        async listDotenv() { return undefined; },
+      },
+    } });
     let denied = true;
     const dispatch = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
       expect(request).toMatchObject({ action: describe, input: { operation: 'describe', target } });
-      if (denied) return { ok: true, result: { ok: false, status: 'failed', code: 'database_file_unavailable',
-        cause: { source: 'engine', code: 'SQLITE_CANTOPEN', message: 'SQLite could not open the database file.' } } };
+      if (denied) {
+        try {
+          await daemon.invokeAction(describe, request.input ?? null, { requesterAccount: { accountId: scope.accountId },
+            chosenMachine: { machineId: selected.placement.machineId, installationId: scope.installationId },
+            authority: 'present_user', agentCaller: false });
+        } catch (error) {
+          if (!isPluginError(error)) throw error;
+          return PluginUiActionControlExecutionV1Schema.parse(projectNativeJsonValueForTransport(
+            projectContributedActionFailure({ errorCode: error.code, error: error.message, data: error.data }),
+          ));
+        }
+        throw new Error('Describe succeeded without an existing SQLite file');
+      }
       return { ok: true, result: projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor: selected }) };
     });
     const control = createPluginUiActionControlTestHost(dispatch);
@@ -3662,9 +3682,6 @@ describe('Database workbench surfaces', () => {
       if (request.input !== undefined) throw new PluginError({ code: 'plugin_surface_open_launch_input_unsupported' });
       navigations.push(route!.slice(`~run-on/${serverId}/${machineId}/${installationId}/`.length));
     };
-    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async ({ failure }) => ({
-      reason: failure.error ?? failure.errorCode, nextStep: null, technicalDetails: [],
-    }));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: container, mountNonce: 'selected-sqlite-file' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -3675,7 +3692,7 @@ describe('Database workbench surfaces', () => {
       }, container },
       target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction: daemonAnswers([]), actionControl: control.handler, openSurface, presentActionFailure },
+      handlers: { executeAction: daemonAnswers([]), actionControl: control.handler, openSurface },
     });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Connect a database' }));
@@ -3691,10 +3708,11 @@ describe('Database workbench surfaces', () => {
       });
       await act(async () => control.press('Open SQLite file'));
       await settle();
-      expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({
-        errorCode: 'database_file_unavailable', details: expect.objectContaining({ cause: { source: 'engine', code: 'SQLITE_CANTOPEN',
-          message: 'SQLite could not open the database file.' } }),
-      }) }));
+      const refusal = await dispatch.mock.results[0]?.value;
+      expect(refusal).toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
+      expect(await fixture.getByText('Happier couldn’t find or open that SQLite file in this checkout. Check the path or choose an existing file.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('database_target_unavailable');
       expect(navigations).toHaveLength(0);
       dispatch.mockClear();
       denied = false;
@@ -3722,7 +3740,10 @@ describe('Database workbench surfaces', () => {
       } finally {
         await page.dispose();
       }
-    } finally { await fixture.dispose(); }
+    } finally {
+      await fixture.dispose();
+      await daemon.dispose();
+    }
   });
 
   it.each(['servicesPanel', 'rightSidebarTab'] as const)('picks the SQLite file from the checkout on %s; a dismissal changes nothing and an unavailable checkout says why', async container => {

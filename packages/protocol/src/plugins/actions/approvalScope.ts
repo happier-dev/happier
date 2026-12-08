@@ -3,7 +3,7 @@ import { createHealthCheckSourceInstanceIdV1, HealthCheckSubjectV1Schema } from 
 import { readPluginAutomationSubjectKindV1, projectPluginAutomationSubjectsV1, type PluginAutomationSubjectKindDeclarationV1, type PluginAutomationSubjectProjectionReadV1 } from '../../automations/automationPluginSubjectV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { PluginActionApprovalScopeV2 } from './v2.js';
-import { readDatabaseActionAutomationMetadataV1 } from '../../actions/databaseActionMetadata.js';
+import { isSavedDatabaseQueryReadActionV1, readDatabaseActionAutomationMetadataV1 } from '../../actions/databaseActionMetadata.js';
 import type { DatabaseTargetV1 } from '../../databases/databaseTargetIdentityV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { readInputPath } from '../../inputs/inputPredicates.js';
@@ -38,6 +38,8 @@ export function projectPluginActionApprovalScopeV1(args: Readonly<{
 }>): PluginAutomationSubjectProjectionReadV1 {
   const database = args.actionId ? readDatabaseActionAutomationMetadataV1(args.actionId) : undefined;
   if (database) {
+    // Workbench resolves a saved revision and admits its connection during execution.
+    if (args.actionId && isSavedDatabaseQueryReadActionV1(args.actionId, args.input)) return { ok: true, subjects: [] };
     if (!args.serverId) return { ok: false, code: 'subject_kind_unavailable' };
     // The contributed host already admitted this Action's canonical input schema.
     const target = readInputPath(args.input, database.primarySubject.field) as DatabaseTargetV1;

@@ -122,7 +122,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 const file = await request.worktreeEnvironment?.resolveExistingFile?.({
                     workspace: target.workspace, projectKey: target.projectKey, path: source.path,
                 });
-                return file === undefined ? unavailable() : pathToFileURL(file).href;
+                if (file === undefined) throw new PluginError({ code: 'database_target_unavailable',
+                    message: 'Happier couldn’t find or open that SQLite file in this checkout. Check the path or choose an existing file.' });
+                return pathToFileURL(file).href;
             } };
         }
         if (source.kind === 'env_file') {

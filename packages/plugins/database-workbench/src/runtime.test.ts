@@ -1,5 +1,6 @@
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
+import { reserveEphemeralPort } from '../../../../apps/cli/src/testkit/http/portUtils.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -42,7 +43,7 @@ import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_I
 import { createDatabaseRuntime } from './runtime.js';
 import { createNativeFindingFixture } from './insights/nativeFixture.testkit.js';
 import { plugin as databasePlugin } from './manifest.js';
-import { databaseConnections } from './databaseConnections.js';
+import { databaseConnectionId, databaseConnections } from './databaseConnections.js';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID,
@@ -150,7 +151,9 @@ describe('semantic database Action runtime', () => {
         openSqliteDatabaseSync(path).close();
         const secretRef = 'private-connection-secret';
         const privateValue = pathToFileURL(path).toString();
-        const savedSecrets = new Map([[secretRef, privateValue]]);
+        const refusedRef = 'unreachable-connection-secret';
+        const refusedPort = await reserveEphemeralPort();
+        const savedSecrets = new Map([[secretRef, privateValue], [refusedRef, `postgresql://fixture@127.0.0.1:${refusedPort}/billing`]]);
         const { collection } = createWorkbenchAccountCollectionFixture({
             definition: databaseConnections, pluginId: databasePlugin.manifest.id,
         });
@@ -180,6 +183,14 @@ describe('semantic database Action runtime', () => {
         const connect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
         const remove = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
         try {
+            await expect.soft(kit.invokeAction(connect, {
+                scope, savedSecretRef: refusedRef, label: 'Unreachable database',
+            }, invocation)).rejects.toMatchObject({
+                code: 'database_target_unavailable',
+                message: expect.stringContaining('running and reachable'),
+            });
+            await expect.soft(collection.get(databaseConnectionId(scope, refusedRef))).resolves.toBeNull();
+
             const descriptor = DatabaseDescriptorV1Schema.parse(await kit.invokeAction(connect, {
                 scope, savedSecretRef: secretRef, label: 'Private database',
             }, invocation));

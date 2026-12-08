@@ -4,6 +4,8 @@ import { pluginActionDeclarationIsReadOnlyForInput } from '../plugins/actions/re
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import * as z from '../zodRuntimePolicy.js';
+import { SavedDatabaseQueryRefV1Schema } from '../databases/databaseTargetIdentityV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 
 const databaseReadAccessCreateApprovalFailureDetailsSchema = createStoredReadSchema(z.strictObject({
     savedSecretRef: SharedSavedSecretReferenceSelectionV1Schema.shape.ref,
@@ -254,6 +256,12 @@ export function readDatabaseActionMachineAdmissionV1(actionId: string): 'use' | 
     if (!database.isDatabaseActionIdV1(actionId)) return undefined;
     const declaration = databaseActionDeclarations[actionId];
     return 'machineAdmission' in declaration ? declaration.machineAdmission : undefined;
+}
+
+export function isSavedDatabaseQueryReadActionV1(actionId: string, input: unknown): boolean {
+    if (actionId !== database.DATABASE_STATEMENT_RUN_ACTION_ID_V1) return false;
+    const { mode, target, savedQuery } = readRecord(input);
+    return mode === 'read' && target === undefined && SavedDatabaseQueryRefV1Schema.safeParse(savedQuery).success;
 }
 
 /** Catalog and admitted invocation consume the same Database operand declaration. */
