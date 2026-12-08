@@ -27,7 +27,11 @@ it('F18b app-owned reference captures actual throws and rejections outside spans
     // Account persistence is the sole substituted boundary; writer/lifecycle stay real.
     const account = createInMemoryAccountCollection({ definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, pluginId: 'happier.telemetry' });
     const transitions: string[] = [];
-    const writer = createExceptionIssueWriter({ issues: account.collection, store: runtime.store, publish: async event => { transitions.push(event.phase); } });
+    const writer = createExceptionIssueWriter({
+        issues: account.collection,
+        store: runtime.store,
+        publicationBatch: () => async event => { transitions.push(event.phase); },
+    });
     const pending: Promise<void>[] = [];
     const token = 'private-fixture-collector-token';
     const assignments = createTelemetryAssignments();
@@ -75,7 +79,8 @@ it('F18b app-owned reference captures actual throws and rejections outside spans
         expect(groups).toHaveLength(3);
         const group = groups.find(value => value.type === 'TypeError')!;
         expect(group).toMatchObject({ serviceName: 'web', lastServiceVersion: 'build-41', count: 1 });
-        const occurrences = await runtime.store.exceptionOccurrences({ worktree: 'environment:production', fingerprint: group.fingerprint, limit: 10 });
+        const { items: occurrences } = await runtime.store.exceptionOccurrences({ worktree: 'environment:production', fingerprint: group.fingerprint, limit: 10 });
+        expect(occurrences).toHaveLength(1);
         expect(JSON.stringify(await runtime.store.detail('environment:production', occurrences[0]!.id,
             { fingerprint: group.fingerprint }))).toContain('app.min.js:1:');
         const stored = JSON.stringify(await sqlite.db.query('SELECT body FROM captureDetails'));
