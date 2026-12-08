@@ -1156,7 +1156,7 @@ exec "$TEST_FLOCK" "$@"
     }
     assert.equal(git('show', 'HEAD:selected.mjs'), selected);
     assert.match(await readFile(join(repo, 'selected.mjs'), 'utf8'), /other lane working bytes/u);
-    if (offQueue) assert.equal(output.match(/(?:publication )?local import closure:/gu)?.length, overlap ? 2 : 1, output);
+    if (offQueue || !overlap) assert.equal(output.match(/(?:publication )?local import closure:/gu)?.length, overlap ? 2 : 1, output);
     assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap ? 'admitted\nadmitted\n' : 'admitted\n');
   });
 }

@@ -869,10 +869,13 @@ plugin set.
 During preparation, a changed lockfile also gets a controller offline install
 check. Missing packages warn the publisher to refresh the controller pnpm store.
 A prepared packet may publish as soon as its expected parent matches the ref
-under the lock. A moved HEAD releases the lock and sends the packet back through
-admission to judge the new exact tree. Each publishing writer advances the ref
-with one compare-and-swap. A refused or unavailable check leaves its packet
-unpublished. Runtime entry loads continue in the post-commit report.
+under the lock. After a disjoint HEAD advance, the gate can reuse the tracked
+imports from preparation. An ordinary writer still checks the broader producer
+closure before taking the ref lock. Changes to recorded inputs can send the
+packet back through admission to judge the new exact tree. Each publishing
+writer advances the ref with one compare-and-swap. A refused or unavailable
+check leaves its packet unpublished. Runtime entry loads continue in the
+post-commit report.
 
 The Linux controller sends v0.3 packet preparation and deferred entry loads
 to nl3 through the exact Git tree worker. The worker's broker grants the

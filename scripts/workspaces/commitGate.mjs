@@ -77,6 +77,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
   const notes = [];
   let checkedFreshness = freshness ?? { inputs: [] };
   let publicationGate;
+  let importClosure;
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
   const importReads = observe ?? (reportDisjointInputs ? importObservation() : undefined);
@@ -106,7 +107,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
   }
   const syntax = await judge('syntax', () => commitSourceSyntax({ repo, base, tree }));
   if (syntax.findings.length) return refused('syntax', syntax.findings);
-  const imports = await judge('local import closure', () => commitLocalImportClosure({ repo, base, tree, readView, observe }));
+  const imports = await judge('local import closure', () => commitLocalImportClosure({ repo, base, tree, readView, observe: importReads }));
   if (imports.findings.length) return refused('local import closure', imports.findings);
   const cycles = await judge('import cycles', () => commitImportCycles({ repo, base, tree, cacheDir: join(cacheDir, 'import-cycles'), readView }));
   if (cycles.findings.length) return refused('eager import cycle through a changed module (a TDZ at load)', cycles.findings);
@@ -151,9 +152,11 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
       if (closure.findings.length) publicationGate = refused('producer closure', closure.findings);
       await judge('import reuse inputs', () => observeCommitImportClosure({ paths, view: readView(tree) }));
     }
+    if (observe || reportFreshnessInputs) importClosure = serializeImportObservation(importReads);
   }
 
-  return { verdict: 'pass', check: null, findings: [], notes, ...checkedFreshness, publicationGate };
+  return { verdict: 'pass', check: null, findings: [], notes, ...checkedFreshness, publicationGate, importClosure,
+    producerClosureChecked: Boolean(observe) };
 }
 
 async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs }) {
@@ -277,7 +280,7 @@ function composePacketAgainstHead({ git, head, packet, replayScratchRoot, exactT
 }
 
 async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshness, reuse, refreshFreshness,
-  reportDisjointInputs }) {
+  reportDisjointInputs, reuseLocalImports }) {
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
@@ -306,7 +309,7 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   }
   if (readView) {
     const guards = [
-      ['local import closure', () => commitLocalImportClosure({ ...basis, readView, observe })],
+      ...(!reuseLocalImports ? [['local import closure', () => commitLocalImportClosure({ ...basis, readView, observe })]] : []),
       ['producer closure', () => commitProducerClosure({ ...basis, readView, observe })],
       ['plugin import boundary', () => commitExtensionBoundaries(basis)],
     ];
@@ -321,7 +324,8 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   const gate = await runFastCommitGate({ ...basis, observe, freshness, reportDisjointInputs });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
   return gate.verdict === 'pass'
-    ? { inputs: gate.inputs, publicationGate: gate.publicationGate, inheritedManifestDrift: gate.inheritedManifestDrift }
+    ? { inputs: gate.inputs, publicationGate: gate.publicationGate, inheritedManifestDrift: gate.inheritedManifestDrift,
+      importClosure: gate.importClosure, producerClosureChecked: gate.producerClosureChecked }
     : { gate };
 }
 
@@ -606,8 +610,11 @@ async function prepareWorkerPacket(repo) {
   emit(PREPARED_PACKET, result);
 }
 
-const importObservation = () => ({
-  files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set(),
+const importObservation = previous => ({
+  files: new Set(previous?.files),
+  missingDirectories: new Set(previous?.missingDirectories),
+  workingSources: new Map(previous?.workingSources),
+  reverseTerms: new Set(previous?.reverseTerms),
 });
 const serializeImportObservation = observe => Object.fromEntries(Object.entries(observe).map(([name, value]) =>
   [name, typeof value === 'boolean' ? value : [...value]]));
@@ -647,7 +654,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   const intervening = commitChangedPaths({ repo, base: prepared.head, tree: head });
   const paths = commitChangedPaths({ repo, base: prepared.head, tree: prepared.tree });
   const selected = new Set(paths.map(({ path }) => path));
-  if (fastOnly && packet.base !== prepared.head) {
+  if (prepared.importClosure && packet.base !== prepared.head) {
     // A frozen path that was already present can reappear when replayed after
     // a later removal. Its import verdict was not part of this preparation.
     for (const { path } of commitChangedPaths({ repo, base: packet.base, tree: packet.tree })) selected.add(path);
@@ -663,7 +670,12 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
     || (sourcePacket || dependencyPacket || prepared.inputs.length) && DEPENDENCY_INPUT.test(path)
     || sourcePacket && RESOLUTION_INPUT.test(path)
     || resolutionPacket && COMMIT_SOURCE_PATH.test(path))) return;
-  if (fastOnly && (!prepared.importClosure || !reuseCommitImportClosure({ repo, head, intervening, previous: prepared.importClosure }))) return;
+  const reuseLocalImports = prepared.importClosure
+    && reuseCommitImportClosure({ repo, head, intervening, previous: prepared.importClosure });
+  // Ordinary preparation records the local proof. Its first moved-parent
+  // check still needs the broader producer verdict, outside the ref lock.
+  const reuseProducerClosure = reuseLocalImports && (!sourcePacket || prepared.producerClosureChecked);
+  if (fastOnly && !reuseProducerClosure) return;
 
   const applyAt = performance.now();
   const exact = prepared.generated
@@ -673,22 +685,22 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   timing.applyMs += performance.now() - applyAt;
   const checkAt = performance.now();
   try {
-    if (fastOnly) {
+    if (reuseProducerClosure) {
       const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, reuse: prepared, refreshFreshness });
       if (result.gate || result.priorityExpired) return { head, ...result };
       console.error(refreshFreshness ? 'commit gate: reused import checks after refreshing generated outputs'
         : 'commit gate: reused preparation after disjoint ref advance');
-      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, generated: prepared.generated, message: prepared.message, inheritedManifestDrift: result.inheritedManifestDrift, reused: true };
+      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, producerClosureChecked: prepared.producerClosureChecked, generated: prepared.generated, message: prepared.message, inheritedManifestDrift: result.inheritedManifestDrift, reused: true };
     }
-    const observe = importObservation();
+    const observe = importObservation(reuseLocalImports ? prepared.importClosure : undefined);
     const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
-    if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
-    const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe });
-    observeCommitImportClosure({ paths, view: readView(exact.tree) });
+    if (!reuseLocalImports && commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
+    const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, reuseLocalImports });
+    if (!reuseLocalImports) observeCommitImportClosure({ paths, view: readView(exact.tree) });
     const importClosure = serializeImportObservation(observe);
     if (result.gate || result.priorityExpired) return { head, importClosure, ...result };
     console.error('commit gate: reused preparation after disjoint ref advance');
-    return { head, tree: exact.tree, inputs: prepared.inputs, importClosure, generated: prepared.generated,
+    return { head, tree: exact.tree, inputs: prepared.inputs, importClosure, producerClosureChecked: true, generated: prepared.generated,
       message: prepared.message, inheritedManifestDrift: prepared.inheritedManifestDrift, reused: true };
   } finally { timing.recheckMs += performance.now() - checkAt; }
 }
@@ -730,10 +742,9 @@ async function preparePacket({ repo, ref, head: requestedHead, packet, message, 
       }));
       const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness,
         reportDisjointInputs: reportInputs });
-      const importClosure = observe && serializeImportObservation(observe);
       const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
       if (result.inputs && exact.generated) result.inputs = [...new Set([...generationInputs, ...result.inputs])];
-      return { head, tree: exact.tree, timing, importClosure, generated: exact.generated, message: regeneratedMessage, ...result };
+      return { head, tree: exact.tree, timing, generated: exact.generated, message: regeneratedMessage, ...result };
     } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
     return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { head, timing, unavailable: error.message, compilerUnavailable: error.compilerUnavailable };
