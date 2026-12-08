@@ -49,6 +49,35 @@ describe('plan retention through the production sweep', () => {
     }, 120_000);
     afterAll(async () => { await close?.(); });
 
+    it('expires Cloud Free tool output only after the rollout start and the Account notice window', async () => {
+        const cloudEnv = {
+            ...env,
+            HAPPIER_PLANS__CONFIG: 'cloud',
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '7',
+        };
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const [expired, kept] = await Promise.all([35, 29].map((age, index) => db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: index + 1, content, createdAt: daysAgo(age), toolOutputBytes: bytes,
+        } })));
+        const readExpiry = (id: string) => db.sessionMessage.findUniqueOrThrow({ where: { id }, select: { toolOutputExpiredAfterDays: true } });
+        const policy = readRetentionPolicyFromEnv(cloudEnv);
+        const sweep = (at: Date) => runRetentionSweep({ policy, env: cloudEnv, now: at });
+
+        await sweep(daysAgo(2));
+        expect(await readExpiry(expired!.id)).toEqual({ toolOutputExpiredAfterDays: null });
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'remove_cloud_copy', startsAt: policy.startsAt!, noticeDays: 30, retentionDays: 60,
+        }, account.id, daysAgo(29));
+        await sweep(now);
+        expect(await readExpiry(expired!.id)).toEqual({ toolOutputExpiredAfterDays: null });
+        await sweep(daysAgo(-1));
+        expect(await readExpiry(expired!.id)).toEqual({ toolOutputExpiredAfterDays: 30 });
+        expect(await readExpiry(kept!.id)).toEqual({ toolOutputExpiredAfterDays: null });
+    });
+
     it('keeps pinned main history, prunes its sidechain and expires each tier independently', async () => {
         const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });
         const rows = [];

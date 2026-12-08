@@ -1,19 +1,27 @@
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { retainByAccountTier } from '@/app/retention/runtime/retentionTierBatches';
+import { isSessionRetentionEnforcing, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
+import { readElapsedSessionRetentionNoticeAccounts, resolveSessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 import type { LimitTable } from '@/app/plans/accountLimits';
 import { expireSessionMessageToolOutputAtRevision } from '@/app/session/sessionMessageRevisionWrite';
 import { db } from '@/storage/db';
 
 export function createSessionToolOutputRetentionRule(table?: LimitTable): RetentionRule {
     const id = 'toolOutputs';
+    const cloud = table?.ok === true && table.cloudCatalog;
     return retainByAccountTier(id, 'toolOutputRetentionDays', table, policy => {
         const domain = resolveEffectiveRetentionDomains(policy).toolOutputs;
         return domain.mode === 'delete_older_than' ? domain.days : null;
-    }, ({ days, sessionWhere }) => {
+    }, ({ days, sessionRetentionDays, sessionWhere }) => {
         let afterId: string | undefined;
-        return async ({ batchSize, maxCandidatesPerRulePerRun, shouldContinue, dryRun, now }) => {
-            const cutoff = new Date(now.getTime() - days * 86_400_000);
+        return async ({ policy, batchSize, maxCandidatesPerRulePerRun, shouldContinue, dryRun, now }) => {
+            const preview = dryRun || (cloud && !isSessionRetentionEnforcing(policy, now));
+            const notice = cloud && sessionRetentionDays != null
+                ? resolveSessionRetentionNoticeIdentity(policy, sessionRetentionDays)
+                : null;
+            if (cloud && !preview && !notice) return { id, deleted: 0, hasMore: false };
+            const cutoff = new Date(now.getTime() - days * RETENTION_DAY_MS);
             const take = Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize);
             const rows = await db.sessionMessage.findMany({
                 where: {
@@ -25,14 +33,21 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
                 },
                 orderBy: { id: 'asc' },
                 take,
-                select: { id: true, sessionId: true, seq: true, rowRevision: true, updatedAt: true },
+                select: {
+                    id: true, sessionId: true, seq: true, rowRevision: true, updatedAt: true,
+                    session: cloud && !preview ? { select: { accountId: true } } : false,
+                },
             });
+            const elapsedNoticeAccounts = notice && !preview
+                ? await readElapsedSessionRetentionNoticeAccounts(notice, [...new Set(rows.map(row => row.session.accountId))], now)
+                : null;
 
             let examined = 0;
             let deleted = 0;
             for (const row of rows) {
                 if (shouldContinue?.() === false) break;
-                if (dryRun || await expireSessionMessageToolOutputAtRevision({ ...row, cutoff, now, days, sessionWhere })) {
+                if (preview || ((!elapsedNoticeAccounts || elapsedNoticeAccounts.has(row.session.accountId))
+                    && await expireSessionMessageToolOutputAtRevision({ ...row, cutoff, now, days, sessionWhere }))) {
                     deleted += 1;
                 }
                 afterId = row.id;

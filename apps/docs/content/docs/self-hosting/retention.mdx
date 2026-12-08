@@ -75,6 +75,10 @@ messages and tool metadata in place. Pins protect the main transcript from inact
 Subagent transcripts and detached outputs age out on their own schedules, including in pinned sessions.
 Named plans can set each of the three periods independently.
 
+In the 0.3 Happier Cloud rollout, the plan catalog sets the tool output periods.
+The retention sweep starts expiring tool output only once the rollout start date
+and the account's retention notice window have both passed.
+
 ## Review retention (0.3 development)
 
 Reviews default to `keep_forever`. To expire completed Review history, configure the existing

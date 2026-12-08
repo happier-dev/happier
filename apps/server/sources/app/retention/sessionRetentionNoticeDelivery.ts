@@ -1,6 +1,6 @@
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
-import type { InactiveSessionRetentionPolicy } from './config/retentionPolicyTypes';
+import type { InactiveSessionRetentionPolicy, RetentionPolicy } from './config/retentionPolicyTypes';
 import { RETENTION_DAY_MS } from './retentionNotice';
 
 export type SessionRetentionNoticeIdentity = Readonly<{
@@ -11,6 +11,15 @@ export type SessionRetentionNoticeIdentity = Readonly<{
 }>;
 
 const KEY_PREFIX = 'retention.session-notice.v1:';
+
+export function resolveSessionRetentionNoticeIdentity(
+    policy: RetentionPolicy,
+    retentionDays: number,
+): SessionRetentionNoticeIdentity | null {
+    const { mode } = policy.domains.sessions;
+    if (mode === 'keep_forever' || policy.startsAt === undefined) return null;
+    return { mode, startsAt: policy.startsAt, noticeDays: policy.noticeDays!, retentionDays };
+}
 
 function noticeKey(accountId: string): string {
     return `${KEY_PREFIX}${accountId}`;

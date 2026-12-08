@@ -1,6 +1,7 @@
 import type { LimitTable } from '@/app/plans/accountLimits';
 import { retainByAccountTier } from './retentionTierBatches';
 import { isSessionRetentionEnforcing } from '@/app/retention/retentionNotice';
+import { resolveSessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { readRetentionDomainDefinitions, type RetentionDomainId } from '@/app/retention/config/retentionDomains';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
@@ -65,9 +66,7 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
             const result = await runSessionRetentionRule({
                 cutoff, batchSize, mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
                 afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
-                notice: policy.startsAt === undefined ? null : {
-                    mode, startsAt: policy.startsAt, noticeDays: policy.noticeDays!, retentionDays: days,
-                },
+                notice: resolveSessionRetentionNoticeIdentity(policy, days),
             });
             afterSessionId = result.nextSessionId ?? undefined;
             return { id: 'sessions', ...result };

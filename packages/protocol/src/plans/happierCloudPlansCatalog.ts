@@ -13,7 +13,7 @@ export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 export const HAPPIER_CLOUD_FREE_LIMITS_V1: Readonly<AccountLimitsV1> = Object.freeze({
   sessionRetentionDays: 60,
   subagentRetentionDays: 7,
-  toolOutputRetentionDays: 7,
+  toolOutputRetentionDays: 30,
   pinnedSessions: 50,
   artifactStorageBytes: 500 * MB,
   registeredPersistentMachinesMax: 15,

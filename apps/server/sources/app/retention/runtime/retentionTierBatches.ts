@@ -7,7 +7,7 @@ import type { AccountLimitsV1 } from '@happier-dev/protocol';
 import type { RetentionRule } from './retentionRuleRegistry';
 
 type RetentionLimit = 'sessionRetentionDays' | 'subagentRetentionDays' | 'toolOutputRetentionDays';
-type Tier = { key: string; days: number; sessionWhere?: Prisma.SessionWhereInput };
+type Tier = { key: string; days: number; sessionRetentionDays?: number | null; sessionWhere?: Prisma.SessionWhereInput };
 
 export function resolveSweepLimitTable(env: NodeJS.ProcessEnv | undefined): LimitTable | undefined {
     return env ? resolveLimitTable(env) : undefined;
@@ -35,6 +35,7 @@ export function retainByAccountTier(
                         pending.push(createTierRule({
                             key: plan === null ? 'base' : `plan.${plan}`,
                             days,
+                            sessionRetentionDays: limits.sessionRetentionDays,
                             sessionWhere: { account: accountTierWhere(plan, table, params.now) },
                         }));
                     };

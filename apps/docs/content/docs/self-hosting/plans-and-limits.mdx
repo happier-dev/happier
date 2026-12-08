@@ -119,7 +119,7 @@ Google export requires all three values. Google creates the generic class and ob
 
 ## Retention
 
-Session inactivity retention uses `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` and `HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS`. Subagent transcripts and tool output bodies have separate policies. For the 0.3 Happier Cloud rollout, the planned tool output windows are 30 days on Free, 60 days on Lite ($2.99/month), and 90 days on Plus ($6.99/month) and paid Teams. Configure the Free window with `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE=delete_older_than` and `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS=30`. Set `toolOutputRetentionDays` on the named plans in `HAPPIER_PLANS__CONFIG`. Paid Teams inherit the plan selected by `teams.limitsFromPlanId`. See [Server retention policies](/self-hosting/retention) for the full settings and how to preview a sweep.
+Session inactivity retention uses `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` and `HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS`. Subagent transcripts and tool output bodies have separate policies. For the 0.3 Happier Cloud rollout, Free keeps detached tool output for 30 days. See [Happier Cloud plans](https://happier.dev/plans) for the paid-tier periods. On a self-hosted Home, configure the base period with `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE=delete_older_than` and `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS`. Set `toolOutputRetentionDays` on named plans in `HAPPIER_PLANS__CONFIG`. Paid Teams inherit the plan selected by `teams.limitsFromPlanId`. See [Server retention policies](/self-hosting/retention) for the full settings and how to preview a sweep.
 
 ## Related
 
