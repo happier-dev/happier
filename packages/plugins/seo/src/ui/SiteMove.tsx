@@ -38,6 +38,8 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
         { siteId: site.id, destination }) as { placement: GrowthPlacementDestination };
       setMoved(result.placement);
     } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error
+        && error.code === 'terms_acceptance_declined') return;
       setFailure(error instanceof Error ? error.message : 'The site could not be moved.');
     } finally {
       setBusy(false);

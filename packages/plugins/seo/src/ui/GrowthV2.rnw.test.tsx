@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAlwaysOnOffer } from '@happier-dev/plugin-ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { SeoLabStartBody, SeoSpeedTab, type SeoSpeedTabProps } from './Speed.js';
 import { SeoSearchSources, SeoUrlInspection } from './Crawl.js';
 import { SeoSiteMoveSurface } from './SiteMove.js';
@@ -519,5 +520,19 @@ describe('Learning and Always-On', () => {
     await mounted.pressByName('Move to Happier Cloud');
     expect(calls).toEqual(['sites/placement', 'sites/move']);
     expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
+  });
+
+  it('keeps the site in place when the person declines first-use Cloud Terms', async () => {
+    const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
+    mounted = await mountSeo(() => <SeoSiteMoveSurface site={site} machineName="dev-box-2"
+      onClose={() => undefined} />, { executeAction: ({ action }) => {
+      if (action.localId === 'sites/placement') return { placement: { revision: 1,
+        placement: { kind: 'machine', machineId: 'machine-1' } } };
+      throw new PluginError({ code: 'terms_acceptance_declined' });
+    } });
+    await act(async () => {});
+    await mounted.pressByName('Move to Happier Cloud');
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on dev-box-2');
+    expect(mounted.text()).not.toContain('The site could not be moved');
   });
 });

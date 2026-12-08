@@ -123,6 +123,7 @@ import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actio
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
@@ -151,6 +152,7 @@ import {
     readPluginSurfaceHostApiErrorPayload,
     readPluginSurfaceHostApiFailureMetadata,
 } from './createPluginSurfaceHostApi';
+import { executeWithHostedTermsConsent } from './pluginSurfaceHostedTerms';
 import {
     createPluginSurfaceActionFailure as failure,
     createPluginSurfaceActionFailureError as pluginActionDispatchFailureError,
@@ -3429,7 +3431,9 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
     });
     let executeCurrentAction = createExecuteAction(machineBindings);
-    const executeAction: PluginSurfaceHostApiMethodHandler = (request, options) => executeCurrentAction(request, options);
+    const executeAction: PluginSurfaceHostApiMethodHandler = (request, options) =>
+        executeWithHostedTermsConsent(request, options, (next, nextOptions) => executeCurrentAction(next, nextOptions),
+            requestHostedTermsAcceptance);
     const localHostHandlers = createPluginSurfaceLocalHostHandlers({
         surfaceContext: input.surfaceContext,
         ...(input.actionAccountLifetime ? { deviceScope: input.actionAccountLifetime.scope } : {}),
