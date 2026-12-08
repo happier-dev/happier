@@ -49,7 +49,7 @@ test('release actor guard loads its local action from trusted workflow control',
 });
 
 test('deploy planning keeps release source inert and executes trusted workflow control', async () => {
-  const workflow = await loadReleaseWorkflow('release-channel.yml');
+  const workflow = await loadReleaseWorkflow('release-channel-plan.yml');
   const job = workflow.jobs.plan;
 
   assert.equal(job.environment, undefined, 'deploy planning must not request release-shared secrets');

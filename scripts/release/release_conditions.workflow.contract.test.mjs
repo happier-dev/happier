@@ -10,14 +10,15 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 
 function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: {} }]));
-  Object.assign(needs.plan.outputs, {
+  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), ...{
     publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true',
+    resume_ui_native_android_complete: 'true', resume_ui_native_ios_complete: 'false',
     publish_cli_binaries_needed: 'true', publish_stack: 'true',
     publish_docker_needed: 'true', publish_npm_needed: 'true', publish_homebrew_tap_needed: 'true',
     npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
-  });
+  } });
   Object.assign(needs.verify_candidates.outputs, { cli_verified: 'true', stack_verified: 'true', server_verified: 'true' });
-  needs.plan.outputs.deploy_ui_expo_action = 'native_submit';
+  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_expo_action: 'native_submit' });
   needs.publish_cli_binaries.outputs.version = '0.2.27';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
     shared_ci_result: waive_ci ? 'skipped' : 'success', environment: 'production' } };
@@ -54,7 +55,7 @@ test('completed npm and Docker resume work is skipped while unfinished work rema
   const { inputs, needs } = context({ resume: true, waive_ci: true });
   for (const [id, output] of [['publish_npm', 'npm_complete'], ['publish_docker', 'docker_complete']]) {
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), true, id);
-    needs.plan.outputs['resume_' + output] = 'true';
+    needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), ['resume_' + output]: 'true' });
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), false, id);
   }
 });

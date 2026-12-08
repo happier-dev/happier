@@ -50,8 +50,18 @@ on:
   workflow_call:
     outputs:
       version:
-        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version || jobs.prepare.outputs.version }}
     inputs:
+      preparation_only:
+        description: Build unsigned candidates without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of same-run unsigned candidates to finalize
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -148,23 +158,12 @@ jobs:
       - name: Validate publisher inputs
         env:
           CHANNEL: ${{ inputs.channel }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           case "$CHANNEL" in
             stable|preview|dev) ;;
             *) echo "Noncanonical UI-web publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
-          if [ -n "$RETRY_VERSION" ] && [ -n "$RESUME_VERSION" ]; then
-            echo "retry_version and resume_version are mutually exclusive." >&2
-            exit 1
-          fi
-          if [[ -n "$RETRY_VERSION" || -n "$RESUME_VERSION" ]] && [[ ! "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "authorized_sha must be a full lowercase 40-character commit SHA for retry or resume." >&2
-            exit 1
-          fi
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -176,6 +175,14 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Validate same-run unsigned phase inputs
+        env:
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Authorize release actor
         if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
@@ -268,15 +275,19 @@ jobs:
       - name: Allocate exact UI-web version
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
         run: |
           set -euo pipefail
+          VERSION_ARGS=()
+          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION"); fi
           node scripts/pipeline/release/publish-ui-web.mjs \
             --channel "$CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --base-version "$CANDIDATE_BASE_VERSION" \
+            "${VERSION_ARGS[@]}" \
             --resolve-version-only \
             --github-output "$GITHUB_OUTPUT"
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
@@ -289,20 +300,20 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/ui-web-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ui-web-source-${{ steps.source.outputs.source_sha }}
+          name: ui-web-source-${{ inputs.channel }}-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/ui-web-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
     name: Prepare authorized publisher source and version
 
   build_candidate:
     name: Build unsigned UI-web candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -313,7 +324,7 @@ jobs:
       - name: Download exact candidate source transport
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: ui-web-source-${{ needs.prepare.outputs.source_sha }}
+          name: ui-web-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/ui-web-source
 
       - name: Materialize candidate source without repository authority
@@ -396,7 +407,7 @@ jobs:
           retention-days: 2
 
   publish:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 90

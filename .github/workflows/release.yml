@@ -335,6 +335,194 @@ jobs:
             echo 'eligible=true'
           } >> "$GITHUB_OUTPUT"
 
+  plan_preview:
+    name: Plan exact preview candidates once
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && (inputs.environment == 'preview' || inputs.environment == 'preview-and-production') }}
+    needs: [release_preflight]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-channel-plan.yml
+    secrets: inherit
+    with:
+      request_json: ${{ toJSON(inputs) }}
+      admission_json: ${{ toJSON(needs.release_preflight.outputs) }}
+      environment: preview
+
+  plan_production:
+    name: Plan exact production candidates once
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && (inputs.environment == 'production' || inputs.environment == 'preview-and-production') }}
+    needs: [release_preflight]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-channel-plan.yml
+    secrets: inherit
+    with:
+      request_json: ${{ toJSON(inputs) }}
+      admission_json: ${{ toJSON(needs.release_preflight.outputs) }}
+      environment: production
+
+  prepare_desktop_preview:
+    name: Prepare unsigned desktop before source validation finishes
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_preview.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_preview.outputs.plan_json).deploy_ui_requested == 'true' && fromJSON(needs.plan_preview.outputs.plan_json).deploy_ui_desktop_mode != 'none' }}
+    needs: [release_preflight, plan_preview]
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-tauri.yml
+    secrets: inherit
+    with:
+      environment: preview
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      preparation_only: true
+      publish_release: false
+      release_notes_id: ${{ inputs.release_notes_id }}
+
+  prepare_desktop_production:
+    name: Prepare unsigned desktop before source validation finishes
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_requested == 'true' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_desktop_mode != 'none' }}
+    needs: [release_preflight, plan_production]
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-tauri.yml
+    secrets: inherit
+    with:
+      environment: production
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      preparation_only: true
+      publish_release: false
+      release_notes_id: ${{ inputs.release_notes_id }}
+
+  prepare_cli_preview:
+    name: Prepare unsigned cli for preview
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_preview.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_preview.outputs.plan_json).publish_cli_binaries_needed == 'true' }}
+    needs: [release_preflight, plan_preview]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-cli-binaries.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: preview
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: false
+      publish_rolling: false
+
+  prepare_cli_production:
+    name: Prepare unsigned cli for production
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_cli_binaries_needed == 'true' }}
+    needs: [release_preflight, plan_production]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-cli-binaries.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: stable
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: true
+      publish_rolling: false
+
+  prepare_stack_preview:
+    name: Prepare unsigned stack for preview
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_preview.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_preview.outputs.plan_json).publish_stack == 'true' }}
+    needs: [release_preflight, plan_preview]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-hstack-binaries.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: preview
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: false
+      publish_rolling: false
+
+  prepare_stack_production:
+    name: Prepare unsigned stack for production
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true' }}
+    needs: [release_preflight, plan_production]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-hstack-binaries.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: stable
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: true
+      publish_rolling: false
+
+  prepare_server_preview:
+    name: Prepare unsigned server for preview
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_preview.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_preview.outputs.plan_json).publish_server_runtime_needed == 'true' }}
+    needs: [release_preflight, plan_preview]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-server-runtime.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: preview
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: false
+      publish_rolling: false
+
+  prepare_server_production:
+    name: Prepare unsigned server for production
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_server_runtime_needed == 'true' }}
+    needs: [release_preflight, plan_production]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-server-runtime.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: stable
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: true
+      publish_rolling: false
+
+  prepare_ui_web_preview:
+    name: Prepare unsigned ui_web for preview
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_preview.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_preview.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_preview.outputs.plan_json).reuse_ui_web_version == '' }}
+    needs: [release_preflight, plan_preview]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-ui-web.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: preview
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: false
+      publish_rolling: false
+
+  prepare_ui_web_production:
+    name: Prepare unsigned ui_web for production
+    if: ${{ !cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_production.outputs.plan_json).reuse_ui_web_version == '' }}
+    needs: [release_preflight, plan_production]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-ui-web.yml
+    secrets: inherit
+    with:
+      preparation_only: true
+      channel: stable
+      source_ref: ${{ needs.release_preflight.outputs.source_sha }}
+      authorized_sha: ${{ needs.release_preflight.outputs.source_sha }}
+      allow_stable: true
+      publish_rolling: false
+
   source_validation:
     name: Validate shared exact source once
     needs:
@@ -364,7 +552,7 @@ jobs:
       fail-fast: false
       matrix:
         channel: ${{ fromJSON(needs.release_preflight.outputs.channels) }}
-    needs: [snapshot_release_issues, source_validation, release_preflight]
+    needs: [snapshot_release_issues, source_validation, release_preflight, plan_preview, plan_production, prepare_desktop_preview, prepare_cli_preview, prepare_stack_preview, prepare_server_preview, prepare_ui_web_preview, prepare_desktop_production, prepare_cli_production, prepare_stack_production, prepare_server_production, prepare_ui_web_production]
     permissions:
       actions: write
       contents: write
@@ -375,6 +563,12 @@ jobs:
     uses: ./.github/workflows/release-channel.yml
     secrets: inherit
     with:
+      shared_plan_json: ${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}
+      shared_preparation_success: ${{ needs[format('plan_{0}', matrix.channel)].result == 'success' && (needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success' || needs[format('prepare_desktop_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_cli_{0}', matrix.channel)].result == 'success' || needs[format('prepare_cli_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_stack_{0}', matrix.channel)].result == 'success' || needs[format('prepare_stack_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_server_{0}', matrix.channel)].result == 'success' || needs[format('prepare_server_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_ui_web_{0}', matrix.channel)].result == 'success' || needs[format('prepare_ui_web_{0}', matrix.channel)].result == 'skipped') }}
+      shared_prepared_cli_version: ${{ needs[format('prepare_cli_{0}', matrix.channel)].outputs.version }}
+      shared_prepared_stack_version: ${{ needs[format('prepare_stack_{0}', matrix.channel)].outputs.version }}
+      shared_prepared_server_version: ${{ needs[format('prepare_server_{0}', matrix.channel)].outputs.version }}
+      shared_prepared_ui_web_version: ${{ needs[format('prepare_ui_web_{0}', matrix.channel)].outputs.version }}
       validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       hotfix_base_ref: ${{ inputs.hotfix_base_ref }}
       planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
@@ -403,6 +597,7 @@ jobs:
       shared_source_contracts_production: ${{ needs.source_validation.outputs.source_contracts_production }}
       shared_binary_smoke_preview: ${{ needs.source_validation.outputs.binary_smoke_preview }}
       shared_binary_smoke_production: ${{ needs.source_validation.outputs.binary_smoke_production }}
+      shared_desktop_prepared: ${{ needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success' }}
       shared_source_validation_sha: ${{ needs.source_validation.outputs.source_sha }}
       shared_ci_result: ${{ needs.source_validation.outputs.ci_result }}
       shared_mysql_result: ${{ needs.source_validation.outputs.mysql_result }}

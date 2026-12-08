@@ -8,6 +8,10 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+async function loadPlan() {
+  return YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8')).jobs.plan;
+}
+
 test('one channel verification resolves the selected product suite union once', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   const verifiers = Object.values(workflow.jobs).filter((job) => job.uses === './.github/workflows/release-verify.yml');
@@ -44,7 +48,7 @@ test('release workflow verifies immutable candidates before promoting preview or
   for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
     const verifier = workflow.jobs.verify_candidates;
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
-    assert.equal(verifier.with.candidate_source_sha, '${{ needs.plan.outputs.source_sha }}');
+    assert.equal(verifier.with.candidate_source_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
     assert.match(verifier.with[`candidate_${product}_version`], new RegExp(`needs\\.publish_${publisher}\\.outputs\\.version`));
     const promotion = workflow.jobs[`promote_${publisher}`];
     assert.ok(promotion.needs.includes('verify_candidates'));
@@ -58,7 +62,8 @@ test('release workflow verifies immutable candidates before promoting preview or
     assert.ok(workflow.jobs.release_verify.needs.includes(optionalJob), `${optionalJob} must settle before channel promotion`);
   }
   assert.match(JSON.stringify(workflow.jobs.release_verify.steps), /Verify rolling references bind the candidate SHA/);
-  assert.ok(workflow.jobs.plan.steps.findIndex((step) => step.id === 'resolve_resume') < workflow.jobs.plan.steps.findIndex((step) => step.id === 'bump_plan'));
+  const plan = await loadPlan();
+  assert.ok(plan.steps.findIndex((step) => step.id === 'resolve_resume') < plan.steps.findIndex((step) => step.id === 'bump_plan'));
   assert.equal(workflow.jobs.plan['continue-on-error'], undefined);
   assert.deepEqual(workflow.jobs.sync_dev.needs, ['plan', 'promote_main', 'release_verify']);
   assert.match(workflow.jobs.sync_dev.if, /needs\.release_verify\.result == 'success'/);
@@ -68,10 +73,11 @@ test('release resume consumes the original admitted risks after the target branc
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const workflow = YAML.parse(raw);
   const verification = workflow.jobs.verify_candidates.with;
+  const plan = await loadPlan();
   for (const risk of ['cli_upgrade', 'session_continuity', 'relay_upgrade']) {
-    assert.match(String(verification[`risk_${risk}`]), /needs\.plan\.outputs\.risk_/);
+    assert.match(String(verification[`risk_${risk}`]), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.risk_/);
     assert.doesNotMatch(String(verification[`risk_${risk}`]), /resume_run_id/);
-    assert.match(workflow.jobs.plan.outputs[`risk_${risk}`], /steps\.resolve_resume\.outputs\.verification_risks_json/);
+    assert.match(plan.outputs[`risk_${risk}`], /steps\.resolve_resume\.outputs\.verification_risks_json/);
   }
 });
 
@@ -80,7 +86,7 @@ test('post-promotion verification receives the selected server runtime probe URL
   assert.ok(workflow.jobs.release_verify.needs.includes('deploy_server'));
   const serverProbe = workflow.jobs.release_verify.steps.find((step) => step.name === 'Verify loaded server API revision');
   assert.ok(serverProbe, 'the short signoff must retain the deployed-server identity check');
-  assert.equal(serverProbe.env.CANDIDATE_SOURCE_SHA, '${{ needs.plan.outputs.source_sha }}');
+  assert.equal(serverProbe.env.CANDIDATE_SOURCE_SHA, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
   assert.equal(serverProbe.env.SERVER_API_VERSION_URL, "${{ inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL || vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL }}");
   assert.match(
     String(serverProbe.if),
@@ -142,18 +148,18 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
 test('release workflow binds admitted notes and source before products and moves the channel last', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const { jobs } = YAML.parse(raw);
-  const plan = jobs.plan;
+  const plan = await loadPlan();
   const source = plan.steps.find((step) => step.id === 'planning_source');
   const notes = plan.steps.find((step) => step.id === 'release_notes');
   assert.ok(plan.steps.indexOf(source) < plan.steps.indexOf(notes));
   assert.equal(plan.outputs.source_sha, '${{ steps.planning_source.outputs.source_sha }}');
-  assert.equal(source.env.PREFLIGHT_SOURCE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
+  assert.equal(source.env.PREFLIGHT_SOURCE_SHA, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   assert.match(source.run, /checkout_sha.*PREFLIGHT_SOURCE_SHA/s);
   assert.equal(notes.env.SOURCE_SHA, '${{ steps.planning_source.outputs.source_sha }}');
   for (const id of ['promote_main', 'promote_preview']) {
     assert.ok(jobs[id].needs.includes('plan'));
     assert.ok(jobs[id].needs.includes('release_verify'));
-    assert.equal(jobs[id].with.source_sha, '${{ needs.plan.outputs.source_sha }}');
+    assert.equal(jobs[id].with.source_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
   }
   assert.ok(!(plan.needs ?? []).includes('promote_main'));
   assert.ok(!(plan.needs ?? []).includes('promote_preview'));
@@ -161,9 +167,10 @@ test('release workflow binds admitted notes and source before products and moves
 
 test('release deploy planning compares deploy branches against the exact prepared candidate', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
-  const plan = YAML.parse(raw).jobs.plan;
+  const plan = await loadPlan();
   const deployPlan = plan.steps.find((step) => step.id === 'deploy_plan');
-  assert.ok(plan.steps.findIndex((step) => step.id === 'identity') < plan.steps.indexOf(deployPlan));
+  const sourceIndex = plan.steps.findIndex((step) => step.id === 'planning_source');
+  assert.ok(sourceIndex >= 0 && sourceIndex < plan.steps.indexOf(deployPlan));
   assert.equal(deployPlan.env.SOURCE_SHA, '${{ steps.planning_source.outputs.source_sha }}');
   assert.match(deployPlan.run, /--source-ref "\$\{SOURCE_SHA\}"/);
   assert.doesNotMatch(JSON.stringify(deployPlan), /inputs\.environment == 'production' && 'main' \|\| 'preview'/);
@@ -174,21 +181,21 @@ test('release workflow derives validation, notes, and terminal status from the e
   const candidateVerification = raw.slice(raw.indexOf('\n  verify_candidates:'), raw.indexOf('\n  promote_server_runtime:'));
   const releaseStatus = raw.slice(raw.indexOf('\n  release_status:'), raw.indexOf('\n  sync_dev:'));
 
-  const plan = YAML.parse(raw).jobs.plan;
+  const plan = await loadPlan();
   const profile = plan.steps.find((step) => step.id === 'profile');
   assert.equal(plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
   assert.equal(plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
-  assert.equal(profile.env.VALIDATION_PROFILE, '${{ inputs.validation_profile }}');
+  assert.equal(profile.env.VALIDATION_PROFILE, '${{ fromJSON(steps.request.outputs.request_json).validation_profile }}');
   assert.match(profile.run, /release-validation\/resolve-profile\.mjs/);
   assert.doesNotMatch(raw, /inputs\.checks_profile/);
   const checkout = plan.steps.find((step) => step.with?.path === 'release-source');
-  assert.equal(checkout.with.ref, '${{ inputs.authorized_promotion_source_sha }}');
+  assert.equal(checkout.with.ref, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   const notes = plan.steps.find((step) => step.id === 'release_notes');
   assert.match(notes.run, /project-release-notes\.mjs/);
   assert.equal(plan.outputs.release_notes_github_markdown, '${{ steps.release_notes.outputs.github_markdown }}');
   assert.equal(plan.outputs.release_notes_expo_message, '${{ steps.release_notes.outputs.expo_message }}');
-  assert.match(candidateVerification, /validation_profile:\s*\$\{\{\s*needs\.plan\.outputs\.validation_profile\s*\}\}/);
-  assert.doesNotMatch(raw, /release_verify:[\s\S]*?needs\.plan\.outputs\.checks_profile == 'full'/);
+  assert.match(candidateVerification, /validation_profile:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.validation_profile\s*\}\}/);
+  assert.doesNotMatch(raw, /release_verify:[\s\S]*?fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.checks_profile == 'full'/);
   assert.doesNotMatch(candidateVerification, /run_(?:installers_smoke|binary_smoke|cli_update_continuity|daemon_continuity|session_continuity):/);
 
   for (const job of [
@@ -202,9 +209,9 @@ test('release workflow derives validation, notes, and terminal status from the e
     'promote_hstack_binaries',
     'publish_npm',
   ]) {
-    assert.match(
-      raw,
-      new RegExp(job + ':[\\s\\S]*?release_message:\\s*\\$\\{\\{\\s*needs\\.plan\\.outputs\\.release_notes_github_markdown\\s*\\}\\}'),
+    assert.equal(
+      YAML.parse(raw).jobs[job].with.release_message,
+      "${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}",
       job + ' must consume the canonical GitHub note projection',
     );
   }
@@ -216,7 +223,7 @@ test('release workflow derives validation, notes, and terminal status from the e
   );
   assert.match(releaseStatus, /if:\s*\$\{\{\s*always\(\)\s*&&\s*inputs\.dry_run != true\s*\}\}/);
   assert.doesNotMatch(raw, /supported_old_relay_compatibility/);
-  assert.match(releaseStatus, /REQUEST_CLI:\s*\$\{\{[\s\S]*?needs\.plan\.outputs\.publish_cli_binaries_needed == 'true'[\s\S]*?\}\}/);
+  assert.match(releaseStatus, /REQUEST_CLI:\s*\$\{\{[\s\S]*?fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'[\s\S]*?\}\}/);
   assert.match(releaseStatus, /IMMUTABLE_VERIFICATION_RESULT:\s*\$\{\{\s*needs\.verify_release_candidates\.result\s*\}\}/);
   assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.verify_candidates\.outputs\.cli_verified == 'true'\s*\}\}/);
   assert.match(releaseStatus, /project-release-status\.mjs/);
@@ -269,16 +276,24 @@ test('server releases admit the focused MySQL contract and stable platform evide
   }
   assert.equal(platformGate.with.run_self_host_daemon, true);
 
-  assert.ok(admission.steps.findIndex((step) => step.id === 'release_notes') < admission.steps.findIndex((step) => /risk-selected publication admission/.test(step.name)));
+  const planning = await loadPlan();
+  assert.ok(planning.steps.some((step) => step.id === 'release_notes'));
+  assert.equal(admission.outputs.value, '${{ inputs.shared_plan_json }}', 'late admission replays the plan that bound notes and source');
+  const root = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  for (const environment of ['preview', 'production']) {
+    assert.equal(root.jobs[`plan_${environment}`].uses, './.github/workflows/release-channel-plan.yml');
+    assert.ok(root.jobs.release_channels.needs.includes(`plan_${environment}`), 'the note-bound plan settles before publication admission');
+  }
+  assert.equal(root.jobs.release_channels.with.shared_plan_json, "${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}");
   // admit-release.mjs owns the CI gate (including the maintainer waiver); the job condition must not re-decide it.
   assert.doesNotMatch(String(admission.if), /shared_ci_result/);
   const admissionScript = admission.steps.map((step) => step.run ?? '').join('\n');
   assert.match(admissionScript, /admit-release\.mjs/);
   const admissionStep = admission.steps.find((step) => String(step.name).includes('risk-selected publication admission'));
-  assert.equal(admissionStep.env.RISK_MYSQL_CONTRACT, '${{ steps.plan.outputs.risk_mysql_contract }}');
-  assert.equal(admissionStep.env.RISK_PLATFORM_SERVICES, '${{ steps.plan.outputs.risk_platform_services }}');
-  assert.equal(admissionStep.env.RISK_TRUST_ROOTS, '${{ steps.plan.outputs.risk_trust_roots }}');
-  assert.equal(admissionStep.env.PUBLISH_STACK, admission.outputs.publish_stack.replace(/^\$\{\{ (.*) \}\}$/, "${{ format('{0}', $1) }}"));
+  assert.equal(admissionStep.env.RISK_MYSQL_CONTRACT, '${{ fromJSON(inputs.shared_plan_json).risk_mysql_contract }}');
+  assert.equal(admissionStep.env.RISK_PLATFORM_SERVICES, '${{ fromJSON(inputs.shared_plan_json).risk_platform_services }}');
+  assert.equal(admissionStep.env.RISK_TRUST_ROOTS, '${{ fromJSON(inputs.shared_plan_json).risk_trust_roots }}');
+  assert.equal(admissionStep.env.PUBLISH_STACK, '${{ fromJSON(inputs.shared_plan_json).publish_stack }}');
   assert.equal(admissionStep.env.WAIVE_SOURCE_CHECKS, '${{ inputs.waive_ci }}');
 
   for (const jobName of ['promote_preview', 'promote_main']) {
@@ -303,7 +318,8 @@ test('server releases admit the focused MySQL contract and stable platform evide
 
 test('remote release uses one publication decision for publishers and their admission gates', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8'));
-  const outputs = workflow.jobs.plan.outputs;
+  const plan = await loadPlan();
+  const outputs = plan.outputs;
 
   for (const [output, planOutput] of [
     ['publish_server_runtime_needed', 'publish_server_runtime'],
@@ -313,12 +329,12 @@ test('remote release uses one publication decision for publishers and their admi
     ['publish_docker_dev_box_needed', 'publish_docker_dev_box'],
   ]) {
     assert.match(outputs[output], new RegExp(`steps\\.bump_plan\\.outputs\\.${planOutput} == 'true'`));
-    assert.doesNotMatch(outputs[output], /steps\.plan\.outputs\.changed_|inputs\.force_deploy/);
+    assert.doesNotMatch(outputs[output], /steps\.plan\.outputs\.changed_|fromJSON\(steps\.request\.outputs\.request_json\)\.force_deploy/);
   }
-  const planner = workflow.jobs.plan.steps.find((step) => step.id === 'bump_plan');
-  assert.equal(planner.env.FORCE_DEPLOY, '${{ inputs.force_deploy }}');
+  const planner = plan.steps.find((step) => step.id === 'bump_plan');
+  assert.equal(planner.env.FORCE_DEPLOY, '${{ fromJSON(steps.request.outputs.request_json).force_deploy }}');
   assert.match(planner.run, /--force-deploy "\$\{FORCE_DEPLOY\}"/);
-  assert.match(workflow.jobs.publish_server_runtime.if, /needs\.plan\.outputs\.publish_server_runtime_needed == 'true'/);
-  assert.match(workflow.jobs.publish_cli_binaries.if, /needs\.plan\.outputs\.publish_cli_binaries_needed == 'true'/);
+  assert.match(workflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
+  assert.match(workflow.jobs.publish_cli_binaries.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'/);
   assert.doesNotMatch(JSON.stringify(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name))), /deploy_targets/);
 });

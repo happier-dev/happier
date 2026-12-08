@@ -63,10 +63,10 @@ test('release shell steps receive GitHub inputs and outputs only through environ
 });
 
 test('channel release planning keeps dispatch data out of shell source and uses read-only permissions', () => {
-  const release = workflow('release-channel.yml');
+  const release = workflow('release-channel-plan.yml');
   assert.equal(release.jobs?.release_actor_guard, undefined);
   assert.equal(release.jobs?.trusted_ref_guard, undefined);
-  assert.match(release.jobs.plan.if, /github\.workflow_ref/);
+  assert.equal(release.jobs.plan.permissions.contents, 'read');
   const plan = release.jobs?.plan;
   assert.ok(plan, 'missing release plan job');
   assert.equal(plan.permissions?.contents, 'read');

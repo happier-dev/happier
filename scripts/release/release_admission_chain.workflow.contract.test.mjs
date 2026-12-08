@@ -20,12 +20,14 @@ test('root performs ref, control SHA, dispatch, source and actor admission in on
 test('channel has one preparation runner and preserves source, notes, risk admission, resume and deploy decisions', () => {
   const { jobs } = workflow('release-channel.yml');
   for (const removed of ['trusted_ref_guard', 'release_preflight', 'resolve_resume', 'admit_release_notes', 'release_admission', 'prepare_release_candidate', 'deploy_plan']) assert.equal(jobs[removed], undefined, removed);
-  const plan = jobs.plan;
-  for (const name of ['Validate release dispatch', 'Resolve resumable release candidates', 'Verify authorized promotion source', 'Enforce stable and risk-selected publication admission', 'Project approved release notes from exact candidate', 'Compute deploy plan (deploy/<env>/* behind release source?)']) assert.ok(plan.steps.some(step => step.name === name), name);
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
+  for (const name of ['Validate release dispatch', 'Resolve resumable release candidates', 'Verify authorized promotion source', 'Project approved release notes from exact candidate', 'Compute deploy plan (deploy/<env>/* behind release source?)']) assert.ok(plan.steps.some(step => step.name === name), name);
   assert.equal(plan.steps.filter(step => step.run?.includes('project-release-notes.mjs')).length, 1);
   assert.ok(plan.outputs.release_notes_github_markdown);
   assert.ok(plan.outputs.resume_cli_version);
   assert.ok(plan.outputs.deploy_server_requested);
+  assert.ok(jobs.plan.steps.some(step => step.run?.includes('admit-release.mjs')));
+  assert.equal(jobs.plan.outputs.value, '${{ inputs.shared_plan_json }}');
 });
 test('reusable children skip duplicate trusted-ref runners only for the admitted release root', () => {
   const seen = new Set();
@@ -65,10 +67,11 @@ function planningSteps(plan) {
   return steps;
 }
 test('inlined publication decisions preserve fresh and resumed UI, stack and runner intent', () => {
-  const plan = workflow('release-channel.yml').jobs.plan;
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
   const inputs = { environment: 'preview', validation_profile: 'hotfix', deploy_targets: 'ui,stack,runner', force_deploy: false, ui_expo_action: 'none', desktop_mode: 'none' };
   for (const resumed of [false, true]) {
     const steps = planningSteps(plan);
+    steps.request.outputs.request_json = JSON.stringify(inputs);
     steps.resolve_resume.outputs.ui_web_requested = resumed ? 'true' : 'false';
     steps.bump_plan.outputs.publish_ui_web = resumed ? 'false' : 'true';
     steps.resolve_resume.outputs.stack_requested = resumed ? 'true' : 'false';
@@ -77,9 +80,9 @@ test('inlined publication decisions preserve fresh and resumed UI, stack and run
     if (steps.plan.outputs.changed_runner !== undefined) steps.plan.outputs.changed_runner = resumed ? 'false' : 'true';
     const run = expression => evaluate(expression, inputs, {}, {}, steps, {});
     assert.equal(run(plan.outputs.deploy_ui_web), true, `UI web intent survives ${resumed ? 'resume' : 'fresh release'}`);
-    const admission = plan.steps.find(step => step.run?.includes('admit-release.mjs'));
-    assert.equal(String(run(admission.env.PUBLISH_STACK)), 'true');
-    if (admission.env.PUBLISH_RUNNER_BINARIES_NEEDED) assert.equal(run(admission.env.PUBLISH_RUNNER_BINARIES_NEEDED), true);
+    const admission = workflow('release-channel.yml').jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
+    const shared_plan_json = JSON.stringify({ publish_stack: String(run(plan.outputs.publish_stack)) });
+    assert.equal(evaluate(admission.env.PUBLISH_STACK, { shared_plan_json }, {}), 'true');
   }
 });
 

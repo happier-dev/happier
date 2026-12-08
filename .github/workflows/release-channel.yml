@@ -8,6 +8,34 @@ on:
         description: The channel's canonical terminal release status is complete or published
         value: ${{ jobs.release_status.outputs.release_complete }}
     inputs:
+      shared_preparation_success:
+        description: This channel's canonical plan and selected unsigned preparations succeeded
+        required: true
+        type: boolean
+      shared_plan_json:
+        description: Canonical exact-source channel plan already computed by this release root
+        required: true
+        type: string
+      shared_prepared_cli_version:
+        description: Exact same-run unsigned cli version admitted by the release root
+        required: false
+        default: ""
+        type: string
+      shared_prepared_stack_version:
+        description: Exact same-run unsigned stack version admitted by the release root
+        required: false
+        default: ""
+        type: string
+      shared_prepared_server_version:
+        description: Exact same-run unsigned server version admitted by the release root
+        required: false
+        default: ""
+        type: string
+      shared_prepared_ui_web_version:
+        description: Exact same-run unsigned ui_web version admitted by the release root
+        required: false
+        default: ""
+        type: string
       shared_desktop_prepared:
         description: "Exact-source unsigned desktop candidates already prepared in this run"
         required: false
@@ -137,109 +165,17 @@ concurrency:
 
 jobs:
   plan:
-    name: Admit and plan exact release candidate
+    name: Consume shared plan after exact-source validation
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
     outputs:
-      source_ref: ${{ steps.dispatch.outputs.source_ref }}
-      base_ref: ${{ steps.dispatch.outputs.base_ref }}
-      base_sha: ${{ steps.dispatch.outputs.base_sha }}
-      validation_profile: ${{ steps.profile.outputs.profile }}
-      checks_profile: ${{ steps.profile.outputs.checks_profile }}
-      resume_verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json }}
-      resume_desktop_run_number: ${{ steps.resolve_resume.outputs.desktop_run_number }}
-      resume_desktop_artifacts: ${{ steps.resolve_resume.outputs.desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ steps.resolve_resume.outputs.desktop_finalized_artifacts }}
-      resume_source_sha: ${{ steps.resolve_resume.outputs.source_sha }}
-      resume_cli_version: ${{ steps.resolve_resume.outputs.cli_version }}
-      resume_stack_version: ${{ steps.resolve_resume.outputs.stack_version }}
-      resume_server_version: ${{ steps.resolve_resume.outputs.server_version }}
-      resume_ui_web_version: ${{ steps.resolve_resume.outputs.ui_web_version }}
-      resume_cli_requested: ${{ steps.resolve_resume.outputs.cli_requested }}
-      resume_stack_requested: ${{ steps.resolve_resume.outputs.stack_requested }}
-      resume_server_requested: ${{ steps.resolve_resume.outputs.server_requested }}
-      resume_ui_web_requested: ${{ steps.resolve_resume.outputs.ui_web_requested }}
-      resume_deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested }}
-      resume_deploy_server_requested: ${{ steps.resolve_resume.outputs.deploy_server_requested }}
-      resume_deploy_website_requested: ${{ steps.resolve_resume.outputs.deploy_website_requested }}
-      resume_deploy_docs_requested: ${{ steps.resolve_resume.outputs.deploy_docs_requested }}
-      resume_docker_requested: ${{ steps.resolve_resume.outputs.docker_requested }}
-      resume_npm_requested: ${{ steps.resolve_resume.outputs.npm_requested }}
-      resume_deploy_ui_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete }}
-      resume_ui_ota_complete: ${{ steps.resolve_resume.outputs.ui_ota_complete }}
-      resume_ui_native_ios_complete: ${{ steps.resolve_resume.outputs.ui_native_ios_complete }}
-      resume_ui_native_android_complete: ${{ steps.resolve_resume.outputs.ui_native_android_complete }}
-      resume_ui_apk_complete: ${{ steps.resolve_resume.outputs.ui_apk_complete }}
-      resume_deploy_server_complete: ${{ steps.resolve_resume.outputs.deploy_server_complete }}
-      resume_deploy_website_complete: ${{ steps.resolve_resume.outputs.deploy_website_complete }}
-      resume_deploy_docs_complete: ${{ steps.resolve_resume.outputs.deploy_docs_complete }}
-      resume_docker_complete: ${{ steps.resolve_resume.outputs.docker_complete }}
-      resume_npm_complete: ${{ steps.resolve_resume.outputs.npm_complete }}
-      resume_cli_rolling_complete: ${{ steps.resolve_resume.outputs.cli_rolling_complete }}
-      resume_stack_rolling_complete: ${{ steps.resolve_resume.outputs.stack_rolling_complete }}
-      resume_server_rolling_complete: ${{ steps.resolve_resume.outputs.server_rolling_complete }}
-      resume_ui_web_rolling_complete: ${{ steps.resolve_resume.outputs.ui_web_rolling_complete }}
-      resume_deploy_ui_web_requested: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested }}
-      resume_deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action }}
-      resume_deploy_ui_desktop_mode: ${{ steps.resolve_resume.outputs.deploy_ui_desktop_mode }}
-      resume_npm_publish_cli_requested: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested }}
-      resume_npm_publish_stack_requested: ${{ steps.resolve_resume.outputs.npm_publish_stack_requested }}
-      resume_npm_publish_server_requested: ${{ steps.resolve_resume.outputs.npm_publish_server_requested }}
-      changed_ui: ${{ steps.plan.outputs.changed_ui }}
-      changed_cli: ${{ steps.plan.outputs.changed_cli }}
-      changed_server: ${{ steps.plan.outputs.changed_server }}
-      changed_website: ${{ steps.plan.outputs.changed_website }}
-      changed_docs: ${{ steps.plan.outputs.changed_docs }}
-      changed_shared: ${{ steps.plan.outputs.changed_shared }}
-      changed_stack: ${{ steps.plan.outputs.changed_stack }}
-      bump_app: ${{ steps.bump_plan.outputs.bump_app }}
-      bump_cli: ${{ steps.bump_plan.outputs.bump_cli }}
-      bump_stack: ${{ steps.bump_plan.outputs.bump_stack }}
-      bump_server: ${{ steps.bump_plan.outputs.bump_server }}
-      bump_website: ${{ steps.bump_plan.outputs.bump_website }}
-      should_bump: ${{ steps.bump_plan.outputs.should_bump }}
-      publish_cli: ${{ steps.bump_plan.outputs.publish_cli }}
-      publish_stack: ${{ steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
-      publish_server: ${{ steps.bump_plan.outputs.publish_server }}
-      source_sha: ${{ steps.planning_source.outputs.source_sha }}
-      publish_server_runtime_needed: ${{ steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true' }}
-      publish_cli_binaries_needed: ${{ steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true' }}
-      publish_homebrew_tap_needed: ${{ inputs.environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-      publish_ui_web_needed: ${{ steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true' }}
-      reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
-      publish_docker_needed: ${{ steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
-      publish_docker_relay_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true' }}
-      publish_docker_dev_box_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
-      publish_npm_needed: ${{ steps.resolve_resume.outputs.npm_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' || steps.bump_plan.outputs.publish_stack == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
-      npm_publish_cli_needed: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' }}
-      npm_publish_stack_needed: ${{ steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
-      npm_publish_server_needed: ${{ steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
-      compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
-      verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json || steps.plan.outputs.verification_risks_json }}
-      risk_cli_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.plan.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.plan.outputs.risk_session_continuity }}
-      risk_relay_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).relayUpgrade && 'true' || 'false') || steps.plan.outputs.risk_relay_upgrade }}
-      risk_mysql_contract: ${{ steps.plan.outputs.risk_mysql_contract }}
-      risk_platform_services: ${{ steps.plan.outputs.risk_platform_services }}
-      risk_trust_roots: ${{ steps.plan.outputs.risk_trust_roots }}
-      release_notes_github_markdown: ${{ steps.release_notes.outputs.github_markdown }}
-      release_notes_expo_message: ${{ steps.release_notes.outputs.expo_message }}
-      deploy_ui_needed: ${{ steps.deploy_plan.outputs.deploy_ui_needed }}
-      deploy_server_needed: ${{ steps.deploy_plan.outputs.deploy_server_needed }}
-      deploy_website_needed: ${{ steps.deploy_plan.outputs.deploy_website_needed }}
-      deploy_docs_needed: ${{ steps.deploy_plan.outputs.deploy_docs_needed }}
-      deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (steps.deploy_plan.outputs.deploy_ui_needed == 'true' || steps.bump_plan.outputs.bump_app != 'none' || inputs.force_deploy == true || inputs.ui_expo_action != 'none' || inputs.desktop_mode != 'none')) }}
-      deploy_ui_resume_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete == 'true' && steps.resolve_resume.outputs.deploy_ui_web_requested == format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') && steps.resolve_resume.outputs.deploy_ui_expo_action == inputs.ui_expo_action && steps.resolve_resume.outputs.deploy_ui_desktop_mode == inputs.desktop_mode }}
-      deploy_server_requested: ${{ steps.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',server,') && (steps.deploy_plan.outputs.deploy_server_needed == 'true' || steps.bump_plan.outputs.bump_server != 'none' || inputs.force_deploy == true)) }}
-      deploy_website_requested: ${{ steps.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',website,') && (steps.deploy_plan.outputs.deploy_website_needed == 'true' || steps.bump_plan.outputs.bump_website != 'none' || inputs.force_deploy == true)) }}
-      deploy_docs_requested: ${{ steps.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',docs,') && (steps.deploy_plan.outputs.deploy_docs_needed == 'true' || inputs.force_deploy == true)) }}
-      deploy_ui_web: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true' }}
-      deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action != 'none' && steps.resolve_resume.outputs.deploy_ui_expo_action || inputs.ui_expo_action }}
-      deploy_ui_desktop_mode: ${{ (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_and_publish' || inputs.desktop_mode == 'build_and_publish') && 'build_and_publish' || (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_only' || inputs.desktop_mode == 'build_only') && 'build_only' || 'none' }}
+      value: ${{ inputs.shared_plan_json }}
     steps:
+      - name: Require this channel's successful planning and unsigned preparation
+        env:
+          SHARED_PREPARATION_SUCCESS: ${{ inputs.shared_preparation_success }}
+        run: test "$SHARED_PREPARATION_SUCCESS" = true
       - name: Checkout trusted release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -250,310 +186,20 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Resolve public profile
-        id: profile
-        env:
-          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
-      - name: Validate release dispatch
-        id: dispatch
-        env:
-          AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
-          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
-          HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
-          HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
-          RELEASE_DISPATCH_ADMITTED: "true"
-          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-          HOTFIX_BASE_REF: ${{ inputs.hotfix_base_ref }}
-          PLANNING_BASE_SHA: ${{ inputs.planning_base_sha }}
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
-          CONFIRM: ${{ inputs.confirm }}
-          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
-          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
-          DESKTOP_MODE: ${{ inputs.desktop_mode }}
-          ENVIRONMENT: ${{ inputs.environment }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          WAIVE_CI: ${{ inputs.waive_ci }}
-          INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
-          WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
-          OVERRIDE_REASON: ${{ inputs.override_reason }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/validate-release-dispatch.mjs
-      - name: Record explicit maintainer overrides
-        if: ${{ inputs.waive_ci == true || inputs.waive_validation_suites != '' }}
-        env:
-          WAIVE_CI: ${{ inputs.waive_ci }}
-          WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
-          OVERRIDE_REASON: ${{ inputs.override_reason }}
-        run: |
-          {
-            echo '### Maintainer release overrides'
-            if [ "$WAIVE_CI" = "true" ]; then echo '- Exact-SHA CI evidence: **WAIVED**'; fi
-            if [ -n "$WAIVE_VALIDATION_SUITES" ]; then echo "- Validation suites: **WAIVED** ($WAIVE_VALIDATION_SUITES)"; fi
-            echo "- Reason: $OVERRIDE_REASON"
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Resolve resumable release candidates
-        id: resolve_resume
-        uses: ./.github/actions/resolve-release-resume
-        with:
-          origin_run_id: ${{ inputs.resume_run_id }}
-          expected_workflow: .github/workflows/release.yml
-          expected_channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
-          expected_source_sha: ${{ inputs.authorized_promotion_source_sha }}
-          expected_operation_id: ${{ inputs.hmaint_operation_id }}
-          status_artifact_name: ""
-      - name: Checkout authorized release planning source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ github.repository }}
-          ref: ${{ inputs.authorized_promotion_source_sha }}
-          path: release-source
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify authorized promotion source
-        id: planning_source
-        working-directory: release-source
-        env:
-          PREFLIGHT_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
-        run: |
-          set -euo pipefail
-          checkout_sha="$(git rev-parse HEAD)"
-          echo "source_sha=$checkout_sha" >> "$GITHUB_OUTPUT"
-          if [ "$checkout_sha" != "$PREFLIGHT_SOURCE_SHA" ]; then
-            echo "Checked out source did not match the preflight-bound release SHA." >&2
-            exit 1
-          fi
-      - name: Compute changed components (current target..authorized source)
-        id: plan
-        working-directory: release-source
-        env:
-          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-          PLAN_SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
-          PLAN_BASE_REF: ${{ steps.dispatch.outputs.base_ref }}
-          PLAN_BASE_SHA: ${{ steps.dispatch.outputs.base_sha }}
-        run: |
-          set -euo pipefail
-
-          git fetch origin "${PLAN_BASE_REF}" "${PLAN_SOURCE_REF}" --prune --tags
-
-          source_sha="$(git rev-parse HEAD)"
-          base_sha="${PLAN_BASE_SHA}"
-          if [ -z "$base_sha" ]; then base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"; fi
-
-          node ../scripts/pipeline/release/compute-changed-components.mjs \
-            --base "$base_sha" \
-            --head "$source_sha" \
-            --out "$GITHUB_OUTPUT"
-      - name: Compute versioned component changes (latest release tags..release head)
-        id: versioned_plan
-        working-directory: release-source
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-          CONFIRM: ${{ inputs.confirm }}
-        run: |
-          set -euo pipefail
-
-          git fetch origin main dev preview --prune --tags
-
-          plan_head_sha="$(git rev-parse HEAD)"
-
-          node ../scripts/pipeline/release/compute-versioned-component-changes.mjs \
-            --environment "$ENVIRONMENT" \
-            --head "$plan_head_sha" \
-            --out "$GITHUB_OUTPUT"
-      - name: Release plan summary
-        env:
-          APP_BASELINE_TAG: ${{ steps.versioned_plan.outputs.app_baseline_tag || 'none' }}
-          CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
-          CHANGED_DOCS: ${{ steps.plan.outputs.changed_docs }}
-          CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
-          CHANGED_SHARED: ${{ steps.plan.outputs.changed_shared }}
-          CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
-          CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
-          CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
-          CHECKS_PROFILE: ${{ steps.profile.outputs.checks_profile }}
-          CLI_BASELINE_TAG: ${{ steps.versioned_plan.outputs.cli_baseline_tag || 'none' }}
-          COMMIT_COUNT: ${{ steps.plan.outputs.commit_count }}
-          CONFIRM: ${{ inputs.confirm }}
-          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
-          DESKTOP_MODE: ${{ inputs.desktop_mode }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          ENVIRONMENT: ${{ inputs.environment }}
-          FORCE_DEPLOY: ${{ inputs.force_deploy }}
-          STACK_BASELINE_TAG: ${{ steps.versioned_plan.outputs.stack_baseline_tag || 'none' }}
-          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
-          VERSIONED_APP_CHANGED: ${{ steps.versioned_plan.outputs.changed_app }}
-          VERSIONED_CLI_CHANGED: ${{ steps.versioned_plan.outputs.changed_cli }}
-          VERSIONED_SERVER_CHANGED: ${{ steps.versioned_plan.outputs.changed_server }}
-          VERSIONED_STACK_CHANGED: ${{ steps.versioned_plan.outputs.changed_stack }}
-          SERVER_BASELINE_TAG: ${{ steps.versioned_plan.outputs.server_baseline_tag || 'none' }}
-        run: |
-          set -euo pipefail
-
-          {
-            echo "## Release plan (dev → main)"
-            echo ""
-            echo "- checks_profile: \`$CHECKS_PROFILE\`"
-            echo "- environment: \`$ENVIRONMENT\`"
-            echo "- confirm: \`$CONFIRM\`"
-            echo "- dry_run: \`$DRY_RUN\`"
-            echo "- deploy_targets: \`$DEPLOY_TARGETS\`"
-            echo "- force_deploy: \`$FORCE_DEPLOY\`"
-            echo "- ui_expo_action: \`$UI_EXPO_ACTION\` (builder=\`eas_cloud\`, platform=\`all\`, profile=\`auto\`, android_release_status=\`draft\`)"
-            echo "- desktop_mode: \`$DESKTOP_MODE\`"
-            echo ""
-            echo "- commits to release (main..dev): \`$COMMIT_COUNT\`"
-            echo ""
-            echo "### Changed components (main..dev)"
-            echo "- ui: \`$CHANGED_UI\`"
-            echo "- cli: \`$CHANGED_CLI\`"
-            echo "- server: \`$CHANGED_SERVER\`"
-            echo "- stack: \`$CHANGED_STACK\`"
-            echo "- website: \`$CHANGED_WEBSITE\`"
-            echo "- docs: \`$CHANGED_DOCS\`"
-            echo "- shared (agents/protocol): \`$CHANGED_SHARED\`"
-            echo ""
-            echo "### Versioned components since latest release tags"
-            echo "- app: \`$VERSIONED_APP_CHANGED\` (baseline=\`$APP_BASELINE_TAG\`)"
-            echo "- cli: \`$VERSIONED_CLI_CHANGED\` (baseline=\`$CLI_BASELINE_TAG\`)"
-            echo "- stack: \`$VERSIONED_STACK_CHANGED\` (baseline=\`$STACK_BASELINE_TAG\`)"
-            echo "- server: \`$VERSIONED_SERVER_CHANGED\` (baseline=\`$SERVER_BASELINE_TAG\`)"
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Resolve publish + bump plan
-        id: bump_plan
-        working-directory: release-source
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-          BUMP_PRESET: none
-          BUMP_APP_OVERRIDE: preset
-          BUMP_CLI_OVERRIDE: preset
-          BUMP_STACK_OVERRIDE: preset
-          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
-          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
-          DESKTOP_MODE: ${{ inputs.desktop_mode }}
-          PUBLISH_UI_WEB: ${{ inputs.publish_ui_web }}
-          CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
-          CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
-          CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
-          CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
-          CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
-          CHANGED_SHARED: ${{ steps.plan.outputs.changed_shared }}
-          VERSIONED_APP_CHANGED: ${{ steps.versioned_plan.outputs.changed_app }}
-          VERSIONED_CLI_CHANGED: ${{ steps.versioned_plan.outputs.changed_cli }}
-          VERSIONED_STACK_CHANGED: ${{ steps.versioned_plan.outputs.changed_stack }}
-          VERSIONED_SERVER_CHANGED: ${{ steps.versioned_plan.outputs.changed_server }}
-          RESUME_CLI_VERSION: ${{ steps.resolve_resume.outputs.cli_version }}
-          RESUME_STACK_VERSION: ${{ steps.resolve_resume.outputs.stack_version }}
-          RESUME_SERVER_VERSION: ${{ steps.resolve_resume.outputs.server_version }}
-          FORCE_DEPLOY: ${{ inputs.force_deploy }}
-        run: |
-          set -euo pipefail
-          node ../scripts/pipeline/release/resolve-bump-plan.mjs \
-            --environment "${ENVIRONMENT}" \
-            --bump-preset "${BUMP_PRESET}" \
-            --require-materialized \
-            --bump-app-override "${BUMP_APP_OVERRIDE}" \
-            --bump-cli-override "${BUMP_CLI_OVERRIDE}" \
-            --bump-stack-override "${BUMP_STACK_OVERRIDE}" \
-            --deploy-targets "${DEPLOY_TARGETS}" \
-            --ui-expo-action "${UI_EXPO_ACTION}" \
-            --desktop-mode "${DESKTOP_MODE}" \
-            --publish-ui-web "${PUBLISH_UI_WEB}" \
-            --force-deploy "${FORCE_DEPLOY}" \
-            --changed-ui "${CHANGED_UI}" \
-            --changed-cli "${CHANGED_CLI}" \
-            --changed-stack "${CHANGED_STACK}" \
-            --changed-server "${CHANGED_SERVER}" \
-            --changed-website "${CHANGED_WEBSITE}" \
-            --changed-shared "${CHANGED_SHARED}" \
-            --versioned-app-changed "${VERSIONED_APP_CHANGED}" \
-            --versioned-cli-changed "${VERSIONED_CLI_CHANGED}" \
-            --versioned-stack-changed "${VERSIONED_STACK_CHANGED}" \
-            --versioned-server-changed "${VERSIONED_SERVER_CHANGED}" \
-            --resume-cli-version "${RESUME_CLI_VERSION}" \
-            --resume-stack-version "${RESUME_STACK_VERSION}" \
-            --resume-server-version "${RESUME_SERVER_VERSION}" \
-            --github-output "$GITHUB_OUTPUT"
-      - name: Resolve immutable UI-web candidate
-        id: ui_web_candidate
-        working-directory: release-source
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-          WEB_SELECTED: ${{ steps.bump_plan.outputs.publish_ui_web }}
-          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
-          RESUME_VERSION: ${{ steps.resolve_resume.outputs.ui_web_version }}
-        run: |
-          set -euo pipefail
-          node ../scripts/pipeline/release/resolve-ui-web-candidate.mjs \
-            --environment "$ENVIRONMENT" \
-            --web-selected "$WEB_SELECTED" \
-            --source-sha "$SOURCE_SHA" \
-            --resume-version "$RESUME_VERSION" \
-            --github-output "$GITHUB_OUTPUT"
-      - name: Project approved release notes from exact candidate
-        id: release_notes
-        env:
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
-          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          UI_VERSION="$(node -p "require('./release-source/apps/ui/package.json').version")"
-          CLI_VERSION="$(node -p "require('./release-source/apps/cli/package.json').version")"
-          STACK_VERSION="$(node -p "require('./release-source/apps/stack/package.json').version")"
-          SERVER_VERSION="$(node -p "require('./release-source/apps/server/package.json').version")"
-          export UI_VERSION CLI_VERSION STACK_VERSION SERVER_VERSION
-          node "$GITHUB_WORKSPACE/scripts/pipeline/release/release-notes/project-release-notes.mjs" \
-            --release-id "$RELEASE_NOTES_ID" \
-            --source-sha "$SOURCE_SHA" \
-            --component-version "ui=$UI_VERSION" \
-            --component-version "cli=$CLI_VERSION" \
-            --component-version "stack=$STACK_VERSION" \
-            --component-version "server=$SERVER_VERSION" \
-            --changelog "$GITHUB_WORKSPACE/release-source/apps/ui/CHANGELOG.md" | \
-            node --input-type=module -e '
-              import { appendFileSync } from "node:fs";
-              import { createHash } from "node:crypto";
-              let raw = "";
-              for await (const chunk of process.stdin) raw += chunk;
-              const bundle = JSON.parse(raw);
-              const expectedComponents = {
-                ui: process.env.UI_VERSION,
-                cli: process.env.CLI_VERSION,
-                stack: process.env.STACK_VERSION,
-                server: process.env.SERVER_VERSION,
-              };
-              const actualComponents = bundle.release?.components;
-              const componentsMatch = actualComponents && Object.keys(expectedComponents).length === Object.keys(actualComponents).length && Object.entries(expectedComponents).every(([key, value]) => actualComponents[key] === value);
-              if (bundle.kind !== "happier.release-notes.projection.v2" || bundle.schemaVersion !== 2 || bundle.release?.id !== process.env.RELEASE_NOTES_ID || bundle.release?.sourceSha !== process.env.SOURCE_SHA || !componentsMatch) {
-                throw new Error("Invalid exact-candidate release-notes projection");
-              }
-              const values = {
-                github_markdown: bundle.projections?.github?.markdown,
-                expo_message: bundle.projections?.expo?.message,
-              };
-              for (const [key, value] of Object.entries(values)) {
-                if (typeof value !== "string") throw new Error(`Missing ${key} projection`);
-                const delimiter = `RELEASE_NOTES_${createHash("sha256").update(`${key}:${value}`).digest("hex")}`;
-                appendFileSync(process.env.GITHUB_OUTPUT, `${key}<<${delimiter}\n${value}\n${delimiter}\n`);
-              }
-            '
       - name: Enforce stable and risk-selected publication admission
         env:
-          PLANNED_SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+          PLANNED_SOURCE_SHA: ${{ fromJSON(inputs.shared_plan_json).source_sha }}
           VALIDATED_SOURCE_SHA: ${{ inputs.shared_source_validation_sha }}
           CI_GATE_RESULT: ${{ inputs.shared_ci_result }}
-          CHECKS_PROFILE: ${{ steps.profile.outputs.checks_profile }}
+          CHECKS_PROFILE: ${{ fromJSON(inputs.shared_plan_json).checks_profile }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          PUBLISH_SERVER_RUNTIME_NEEDED: ${{ format('{0}', steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true') }}
-          PUBLISH_CLI_BINARIES_NEEDED: ${{ format('{0}', steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-          PUBLISH_STACK: ${{ format('{0}', steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
+          PUBLISH_SERVER_RUNTIME_NEEDED: ${{ fromJSON(inputs.shared_plan_json).publish_server_runtime_needed }}
+          PUBLISH_CLI_BINARIES_NEEDED: ${{ fromJSON(inputs.shared_plan_json).publish_cli_binaries_needed }}
+          PUBLISH_STACK: ${{ fromJSON(inputs.shared_plan_json).publish_stack }}
           WAIVE_SOURCE_CHECKS: ${{ inputs.waive_ci }}
-          RISK_MYSQL_CONTRACT: ${{ steps.plan.outputs.risk_mysql_contract }}
-          RISK_PLATFORM_SERVICES: ${{ steps.plan.outputs.risk_platform_services }}
-          RISK_TRUST_ROOTS: ${{ steps.plan.outputs.risk_trust_roots }}
+          RISK_MYSQL_CONTRACT: ${{ fromJSON(inputs.shared_plan_json).risk_mysql_contract }}
+          RISK_PLATFORM_SERVICES: ${{ fromJSON(inputs.shared_plan_json).risk_platform_services }}
+          RISK_TRUST_ROOTS: ${{ fromJSON(inputs.shared_plan_json).risk_trust_roots }}
           MYSQL_GATE_RESULT: ${{ inputs.shared_mysql_result }}
           PLATFORM_GATE_RESULT: ${{ inputs.shared_platform_result }}
           TRUST_ROOT_GATE_RESULT: ${{ inputs.shared_trust_roots_result }}
@@ -561,39 +207,6 @@ jobs:
           set -euo pipefail
           node scripts/pipeline/release/admit-release.mjs
         if: ${{ inputs.dry_run != true }}
-      - name: Compute deploy plan (deploy/<env>/* behind release source?)
-        id: deploy_plan
-        working-directory: release-source
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
-          FORCE_DEPLOY: ${{ inputs.force_deploy }}
-          DEPLOY_UI: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') }}
-          DEPLOY_SERVER: ${{ contains(format(',{0},', inputs.deploy_targets), ',server,') }}
-          DEPLOY_WEBSITE: ${{ contains(format(',{0},', inputs.deploy_targets), ',website,') }}
-          DEPLOY_DOCS: ${{ contains(format(',{0},', inputs.deploy_targets), ',docs,') }}
-        run: |
-          set -euo pipefail
-          node ../scripts/pipeline/release/compute-deploy-plan.mjs \
-            --deploy-environment "${ENVIRONMENT}" \
-            --source-ref "${SOURCE_SHA}" \
-            --force-deploy "${FORCE_DEPLOY}" \
-            --deploy-ui "${DEPLOY_UI}" \
-            --deploy-server "${DEPLOY_SERVER}" \
-            --deploy-website "${DEPLOY_WEBSITE}" \
-            --deploy-docs "${DEPLOY_DOCS}" \
-            --github-output "$GITHUB_OUTPUT"
-      - name: Admit reconstructable resumed UI publication intent
-        if: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' }}
-        env:
-          CURRENT_EXPO_ACTION: ${{ inputs.ui_expo_action }}
-          RESUME_EXPO_ACTION: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action }}
-        run: |
-          set -euo pipefail
-          if [ "$RESUME_EXPO_ACTION" != none ] && [ "$CURRENT_EXPO_ACTION" != none ] && [ "$RESUME_EXPO_ACTION" != "$CURRENT_EXPO_ACTION" ]; then
-            echo "Cannot combine resumed Expo action '$RESUME_EXPO_ACTION' with current action '$CURRENT_EXPO_ACTION' in one canonical UI publication." >&2
-            exit 1
-          fi
     if: ${{ github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref) }}
 
   snapshot_release_issues:
@@ -629,7 +242,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           GITHUB_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ needs.plan.outputs.source_sha }}
+          CANDIDATE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
           INCLUDE_DEVELOPMENT_STAGES: ${{ inputs.environment == 'preview' || (inputs.environment == 'production' && (inputs.confirm == 'release dev to main' || inputs.confirm == 'reset main from dev')) }}
           INCLUDE_PREVIEW_STAGE: ${{ inputs.environment == 'production' }}
         run: |
@@ -665,7 +278,7 @@ jobs:
     secrets: inherit
     with:
       source: ${{ (inputs.confirm == 'release preview to main' || inputs.confirm == 'reset main from preview') && 'preview' || 'dev' }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
+      source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       target: main
       mode: ${{ (inputs.confirm == 'reset main from preview' || inputs.confirm == 'reset main from dev') && 'reset' || 'fast_forward' }}
       dry_run: ${{ inputs.dry_run }}
@@ -686,7 +299,7 @@ jobs:
     secrets: inherit
     with:
       source: dev
-      source_sha: ${{ needs.plan.outputs.source_sha }}
+      source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       target: preview
       mode: fast_forward
       dry_run: ${{ inputs.dry_run }}
@@ -695,7 +308,7 @@ jobs:
 
   prepare_ui:
     name: Prepare exact UI OTA and unsigned desktop candidates
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_requested == 'true' && (needs.plan.outputs.deploy_ui_desktop_mode != 'none' || needs.plan.outputs.deploy_ui_expo_action == 'ota' || needs.plan.outputs.deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -706,25 +319,25 @@ jobs:
     secrets: inherit
     with:
       environment: ${{ inputs.environment }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_cross_promote: true
       preparation_only: true
       bump: none
       run_tests: false
       source_ci_result: ${{ inputs.shared_ci_result }}
       deploy_web: false
-      expo_action: ${{ needs.plan.outputs.deploy_ui_expo_action }}
-      desktop_mode: ${{ inputs.shared_desktop_prepared && 'none' || needs.plan.outputs.deploy_ui_desktop_mode }}
+      expo_action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action }}
+      desktop_mode: ${{ inputs.shared_desktop_prepared && 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode }}
       release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
-      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
-      ui_ota_complete: ${{ needs.plan.outputs.resume_ui_ota_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == inputs.ui_expo_action }}
+      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
+      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
+      ui_ota_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_ota_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
 
   publish_ui_native:
     name: Publish native store builds
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_resume_complete != 'true' && !(needs.plan.outputs.resume_ui_native_ios_complete == 'true' && needs.plan.outputs.resume_ui_native_android_complete == 'true') && (needs.plan.outputs.deploy_ui_expo_action == 'native' || needs.plan.outputs.deploy_ui_expo_action == 'native_submit' || needs.plan.outputs.deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && !(fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true') && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -733,20 +346,20 @@ jobs:
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       environment: ${{ inputs.environment }}
-      platform: ${{ needs.plan.outputs.resume_ui_native_ios_complete == 'true' && 'android' || needs.plan.outputs.resume_ui_native_android_complete == 'true' && 'ios' || 'all' }}
+      platform: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && 'android' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && 'ios' || 'all' }}
       profile: auto
-      action: ${{ needs.plan.outputs.deploy_ui_expo_action == 'native' && 'build_only' || 'build_and_submit' }}
-      build_android_apk: ${{ needs.plan.outputs.resume_ui_native_android_complete != 'true' && needs.plan.outputs.resume_ui_apk_complete != 'true' }}
-      publish_apk_release: ${{ needs.plan.outputs.resume_ui_native_android_complete != 'true' && needs.plan.outputs.resume_ui_apk_complete != 'true' && 'true' || 'false' }}
-      apk_release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
-      release_message: ${{ needs.plan.outputs.release_notes_expo_message }}
+      action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' && 'build_only' || 'build_and_submit' }}
+      build_android_apk: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' }}
+      publish_apk_release: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && 'true' || 'false' }}
+      apk_release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   publish_ui_apk:
     name: Publish native APK
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.outputs.resume_ui_native_android_complete == 'true' && needs.plan.outputs.resume_ui_apk_complete != 'true' && (needs.plan.outputs.deploy_ui_expo_action == 'native' || needs.plan.outputs.deploy_ui_expo_action == 'native_submit' || needs.plan.outputs.deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -755,18 +368,18 @@ jobs:
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       environment: ${{ inputs.environment }}
       platform: android
       profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
       action: build_only
       publish_apk_release: "true"
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   finalize_ui:
     name: Finalize and validate prepared desktop candidates
-    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && needs.plan.outputs.deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || needs.plan.outputs.publish_cli_binaries_needed != 'true') }}
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
     needs: [plan, prepare_ui, publish_cli_binaries]
     permissions:
       contents: write
@@ -775,19 +388,19 @@ jobs:
     secrets: inherit
     with:
       environment: ${{ inputs.environment }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       use_prepared: true
       publish_release: false
       candidate_cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
-      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
+      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
+      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
 
   deploy_ui:
-    if: ${{ (needs.finalize_ui.result == 'success' || (needs.plan.outputs.deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_requested == 'true' && (needs.plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
+    if: ${{ !cancelled() && (needs.finalize_ui.result == 'success' || (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' || needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
     needs:
       - plan
       - publish_cli_binaries
@@ -803,29 +416,29 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_cross_promote: true
       bump: none
       run_tests: false
       source_ci_result: ${{ inputs.shared_ci_result }}
       publication_only: ${{ needs.finalize_ui.result == 'success' }}
       use_prepared: ${{ needs.prepare_ui.result == 'success' }}
-      deploy_web: ${{ needs.plan.outputs.deploy_ui_web == 'true' }}
-      expo_action: ${{ needs.plan.outputs.deploy_ui_expo_action == 'full' && 'ota' || needs.plan.outputs.deploy_ui_expo_action == 'ota' && 'ota' || 'none' }}
-      desktop_mode: ${{ needs.plan.outputs.deploy_ui_desktop_mode }}
+      deploy_web: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' }}
+      expo_action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full' && 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' && 'ota' || 'none' }}
+      desktop_mode: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode }}
       candidate_cli_version: ${{ needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version || '' }}
       release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
-      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
-      ui_ota_complete: ${{ needs.plan.outputs.resume_ui_ota_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_native_ios_complete: ${{ needs.plan.outputs.resume_ui_native_ios_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_native_android_complete: ${{ needs.plan.outputs.resume_ui_native_android_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_apk_complete: ${{ needs.plan.outputs.resume_ui_apk_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == inputs.ui_expo_action }}
+      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
+      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
+      ui_ota_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_ota_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
+      ui_native_ios_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
+      ui_native_android_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
+      ui_apk_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
 
   deploy_server:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || needs.plan.outputs.resume_server_rolling_complete == 'true') && inputs.dry_run != true && needs.plan.outputs.deploy_server_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
     needs:
       - plan
       - promote_server_runtime
@@ -838,15 +451,15 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_cross_promote: true
       bump: none
       publish_runtime_release: false
-      server_version: ${{ needs.promote_server_runtime.outputs.version || needs.plan.outputs.resume_server_version }}
+      server_version: ${{ needs.promote_server_runtime.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}
       run_tests: false
 
   publish_server_runtime:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_server_runtime_needed == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -854,18 +467,19 @@ jobs:
     uses: ./.github/workflows/publish-server-runtime.yml
     secrets: inherit
     with:
+      prepared_version: ${{ inputs.shared_prepared_server_version }}
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_server_version }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      resume_version: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       publish_rolling: false
 
   publish_ui_web:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_ui_web_needed == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -873,18 +487,19 @@ jobs:
     uses: ./.github/workflows/publish-ui-web.yml
     secrets: inherit
     with:
+      prepared_version: ${{ inputs.shared_prepared_ui_web_version }}
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_ui_web_version || needs.plan.outputs.reuse_ui_web_version }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      resume_version: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_version || fromJSON(needs.plan.outputs.value || '{}').reuse_ui_web_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       publish_rolling: false
 
   publish_cli_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_cli_binaries_needed == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -892,18 +507,19 @@ jobs:
     uses: ./.github/workflows/publish-cli-binaries.yml
     secrets: inherit
     with:
+      prepared_version: ${{ inputs.shared_prepared_cli_version }}
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_cli_version }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      resume_version: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_cli_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       publish_rolling: false
 
   publish_hstack_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_stack == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_stack == 'true') }}
     needs:
       - plan
     permissions:
@@ -911,14 +527,15 @@ jobs:
     uses: ./.github/workflows/publish-hstack-binaries.yml
     secrets: inherit
     with:
+      prepared_version: ${{ inputs.shared_prepared_stack_version }}
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_stack_version }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      resume_version: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_stack_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       publish_rolling: false
 
   verify_candidates:
@@ -938,22 +555,22 @@ jobs:
     with:
       source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
       channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
-      candidate_source_sha: ${{ needs.plan.outputs.source_sha }}
+      candidate_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       candidate_cli_version: ${{ needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version || '' }}
       candidate_stack_version: ${{ needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version || '' }}
       candidate_server_version: ${{ needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version || '' }}
       candidate_ui_web_version: ${{ needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version || '' }}
       verify_stack_release: false
-      validation_profile: ${{ needs.plan.outputs.validation_profile }}
-      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' }}
-      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' }}
-      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' }}
+      validation_profile: ${{ fromJSON(needs.plan.outputs.value || '{}').validation_profile }}
+      risk_cli_upgrade: ${{ fromJSON(needs.plan.outputs.value || '{}').risk_cli_upgrade == 'true' }}
+      risk_session_continuity: ${{ fromJSON(needs.plan.outputs.value || '{}').risk_session_continuity == 'true' }}
+      risk_relay_upgrade: ${{ fromJSON(needs.plan.outputs.value || '{}').risk_relay_upgrade == 'true' }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
   verify_release_candidates:
     name: Aggregate selected candidate results
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && ((needs.publish_cli_binaries.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true') || (needs.plan.outputs.publish_cli_binaries_needed != 'true' && needs.verify_candidates.outputs.cli_verified != 'true')) && ((needs.publish_hstack_binaries.result == 'success' && needs.verify_candidates.outputs.stack_verified == 'true') || (needs.plan.outputs.publish_stack != 'true' && needs.verify_candidates.outputs.stack_verified != 'true')) && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.verify_candidates.outputs.server_verified != 'true')) && ((needs.publish_ui_web.result == 'success' && needs.verify_candidates.outputs.ui_web_verified == 'true') || (needs.plan.outputs.publish_ui_web_needed != 'true' && needs.verify_candidates.outputs.ui_web_verified != 'true'))) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && ((needs.publish_cli_binaries.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true') || (fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true' && needs.verify_candidates.outputs.cli_verified != 'true')) && ((needs.publish_hstack_binaries.result == 'success' && needs.verify_candidates.outputs.stack_verified == 'true') || (fromJSON(needs.plan.outputs.value || '{}').publish_stack != 'true' && needs.verify_candidates.outputs.stack_verified != 'true')) && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || (fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed != 'true' && needs.verify_candidates.outputs.server_verified != 'true')) && ((needs.publish_ui_web.result == 'success' && needs.verify_candidates.outputs.ui_web_verified == 'true') || (fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed != 'true' && needs.verify_candidates.outputs.ui_web_verified != 'true'))) }}
     needs:
       - plan
       - publish_cli_binaries
@@ -966,7 +583,7 @@ jobs:
       - run: echo "Every selected product passed its own candidate verification."
 
   promote_server_runtime:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.outputs.resume_server_rolling_complete != 'true' && needs.verify_candidates.outputs.server_verified == 'true' && needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version != '') }}
+    if: ${{ inputs.dry_run != true && (always() && fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete != 'true' && needs.verify_candidates.outputs.server_verified == 'true' && needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version != '') }}
     needs:
       - plan
       - verify_candidates
@@ -979,14 +596,14 @@ jobs:
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       retry_version: ${{ needs.publish_server_runtime.outputs.version }}
 
   promote_ui_web:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.outputs.resume_ui_web_rolling_complete != 'true' && needs.verify_candidates.outputs.ui_web_verified == 'true' && needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version != '') }}
+    if: ${{ inputs.dry_run != true && (always() && fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete != 'true' && needs.verify_candidates.outputs.ui_web_verified == 'true' && needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version != '') }}
     needs:
       - plan
       - verify_candidates
@@ -999,14 +616,14 @@ jobs:
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       retry_version: ${{ needs.publish_ui_web.outputs.version }}
 
   promote_cli_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.outputs.resume_cli_rolling_complete != 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version != '') }}
+    if: ${{ inputs.dry_run != true && (always() && fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete != 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version != '') }}
     needs:
       - plan
       - verify_candidates
@@ -1019,14 +636,14 @@ jobs:
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       retry_version: ${{ needs.publish_cli_binaries.outputs.version }}
 
   promote_hstack_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.outputs.resume_stack_rolling_complete != 'true' && needs.verify_candidates.outputs.stack_verified == 'true' && needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version != '') }}
+    if: ${{ inputs.dry_run != true && (always() && fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete != 'true' && needs.verify_candidates.outputs.stack_verified == 'true' && needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version != '') }}
     needs:
       - plan
       - verify_candidates
@@ -1039,14 +656,14 @@ jobs:
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
       retry_version: ${{ needs.publish_hstack_binaries.outputs.version }}
 
   publish_docker:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_docker_needed == 'true' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_docker_needed == 'true' && (fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')) }}
     needs:
       - plan
       - publish_cli_binaries
@@ -1059,17 +676,17 @@ jobs:
     secrets: inherit
     with:
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      promotion_source_ref: ${{ needs.plan.outputs.source_ref }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      promotion_source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       server_version: ${{ needs.publish_server_runtime.outputs.version }}
       cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
       push_latest: true
-      build_relay: ${{ needs.plan.outputs.publish_docker_relay_needed == 'true' }}
-      build_dev_box: ${{ needs.plan.outputs.publish_docker_dev_box_needed == 'true' }}
+      build_relay: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_docker_relay_needed == 'true' }}
+      build_dev_box: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_docker_dev_box_needed == 'true' }}
 
   deploy_website:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_deploy_website_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_website_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true') }}
     needs:
       - plan
     permissions:
@@ -1080,13 +697,13 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_cross_promote: true
       bump: none
       run_build: true
 
   deploy_docs:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_deploy_docs_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_docs_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true') }}
     needs:
       - plan
     permissions:
@@ -1097,12 +714,12 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       allow_cross_promote: true
       run_build: true
 
   publish_npm:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_npm_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_npm_needed == 'true' && (needs.plan.outputs.npm_publish_cli_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.npm_publish_stack_needed != 'true' || needs.verify_candidates.outputs.stack_verified == 'true') && (needs.plan.outputs.npm_publish_server_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_npm_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_npm_needed == 'true' && (fromJSON(needs.plan.outputs.value || '{}').npm_publish_cli_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (fromJSON(needs.plan.outputs.value || '{}').npm_publish_stack_needed != 'true' || needs.verify_candidates.outputs.stack_verified == 'true') && (fromJSON(needs.plan.outputs.value || '{}').npm_publish_server_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')) }}
     needs:
       - plan
       - publish_cli_binaries
@@ -1116,19 +733,19 @@ jobs:
     secrets: inherit
     with:
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
-      publish_cli: ${{ needs.plan.outputs.npm_publish_cli_needed == 'true' }}
-      publish_stack: ${{ needs.plan.outputs.npm_publish_stack_needed == 'true' }}
-      publish_server: ${{ needs.plan.outputs.npm_publish_server_needed == 'true' }}
+      publish_cli: ${{ fromJSON(needs.plan.outputs.value || '{}').npm_publish_cli_needed == 'true' }}
+      publish_stack: ${{ fromJSON(needs.plan.outputs.value || '{}').npm_publish_stack_needed == 'true' }}
+      publish_server: ${{ fromJSON(needs.plan.outputs.value || '{}').npm_publish_server_needed == 'true' }}
       cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
       stack_version: ${{ needs.publish_hstack_binaries.outputs.version }}
       server_version: ${{ needs.publish_server_runtime.outputs.version }}
       channel: ${{ inputs.environment }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      promotion_source_ref: ${{ needs.plan.outputs.source_ref }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+      promotion_source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}
+      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       npm_tag: ${{ inputs.environment == 'production' && 'latest' || 'next' }}
       run_tests: false
-      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
 
   release_verify:
     name: Verify promoted release references
@@ -1153,7 +770,7 @@ jobs:
       - publish_homebrew_tap
       - publish_ui_native
       - publish_ui_apk
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.dry_run != true && needs.plan.result == 'success' && (needs.plan.result == 'success' || needs.plan.result == 'skipped') && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || needs.plan.outputs.resume_cli_rolling_complete == 'true' || (needs.plan.outputs.publish_cli_binaries_needed != 'true' && needs.promote_cli_binaries.result == 'skipped')) && (needs.promote_hstack_binaries.result == 'success' || needs.plan.outputs.resume_stack_rolling_complete == 'true' || (needs.plan.outputs.publish_stack != 'true' && needs.promote_hstack_binaries.result == 'skipped')) && (needs.promote_server_runtime.result == 'success' || needs.plan.outputs.resume_server_rolling_complete == 'true' || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.promote_server_runtime.result == 'skipped')) && (needs.promote_ui_web.result == 'success' || needs.plan.outputs.resume_ui_web_rolling_complete == 'true' || (needs.plan.outputs.publish_ui_web_needed != 'true' && needs.promote_ui_web.result == 'skipped')) && (needs.deploy_server.result == 'success' || needs.plan.outputs.resume_deploy_server_complete == 'true' || (needs.plan.outputs.deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped'))
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.dry_run != true && needs.plan.result == 'success' && (needs.plan.result == 'success' || needs.plan.result == 'skipped') && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true' && needs.promote_cli_binaries.result == 'skipped')) && (needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_stack != 'true' && needs.promote_hstack_binaries.result == 'skipped')) && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed != 'true' && needs.promote_server_runtime.result == 'skipped')) && (needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed != 'true' && needs.promote_ui_web.result == 'skipped')) && (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1172,12 +789,12 @@ jobs:
           node-version-file: .node-version
       - name: Verify rolling references bind the candidate SHA
         env:
-          EXPECTED_SHA: ${{ needs.plan.outputs.source_sha }}
+          EXPECTED_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
           CHANNEL_SUFFIX: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-          CLI_PROMOTED: ${{ needs.promote_cli_binaries.result == 'success' || needs.plan.outputs.resume_cli_rolling_complete == 'true' }}
-          HSTACK_PROMOTED: ${{ needs.promote_hstack_binaries.result == 'success' || needs.plan.outputs.resume_stack_rolling_complete == 'true' }}
-          SERVER_PROMOTED: ${{ needs.promote_server_runtime.result == 'success' || needs.plan.outputs.resume_server_rolling_complete == 'true' }}
-          UI_WEB_PROMOTED: ${{ needs.promote_ui_web.result == 'success' || needs.plan.outputs.resume_ui_web_rolling_complete == 'true' }}
+          CLI_PROMOTED: ${{ needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true' }}
+          HSTACK_PROMOTED: ${{ needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true' }}
+          SERVER_PROMOTED: ${{ needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' }}
+          UI_WEB_PROMOTED: ${{ needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' }}
         run: |
           set -euo pipefail
           for tag in server-$CHANNEL_SUFFIX stack-$CHANNEL_SUFFIX cli-$CHANNEL_SUFFIX ui-web-$CHANNEL_SUFFIX; do
@@ -1194,10 +811,10 @@ jobs:
               --remote origin
           done
       - name: Verify loaded server API revision
-        if: (needs.deploy_server.result == 'success' || needs.plan.outputs.resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL != '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL != ''))
+        if: (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL != '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL != ''))
         env:
           SERVER_API_VERSION_URL: ${{ inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL || vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL }}
-          CANDIDATE_SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          CANDIDATE_SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
         run: |
           set -euo pipefail
           test -n "$SERVER_API_VERSION_URL"
@@ -1205,7 +822,7 @@ jobs:
             --url "$SERVER_API_VERSION_URL" \
             --expected-source-sha "$CANDIDATE_SOURCE_SHA"
       - name: Record unavailable server runtime observation
-        if: (needs.deploy_server.result == 'success' || needs.plan.outputs.resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL == '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL == ''))
+        if: (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL == '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL == ''))
         run: |
           echo 'The server deployment was accepted, but this environment has no canonical API version URL configured; loaded-runtime identity remains unobserved.' >> "$GITHUB_STEP_SUMMARY"
 
@@ -1216,7 +833,7 @@ jobs:
       - publish_cli_binaries
       - promote_cli_binaries
       - verify_candidates
-    if: always() && inputs.dry_run != true && needs.plan.outputs.publish_homebrew_tap_needed == 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && (needs.promote_cli_binaries.result == 'success' || needs.plan.outputs.resume_cli_rolling_complete == 'true') && (needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version) != ''
+    if: always() && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true') && (needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version) != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1236,7 +853,7 @@ jobs:
       - name: Render the formula from the published release
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version }}
+          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/release/render-homebrew-packages.mjs \
@@ -1256,7 +873,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.tap_token.outputs.token }}
           TAP_REPO: ${{ github.repository_owner }}/${{ vars.HOMEBREW_TAP_REPO_NAME }}
-          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version }}
+          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version }}
         run: |
           set -euo pipefail
           rendered="$RUNNER_TEMP/homebrew/Formula/happier.rb"
@@ -1403,17 +1020,17 @@ jobs:
           node-version-file: .release-control/.node-version
       - name: Project release status facts
         env:
-          VERIFICATION_RISKS_JSON: ${{ needs.plan.outputs.verification_risks_json }}
+          VERIFICATION_RISKS_JSON: ${{ fromJSON(needs.plan.outputs.value || '{}').verification_risks_json }}
           RELEASE_RUN: ${{ github.run_id }}
           RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RELEASE_RUN_NAME: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || 'RELEASE — Publish (manual)' }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           RELEASE_CHANNEL: ${{ inputs.environment }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha || inputs.authorized_promotion_source_sha }}
-          REQUEST_CLI: ${{ needs.plan.outputs.resume_cli_requested == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' }}
-          REQUEST_STACK: ${{ needs.plan.outputs.resume_stack_requested == 'true' || needs.plan.outputs.publish_stack == 'true' }}
-          REQUEST_SERVER: ${{ needs.plan.outputs.resume_server_requested == 'true' || needs.plan.outputs.publish_server_runtime_needed == 'true' }}
-          REQUEST_UI_WEB: ${{ needs.plan.outputs.resume_ui_web_requested == 'true' || needs.plan.outputs.publish_ui_web_needed == 'true' }}
+          SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha || inputs.authorized_promotion_source_sha }}
+          REQUEST_CLI: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_cli_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed == 'true' }}
+          REQUEST_STACK: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_stack_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_stack == 'true' }}
+          REQUEST_SERVER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_server_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed == 'true' }}
+          REQUEST_UI_WEB: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed == 'true' }}
           CLI_CANDIDATE_RESULT: ${{ needs.publish_cli_binaries.result }}
           STACK_CANDIDATE_RESULT: ${{ needs.publish_hstack_binaries.result }}
           SERVER_CANDIDATE_RESULT: ${{ needs.publish_server_runtime.result }}
@@ -1426,30 +1043,30 @@ jobs:
           HSTACK_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.stack_verified == 'true' }}
           SERVER_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.server_verified == 'true' }}
           UI_WEB_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.ui_web_verified == 'true' }}
-          REQUEST_DEPLOY_UI: ${{ needs.plan.outputs.resume_deploy_ui_requested == 'true' || needs.plan.outputs.deploy_ui_requested == 'true' }}
-          REQUEST_DEPLOY_SERVER: ${{ needs.plan.outputs.resume_deploy_server_requested == 'true' || needs.plan.outputs.deploy_server_requested == 'true' }}
-          REQUEST_DEPLOY_WEBSITE: ${{ needs.plan.outputs.resume_deploy_website_requested == 'true' || needs.plan.outputs.deploy_website_requested == 'true' }}
-          REQUEST_DEPLOY_DOCS: ${{ needs.plan.outputs.resume_deploy_docs_requested == 'true' || needs.plan.outputs.deploy_docs_requested == 'true' }}
-          REQUEST_DOCKER: ${{ needs.plan.outputs.resume_docker_requested == 'true' || needs.plan.outputs.publish_docker_needed == 'true' }}
-          REQUEST_HOMEBREW: ${{ needs.plan.outputs.publish_homebrew_tap_needed == 'true' }}
+          REQUEST_DEPLOY_UI: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' }}
+          REQUEST_DEPLOY_SERVER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true' }}
+          REQUEST_DEPLOY_WEBSITE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true' }}
+          REQUEST_DEPLOY_DOCS: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true' }}
+          REQUEST_DOCKER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_docker_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_docker_needed == 'true' }}
+          REQUEST_HOMEBREW: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' }}
           HOMEBREW_RESULT: ${{ needs.publish_homebrew_tap.result }}
-          REQUEST_NPM: ${{ needs.plan.outputs.resume_npm_requested == 'true' || needs.plan.outputs.publish_npm_needed == 'true' }}
-          DEPLOY_UI_WEB: ${{ needs.plan.outputs.resume_deploy_ui_web_requested == 'true' || needs.plan.outputs.deploy_ui_web == 'true' }}
-          DEPLOY_UI_EXPO_ACTION: ${{ needs.plan.outputs.deploy_ui_expo_action || needs.plan.outputs.resume_deploy_ui_expo_action || 'none' }}
-          DEPLOY_UI_DESKTOP_MODE: ${{ needs.plan.outputs.deploy_ui_desktop_mode || needs.plan.outputs.resume_deploy_ui_desktop_mode || 'none' }}
-          NPM_PUBLISH_CLI: ${{ needs.plan.outputs.resume_npm_publish_cli_requested == 'true' || needs.plan.outputs.npm_publish_cli_needed == 'true' }}
-          NPM_PUBLISH_STACK: ${{ needs.plan.outputs.resume_npm_publish_stack_requested == 'true' || needs.plan.outputs.npm_publish_stack_needed == 'true' }}
-          NPM_PUBLISH_SERVER: ${{ needs.plan.outputs.resume_npm_publish_server_requested == 'true' || needs.plan.outputs.npm_publish_server_needed == 'true' }}
-          DEPLOY_UI_RESUME_COMPLETE: ${{ needs.plan.outputs.deploy_ui_resume_complete }}
-          DEPLOY_SERVER_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_deploy_server_complete }}
-          DEPLOY_WEBSITE_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_deploy_website_complete }}
-          DEPLOY_DOCS_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_deploy_docs_complete }}
-          DOCKER_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_docker_complete }}
-          NPM_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_npm_complete }}
-          CLI_ROLLING_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_cli_rolling_complete }}
-          STACK_ROLLING_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_stack_rolling_complete }}
-          SERVER_ROLLING_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_server_rolling_complete }}
-          UI_WEB_ROLLING_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_ui_web_rolling_complete }}
+          REQUEST_NPM: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_npm_needed == 'true' }}
+          DEPLOY_UI_WEB: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_web_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' }}
+          DEPLOY_UI_EXPO_ACTION: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action || 'none' }}
+          DEPLOY_UI_DESKTOP_MODE: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_desktop_mode || 'none' }}
+          NPM_PUBLISH_CLI: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_publish_cli_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').npm_publish_cli_needed == 'true' }}
+          NPM_PUBLISH_STACK: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_publish_stack_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').npm_publish_stack_needed == 'true' }}
+          NPM_PUBLISH_SERVER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_publish_server_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').npm_publish_server_needed == 'true' }}
+          DEPLOY_UI_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete }}
+          DEPLOY_SERVER_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete }}
+          DEPLOY_WEBSITE_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_complete }}
+          DEPLOY_DOCS_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_complete }}
+          DOCKER_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_docker_complete }}
+          NPM_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_complete }}
+          CLI_ROLLING_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete }}
+          STACK_ROLLING_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete }}
+          SERVER_ROLLING_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete }}
+          UI_WEB_ROLLING_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete }}
           CANDIDATE_RESULT: ${{ needs.plan.result }}
           IMMUTABLE_VERIFICATION_RESULT: ${{ needs.verify_release_candidates.result }}
           CLI_RESULT: ${{ needs.promote_cli_binaries.result }}
@@ -1505,7 +1122,7 @@ jobs:
     secrets: inherit
     with:
       source: main
-      source_sha: ${{ needs.plan.outputs.source_sha }}
+      source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       target: dev
       mode: fast_forward
       dry_run: false

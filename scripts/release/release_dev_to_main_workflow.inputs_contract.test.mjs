@@ -1,3 +1,6 @@
+import { readFileSync as readChannelPlanFile } from 'node:fs';
+import { parse as parseChannelPlan } from 'yaml';
+const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -75,36 +78,36 @@ test('release workflow resolves the public profile internally before CI and plan
   const channel = parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   assert.equal(parsed.jobs.supported_old_relay_compatibility, undefined);
   assert.equal(channel.jobs.release_preflight, undefined);
-  assert.equal(channel.jobs.plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
-  assert.equal(channel.jobs.plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
+  assert.equal(channelPlan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
+  assert.equal(channelPlan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.doesNotMatch(raw, /inputs\.checks_profile/, 'no workflow path may retain a caller-selected checks profile');
 });
 
 test('release workflow derives promote mode from confirm and uses compact defaults for advanced options', async () => {
-  const raw = await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8');
+  const raw = await readFile(join(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8');
 
-  assert.match(raw, /CONFIRM:\s*\$\{\{ inputs\.confirm \}\}/, 'confirm should cross the workflow boundary as environment data');
+  assert.match(raw, /CONFIRM:\s*\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.confirm \}\}/, 'confirm should cross the workflow boundary as environment data');
   assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/, 'the canonical dispatch validator should own promotion selection');
-  assert.doesNotMatch(raw, /confirm="\$\{\{ inputs\.confirm \}\}"/, 'workflow input must not be interpolated into shell source');
-  assert.doesNotMatch(raw, /inputs\.promote_mode/, 'workflow should not read promote_mode input anymore');
+  assert.doesNotMatch(raw, /confirm="\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.confirm \}\}"/, 'workflow input must not be interpolated into shell source');
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.promote_mode/, 'workflow should not read promote_mode input anymore');
 
-  assert.doesNotMatch(raw, /inputs\.custom_checks/, 'manual release workflow should not expose custom check toggles');
-  assert.doesNotMatch(raw, /inputs\.run_providers/, 'manual release workflow should not wire provider checks directly');
-  assert.doesNotMatch(raw, /inputs\.providers_preset/, 'manual release workflow should not expose provider preset');
-  assert.doesNotMatch(raw, /inputs\.providers_tier/, 'manual release workflow should not expose provider tier');
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.custom_checks/, 'manual release workflow should not expose custom check toggles');
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.run_providers/, 'manual release workflow should not wire provider checks directly');
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.providers_preset/, 'manual release workflow should not expose provider preset');
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.providers_tier/, 'manual release workflow should not expose provider tier');
 
-  assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',ui,'\)/);
-  assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',server,'\)/);
-  assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',website,'\)/);
-  assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',docs,'\)/);
+  assert.match(raw, /contains\(format\(',\{0\},', fromJSON\(steps\.request\.outputs\.request_json\)\.deploy_targets\), ',ui,'\)/);
+  assert.match(raw, /contains\(format\(',\{0\},', fromJSON\(steps\.request\.outputs\.request_json\)\.deploy_targets\), ',server,'\)/);
+  assert.match(raw, /contains\(format\(',\{0\},', fromJSON\(steps\.request\.outputs\.request_json\)\.deploy_targets\), ',website,'\)/);
+  assert.match(raw, /contains\(format\(',\{0\},', fromJSON\(steps\.request\.outputs\.request_json\)\.deploy_targets\), ',docs,'\)/);
 
-  assert.match(raw, /deploy_ui_desktop_mode:\s*\$\{\{[^\n]*inputs\.desktop_mode/);
-  assert.doesNotMatch(raw, /desktop_build:\s*\$\{\{ inputs\.desktop_mode != 'none' \}\}/);
-  assert.doesNotMatch(raw, /desktop_publish_release:\s*\$\{\{ inputs\.desktop_mode == 'build_and_publish' \}\}/);
+  assert.match(raw, /deploy_ui_desktop_mode:\s*\$\{\{[^\n]*fromJSON\(steps\.request\.outputs\.request_json\)\.desktop_mode/);
+  assert.doesNotMatch(raw, /desktop_build:\s*\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.desktop_mode != 'none' \}\}/);
+  assert.doesNotMatch(raw, /desktop_publish_release:\s*\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.desktop_mode == 'build_and_publish' \}\}/);
   assert.doesNotMatch(raw, /expo_builder:\s*eas_cloud/);
   assert.doesNotMatch(raw, /expo_profile:\s*auto/);
   assert.doesNotMatch(raw, /expo_platform:\s*all/);
-  assert.doesNotMatch(raw, /inputs\.bump_app_override/);
-  assert.doesNotMatch(raw, /inputs\.bump_cli_override/);
-  assert.doesNotMatch(raw, /inputs\.bump_stack_override/);
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.bump_app_override/);
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.bump_cli_override/);
+  assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.bump_stack_override/);
 });

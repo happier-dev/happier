@@ -49,6 +49,16 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      preparation_only:
+        description: Build unsigned candidates without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of same-run unsigned candidates to finalize
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -91,7 +101,7 @@ on:
     outputs:
       version:
         description: Exact immutable CLI version published by this invocation
-        value: ${{ jobs.finalize_publish.outputs.version || jobs.prepare.outputs.resume_version }}
+        value: ${{ jobs.finalize_publish.outputs.version || jobs.prepare.outputs.resume_version || jobs.prepare.outputs.version }}
 
 permissions:
   contents: read
@@ -146,23 +156,12 @@ jobs:
       - name: Validate publisher inputs
         env:
           CHANNEL: ${{ inputs.channel }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           case "$CHANNEL" in
             stable|preview|dev) ;;
             *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
-          if [ -n "$RETRY_VERSION" ] && [ -n "$RESUME_VERSION" ]; then
-            echo "retry_version and resume_version are mutually exclusive." >&2
-            exit 1
-          fi
-          if [[ -n "$RETRY_VERSION" || -n "$RESUME_VERSION" ]] && [[ ! "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "authorized_sha must be a full lowercase 40-character commit SHA for retry or resume." >&2
-            exit 1
-          fi
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -174,6 +173,14 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Validate same-run unsigned phase inputs
+        env:
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Authorize release actor
         if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
@@ -272,18 +279,19 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cli-source-${{ steps.source.outputs.source_sha }}
+          name: cli-source-${{ inputs.channel }}-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Allocate immutable version
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
@@ -291,10 +299,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          VERSION_ARGS=()
+          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION"); fi
           node scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --base-version "$CANDIDATE_BASE_VERSION" \
+            "${VERSION_ARGS[@]}" \
             --resolve-version-only \
             --github-output "$GITHUB_OUTPUT" \
             --run-contracts false \
@@ -304,7 +315,7 @@ jobs:
 
   build_windows_service_launcher:
     name: Build Windows service launcher
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     runs-on: windows-2022
     timeout-minutes: 20
@@ -313,7 +324,7 @@ jobs:
       - name: Download exact candidate source transport
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cli-source-${{ needs.prepare.outputs.source_sha }}
+          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}\cli-source
       - name: Materialize candidate source without repository authority
         shell: pwsh
@@ -336,14 +347,14 @@ jobs:
       - name: Upload exact launcher artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cli-windows-service-launcher-${{ needs.prepare.outputs.source_sha }}
+          name: cli-windows-service-launcher-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
           if-no-files-found: error
           retention-days: 2
 
   build_linux_arm64_pty:
     name: Build Linux ARM64 PTY addon
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     runs-on: ubuntu-24.04-arm
     permissions: {}
@@ -351,7 +362,7 @@ jobs:
       - name: Download exact candidate source transport
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cli-source-${{ needs.prepare.outputs.source_sha }}
+          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source
       - name: Materialize candidate source without repository authority
         env:
@@ -387,14 +398,14 @@ jobs:
       - name: Upload exact native PTY addon
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cli-linux-arm64-pty-${{ needs.prepare.outputs.source_sha }}
+          name: cli-linux-arm64-pty-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/native/node-pty/linux-arm64/pty.node
           if-no-files-found: error
           retention-days: 2
 
   build_candidate:
     name: Build unsigned CLI candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_windows_service_launcher, build_linux_arm64_pty]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -403,7 +414,7 @@ jobs:
       - name: Download exact candidate source transport
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cli-source-${{ needs.prepare.outputs.source_sha }}
+          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source
       - name: Materialize candidate source without repository authority
         env:
@@ -418,12 +429,12 @@ jobs:
       - name: Download exact Windows service launcher
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cli-windows-service-launcher-${{ needs.prepare.outputs.source_sha }}
+          name: cli-windows-service-launcher-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: packages/cli-common/native/windows/bin/windows-x64
       - name: Download exact Linux ARM64 PTY addon
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cli-linux-arm64-pty-${{ needs.prepare.outputs.source_sha }}
+          name: cli-linux-arm64-pty-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/native/node-pty/linux-arm64
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -468,7 +479,7 @@ jobs:
 
   finalize_darwin:
     name: Sign and notarize CLI (both architectures)
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
     runs-on: macos-15
     timeout-minutes: 240
@@ -648,7 +659,7 @@ jobs:
 
   finalize_publish:
     name: Finalize and publish exact CLI candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate, finalize_darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
