@@ -376,9 +376,12 @@ describe('registerHappierMcpBuiltInTools', () => {
     expect(prepared.registrations.map(entry => entry.tool.name)).toEqual(['opaque_result', 'representable_result']);
     expect(prepared.registrations[0].meta).not.toHaveProperty('outputSchema');
     expect(prepared.registrations[1].meta).not.toHaveProperty('outputSchema');
-    expect(() => prepareHappierMcpToolInventory({
+    const invalidInput = prepareHappierMcpToolInventory({
       inventory: { ...inventory, tools: [{ ...tool, inputSchema: outputSchema }] }, sessionId: 'sess-1',
-    })).toThrow(ActionJsonSchemaProjectionError);
+    });
+    const invalidMeta = invalidInput.registrations[0]!.meta as { inputSchema: z.ZodMiniType };
+    expect(() => z.toJSONSchema(invalidMeta.inputSchema, { target: 'draft-7', io: 'input' }))
+      .toThrow(ActionJsonSchemaProjectionError);
   });
 
   it('projects admitted native capture pixels for the host Session and refuses missing or substituted media', async () => {
