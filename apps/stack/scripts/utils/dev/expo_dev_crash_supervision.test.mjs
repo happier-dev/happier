@@ -18,6 +18,64 @@ import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { ensureServerGeneratedProviderOutputs } from '../proc/pm.mjs';
 import { ensureUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
+import { resolveBorrowedExpoRuntime } from '../../runtime/shared/borrowed_expo.mjs';
+import { beginPendingSourceStart, registerSourceRestartRunner } from '../../runtime/shared/pending_source_start.mjs';
+
+for (const outcome of ['ready', 'exit']) test(`borrowed UI waits for Metro readiness after server preparation ends: ${outcome}`, { timeout: 15000 }, async t => {
+  const fixture = await createMinimalMonorepoFixture(t, { prefix: 'hstack-expo-borrower-readiness-' });
+  const producerStackName = 'expo-producer';
+  const storageDir = fixture.path('stacks');
+  const baseDir = join(storageDir, producerStackName);
+  const runtimeStatePath = join(baseDir, 'stack.runtime.json');
+  const readyPath = fixture.path('metro-ready');
+  const children = [];
+  let owner;
+  t.after(async () => {
+    await owner?.close?.();
+    for (const child of children) await killProcessTree(child, 'SIGTERM');
+    await Promise.all(children.map(child => child.completion));
+  });
+  await mkdir(join(fixture.uiDir, 'node_modules/.bin'), { recursive: true });
+  const executable = join(fixture.uiDir, 'node_modules/.bin/expo');
+  await writeFile(executable, `#!${process.execPath}
+const fs = require('node:fs');
+require('node:http').createServer((_request, response) => {
+  const ready = fs.existsSync(${JSON.stringify(readyPath)});
+  response.writeHead(ready ? 200 : 503).end(ready ? 'packager-status:running' : 'starting');
+}).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');
+`);
+  await chmod(executable, 0o755);
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_STACK_REPO_DIR: fixture.root,
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
+    HAPPIER_STACK_EXPO_DEV_PORT: String(await allocateAvailableLocalhostPort()),
+    HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'stable' };
+  const pending = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: fixture.root, env });
+  t.after(() => pending.dispose());
+  await registerSourceRestartRunner({ stackBaseDir: baseDir, requestId: pending.requestId, runnerPid: process.pid });
+  owner = await ensureDevExpoServer({ startUi: true, uiDir: fixture.uiDir, autostart: { baseDir }, baseEnv: env,
+    stackMode: true, stackName: producerStackName, runtimeStatePath, envPath: join(baseDir, 'env'),
+    children, quiet: true, spawnOptions: { silent: true } });
+  assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).expo.status, 'starting');
+  const query = { rootDir: fixture.root, producerStackName, env };
+  assert.equal((await resolveBorrowedExpoRuntime(query)).status, 'restarting');
+  const waiting = resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal });
+  if (outcome === 'ready') {
+    await writeFile(readyPath, 'ready');
+    assert.equal((await waiting).running, true);
+    await t.waitFor(async () => assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).expo.status, 'ready'));
+  }
+  await killProcessTree(owner.proc, 'SIGTERM');
+  await owner.proc.completion;
+  await t.waitFor(async () => assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).expo.status, 'unavailable'));
+  if (outcome === 'exit') {
+    const result = await waiting;
+    assert.equal(result.status, 'degraded');
+    assert.equal(result.failure.code, 'ESOURCERESTARTEXPOEXITED');
+  }
+  assert.equal((await resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal })).status, 'degraded');
+});
 
 test('dependency output preparation and installation preserve a serving Expo',
   { timeout: 15000, skip: process.platform === 'win32' }, async t => {
@@ -1205,4 +1263,25 @@ test('Plugin UI retirement runs once per reported publication, one pass at a tim
   }
   assert.equal(passes.length, 3, 'one retention pass per publication line');
   assert.equal(overlapped, false, 'passes never overlap');
+});
+
+
+test('terminal Expo startup refusal settles the borrowed restart with its original code', async t => {
+  const fixture = await createMinimalMonorepoFixture(t, { prefix: 'hstack-expo-start-refusal-' });
+  const stackBaseDir = fixture.path('stacks', 'expo-producer');
+  const runtimeStatePath = join(stackBaseDir, 'stack.runtime.json');
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0' };
+  const pending = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root, env });
+  t.after(() => pending.dispose());
+  await registerSourceRestartRunner({ stackBaseDir, requestId: pending.requestId, runnerPid: process.pid });
+  let original;
+  await assert.rejects(ensureDevExpoServer({ startUi: true, uiDir: fixture.uiDir, autostart: { baseDir: stackBaseDir },
+    baseEnv: env, stackMode: true, stackName: 'expo-producer', runtimeStatePath,
+    envPath: join(stackBaseDir, 'env'), children: [], quiet: true }), error => { original = error; return error.code === 'ENOENT'; });
+  const { readPendingSourceRestart } = await import('../../runtime/shared/pending_source_start.mjs');
+  const restart = await readPendingSourceRestart({ stackBaseDir });
+  assert.equal(restart.state, 'failed');
+  assert.equal(restart.failure.code, original.code);
 });

@@ -29,6 +29,7 @@ import {
 } from './utils/stack/runtime_state.mjs';
 import { STACK_RUNTIME_DAEMON_MEMBERSHIP_INTERVAL_MS, syncStackRuntimeDaemonPidFromDaemonState } from './utils/stack/runtime_daemon_state.mjs';
 import { startOwnerDaemonLifecycleReconciler } from './utils/dev/daemonLifecycleReconciler.mjs';
+import { publishDevTargetRuntimeState } from './utils/dev/target_runtime_state.mjs';
 import { resolveStackContext } from './utils/stack/context.mjs';
 import { resolveServerPortFromEnv, resolveServerUrls } from './utils/server/urls.mjs';
 import {
@@ -1180,11 +1181,9 @@ async function main() {
       remoteServerRuntimeConfig,
       syncTargets: devTargets,
       targetPlans: servicePlans.targets,
-      onTargetStateChange: async ({ name, ...state }) => {
+      onTargetStateChange: async state => {
         if (!stackMode || !runtimeStatePath) return;
-        await recordStackRuntimeUpdate(runtimeStatePath, {
-          remoteTargets: { [name]: state },
-        });
+        await publishDevTargetRuntimeState({ runtimeStatePath, stackBaseDir: autostart.baseDir, state });
       },
       env: baseEnv,
     };

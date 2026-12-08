@@ -113,6 +113,19 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
   const deadline = Date.now() + budgetMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   try {
+    if (info?.runtime?.borrowedExpo?.failure) {
+      check = 'borrowed_ui';
+      throw Object.assign(new Error('Borrowed Expo restart failed'), info.runtime.borrowedExpo.failure);
+    }
+    if (info?.runtime?.borrowedExpo?.status === 'restarting') {
+      check = 'borrowed_ui';
+      const { resolveBorrowedExpoRuntime } = await import('../runtime/shared/borrowed_expo.mjs');
+      const borrowed = await resolveBorrowedExpoRuntime({ rootDir, producerStackName: info.runtime.borrowedExpo.producerStackName,
+        waitForRestart: true, signal: budget });
+      if (borrowed.failure) throw Object.assign(new Error('Borrowed Expo restart failed'), borrowed.failure);
+      const { readStackInfoSnapshot } = await import('./stack_info_snapshot.mjs');
+      info = await readStackInfoSnapshot({ rootDir, stackName });
+    }
     const reload = await readThisReloadRecord({ stackBaseDir: info?.baseDir, startedAt });
     // QA train canary: the validity checks refuse READY only on Stacks that opted in (HAPPIER_STACK_QA_TRAIN=1).
     const { readEnvObjectFromFile } = await import('../utils/env/read.mjs');

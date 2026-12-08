@@ -5,6 +5,14 @@
 // the owner hanging up: run the child's own SIGHUP cleanup, or end it.
 import { LAUNCHER_RELEASE } from './foreground_child.mjs';
 
+const disconnectCleanup = new Set();
+
+/** Lifecycle publishers finish before the existing hangup cleanup can exit. */
+export function registerLauncherDisconnectCleanup(cleanup) {
+  disconnectCleanup.add(cleanup);
+  return () => disconnectCleanup.delete(cleanup);
+}
+
 if (process.channel) {
   const onRelease = message => {
     if (message !== LAUNCHER_RELEASE) return;
@@ -12,7 +20,10 @@ if (process.channel) {
     process.off('message', onRelease);
     if (process.connected) process.disconnect();
   };
-  const onDisconnect = () => {
+  const onDisconnect = async () => {
+    for (const result of await Promise.allSettled([...disconnectCleanup].map(cleanup => cleanup()))) {
+      if (result.status === 'rejected') console.error('[stack] launcher disconnect publication failed:', result.reason);
+    }
     if (process.listenerCount('SIGHUP') > 0) process.emit('SIGHUP', 'SIGHUP');
     else process.kill(process.pid, process.platform === 'win32' ? 'SIGTERM' : 'SIGHUP');
   };

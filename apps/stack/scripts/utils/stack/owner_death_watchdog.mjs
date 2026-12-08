@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { normalizeStackRuntimeOwnerStartedAt } from './runtime_owner_incarnation.mjs';
 
 const ownerDeathWatchdogRunnerPath = fileURLToPath(new URL('./owner_death_watchdog_runner.mjs', import.meta.url));
+export const STACK_OWNER_WATCHDOG_READY = 'happier:stack-owner-watchdog-ready';
+let adoptedOwnerWatchdog = null;
 
 function parsePositiveInt(value, fallback = 0) {
   const parsed = Number(value);
@@ -36,6 +38,11 @@ export function spawnStackOwnerDeathWatchdog({
   if (!ownerPidNum || !ownerStartedAtValue || !rootDirValue || !stackNameValue || !baseDirValue || !runtimeStatePathValue) {
     return null;
   }
+  // The replacement gate can adopt this same observer before importing dev.
+  // Its normal runtime startup then reuses that process for the same owner.
+  if (adoptedOwnerWatchdog?.ownerPid === ownerPidNum && adoptedOwnerWatchdog.ownerStartedAt === ownerStartedAtValue
+    && adoptedOwnerWatchdog.baseDir === baseDirValue && adoptedOwnerWatchdog.child.exitCode == null
+    && adoptedOwnerWatchdog.child.signalCode == null) return adoptedOwnerWatchdog.child;
 
   const effectivePollMs = parsePositiveInt(pollMs, 1000);
   const watchesParent = ownerPidNum === process.pid;
@@ -79,6 +86,18 @@ export function spawnStackOwnerDeathWatchdog({
       detached: process.platform !== 'win32',
     },
   );
+  child.ready = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(Object.assign(new Error('Stack owner observer exited before adoption'),
+      { code: 'ESOURCERESTARTOBSERVEREXITED', exitCode: code, signal })));
+    child.on('message', function onReady(message) {
+      if (message !== STACK_OWNER_WATCHDOG_READY) return;
+      child.off('message', onReady);
+      resolve();
+    });
+  });
+  child.ready.catch(() => {});
+  if (watchesParent) adoptedOwnerWatchdog = { ownerPid: ownerPidNum, ownerStartedAt: ownerStartedAtValue, baseDir: baseDirValue, child };
   child.channel?.unref();
   child.unref?.();
   return child;

@@ -21,7 +21,7 @@ import { sourceWebExportDiagnosticEnv } from '../../build/sourceWebExportArgs.mj
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { coercePort } from '../server/port.mjs';
 import { parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../../runtime/shared/pending_source_start.mjs';
-import { formatSourceReloadRefusal, parseSourceReloadRefusalLine, recordSourceReloadRefusal } from '../../runtime/shared/source_reload_refusal.mjs';
+import { formatSourceReloadRefusal, parseSourceReloadRefusalLine, readSourceReloadRefusal, recordSourceReloadRefusal } from '../../runtime/shared/source_reload_refusal.mjs';
 import { parseSourceRuntimeSourceCapturesLine, parseSourceRuntimeSourceTimesLine } from '../../runtime/shared/source_bundle_record.mjs';
 
 import { appendBoundedTail, formatFailureDiagnostic, killProcessTree, redactFailureDiagnostic, run, spawnProc } from '../proc/proc.mjs';
@@ -625,6 +625,7 @@ export async function startStackDevTargets(
       serviceStatus,
       status,
       reason: null,
+      failure: null,
       ...(status === 'running' ? { phase: null, error: null } : {}),
       ...(controlled && (serviceStatus.server === 'running' || serviceStatus.daemon === 'running')
         ? { runtimeSnapshotId: resolvePlanRuntime(plan).snapshot.snapshotId } : {}),
@@ -1332,6 +1333,7 @@ export async function startStackDevTargets(
         publishTargetState(plan, error.retryable === false ? 'failed' : 'retrying', {
           phase,
           error: error instanceof Error ? error.message : String(error),
+          ...(error.retryable === false ? { failure: { code: 'remote_target_failed', ...readSourceReloadRefusal(error, infraEnv) } } : {}),
         });
         if (error.retryable === false) throw error;
         logger.error?.(
@@ -1607,6 +1609,7 @@ export async function startStackDevTargets(
               await stopProcess(tunnel);
               targetFailuresByTarget.set(target.name, { name: target.name, phase: environmentRefusal.phase, error: environmentRefusal });
               publishTargetState(plan, 'failed', { phase: environmentRefusal.phase, error: environmentRefusal.message,
+                failure: readSourceReloadRefusal(environmentRefusal, infraEnv),
                 ...(preparedReloadFailure ? { reason: environmentRefusal.code } : {}) });
               logger.error?.(environmentRefusal.message);
               return;
@@ -1785,7 +1788,8 @@ export async function startStackDevTargets(
             });
           } catch (error) {
             stopFailure ??= error;
-            await publishTargetState(plan, 'failed', { phase: 'stop', error: error instanceof Error ? error.message : String(error) });
+            await publishTargetState(plan, 'failed', { phase: 'stop', error: error instanceof Error ? error.message : String(error),
+              failure: { code: 'remote_target_stop_failed', ...readSourceReloadRefusal(error, infraEnv) } });
           }
         }
         for (const worker of workersByTarget.values()) {
@@ -1811,7 +1815,8 @@ export async function startStackDevTargets(
           sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop: false }, { runProcess, logger });
         await publishTargetState(plan, 'stopped', { phase: null, error: null });
       } catch (cleanupError) {
-        await publishTargetState(plan, 'failed', { phase: 'stop', error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) });
+        await publishTargetState(plan, 'failed', { phase: 'stop', error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          failure: { code: 'remote_target_stop_failed', ...readSourceReloadRefusal(cleanupError, infraEnv) } });
       }
     }
     for (const worker of workersByTarget.values()) {

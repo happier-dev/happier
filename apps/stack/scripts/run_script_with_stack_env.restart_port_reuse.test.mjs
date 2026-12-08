@@ -1,5 +1,5 @@
-import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 // @happier-test-preparation source-condition
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -1337,4 +1337,27 @@ test('inspectExistingStartLikeRuntime treats --expo-tailscale as a mobile reques
   });
 
   assert.equal(result.wantsMobile, true);
+});
+
+
+test('repo-dev restart owns borrowed Expo lifecycle when the server is external', { timeout: 30000 }, async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs', 'repo-dev-a1cc5e0671');
+  const { fixture, rootDir, stackName, runtimeStatePath, markerPath } = input;
+  withPatchedProcessEnv(t, sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }));
+  await installSourcePreparationInputs(rootDir, 'server');
+  const { owner } = await runServingRestartIncumbent(t, input);
+  await writeFile(join(rootDir, 'scripts/dev.mjs'), `
+    import assert from 'node:assert/strict';
+    import {readFile, writeFile} from 'node:fs/promises';
+    const marker = JSON.parse(await readFile(${JSON.stringify(join(dirname(runtimeStatePath), 'source-runtime/start.pending.json'))}, 'utf8'));
+    assert.equal(marker.restart.state, 'pending');
+    assert.equal(marker.restart.runnerPid, process.pid);
+    await writeFile(${JSON.stringify(markerPath)}, 'owned replacement');
+  `);
+  await stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-browser', '--server-url=http://127.0.0.1:49197'],
+    extraEnv: { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName, HAPPIER_STACK_RUNTIME_MODE: 'source',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
+  assert.equal(await readFile(markerPath, 'utf8'), 'owned replacement');
+  assert.ok(owner.exitCode !== null || owner.signalCode !== null, 'the incumbent retires before replacement activation');
 });

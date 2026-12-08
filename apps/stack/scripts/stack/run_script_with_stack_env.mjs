@@ -991,6 +991,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       let preservedDaemonForRestart = false;
       let preserveDaemonForRestart = true;
       let pendingDevSource;
+      let preparedRestartRunner;
+      let preparedRestartLogPath;
       delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
       delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
       let restartIdentityDaemons = [];
@@ -1068,11 +1070,11 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             // Keep the incumbent serving through dependency, source and target preparation.
             await waitForStackRuntimeDependencies(runtimeStatePath, { env });
             let preparedDevServer;
+            const ownsDevRestart = scriptPath === 'dev.mjs' && isRepoStackIdentityName(stackName)
+              && resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
+                createRepoIdentityIfMissing: false }).producerStackName === stackName;
             const prepareLocalServer = async kv => {
-              if (!wasRunning || !isRepoStackIdentityName(stackName)) return;
-              const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
-                createRepoIdentityIfMissing: false });
-              if (authority.producerStackName !== stackName) return;
+              if (!ownsDevRestart || !wasRunning) return;
               const repoDir = getRepoDir(rootDir, env);
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
               const serverComponentName = getServerComponentName({ kv, env });
@@ -1083,6 +1085,22 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             };
             await preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env,
               runtimeMode: runtimeLaunchContext.runtimeMode, prepareLocalServer }, { runCaptureResult: capture, runProcess });
+            if (ownsDevRestart) {
+              pendingDevSource ??= await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir: getRepoDir(rootDir, env) });
+              // Attach the actual successor before retirement. Its existing
+              // launcher IPC publishes controller loss even in the selected gap.
+              const logsDir = join(baseDir, 'logs');
+              preparedRestartLogPath = join(logsDir, `${scriptPath.replace(/\.mjs$/, '')}.${Date.now()}.log`);
+              if (background) await ensureDir(logsDir);
+              const handle = background ? await open(preparedRestartLogPath, 'a') : null;
+              try {
+                preparedRestartRunner = spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
+                  rootDir, env, background, logFd: handle?.fd ?? 'inherit',
+                  restart: { stackBaseDir: baseDir, requestId: pendingDevSource.requestId },
+                });
+                await preparedRestartRunner.ready;
+              } finally { await handle?.close(); }
+            }
             const identityEndpoint = await resolveStackServerEndpoint({ env, stackName, runtimeState });
             // The source run owner refreshes preserved identities with its exact
             // selected launch, including retained-runtime adoption. Other paths
@@ -1383,7 +1401,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           runtimeStatePath,
           { stackName },
           async ({ recordStart }) => {
-            const logPath = join(logsDir, `${scriptPath.replace(/\.mjs$/, '')}.${Date.now()}.log`);
+            const logPath = preparedRestartLogPath ?? join(logsDir, `${scriptPath.replace(/\.mjs$/, '')}.${Date.now()}.log`);
             if (background) {
               await ensureDir(logsDir);
               await pruneStackRunnerLogs({
@@ -1391,12 +1409,12 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 preservePaths: [runtimeState?.logs?.runner],
               }).catch(() => null);
             }
-            const logHandle = background ? await open(logPath, 'a') : null;
-            const runner = background ? spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
+            const logHandle = background && !preparedRestartRunner ? await open(logPath, 'a') : null;
+            const runner = preparedRestartRunner ?? (background ? spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
               rootDir,
               env: { ...childEnv, HAPPIER_STACK_RUNNER_LOG_PATH: logPath },
               logFd: logHandle.fd,
-            }) : null;
+            }) : null);
             const child = runner?.child ?? spawnChildWithLauncherLifeline(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], {
               cwd: rootDir,
               env: childEnv,
@@ -1417,6 +1435,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 env: childEnv,
                 logs: background ? { runner: logPath } : null,
               }));
+              await runner?.activate?.({ ...childEnv, ...(background ? { HAPPIER_STACK_RUNNER_LOG_PATH: logPath } : {}) },
+                { stackName, envPath, runtimeStatePath, ownerStartedAt: startedRuntime.startedAt });
             } catch (error) {
               await terminateSpawnedRunnerForBootFailure(child, { preserveRuntimeState: true })
                 .catch(() => ({ ok: false }));
@@ -1523,6 +1543,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           if (!wantsJson) {
             console.log(`[stack] ${stackName}: logs: ${logPath}`);
           }
+          if (startOutcome.readiness === 'ready') await preparedRestartRunner?.completeRestart();
           release();
           await settleSourceReload(child.pid);
           return startOutcome;
@@ -1581,18 +1602,19 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           runtimeStatePath,
           { stackName },
           async ({ recordStart }) => {
-            const logPath = join(logsDir, `${scriptPath.replace(/\.mjs$/, '')}.${Date.now()}.log`);
+            const logPath = preparedRestartLogPath ?? join(logsDir, `${scriptPath.replace(/\.mjs$/, '')}.${Date.now()}.log`);
             await ensureDir(logsDir);
             await pruneStackRunnerLogs({
               logsDir,
               preservePaths: [runtimeState?.logs?.runner],
             }).catch(() => null);
-            const logHandle = await open(logPath, 'a');
-            const { child, release } = spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
+            const logHandle = preparedRestartRunner ? null : await open(logPath, 'a');
+            const runner = preparedRestartRunner ?? spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
               rootDir,
               env: { ...env, HAPPIER_STACK_RUNNER_LOG_PATH: logPath },
               logFd: logHandle.fd,
             });
+            const { child, release } = runner;
             let startedRuntime = null;
             try {
               startedRuntime = await recordStart(createOuterStackRuntimeStartPublication({
@@ -1606,12 +1628,14 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 env,
                 logs: { runner: logPath },
               }));
+              await runner.activate?.({ ...env, HAPPIER_STACK_RUNNER_LOG_PATH: logPath },
+                { stackName, envPath, runtimeStatePath, ownerStartedAt: startedRuntime.startedAt });
             } catch (error) {
               await terminateSpawnedRunnerForBootFailure(child, { preserveRuntimeState: true })
                 .catch(() => ({ ok: false }));
               throw error;
             } finally {
-              await logHandle.close().catch(() => {});
+              await logHandle?.close().catch(() => {});
             }
             return { child, release, logPath, expectedRuntimeState: startedRuntime };
           },
@@ -1703,6 +1727,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         if (!wantsJson) {
           console.log(`[stack] ${stackName}: logs: ${logPath}`);
         }
+        if (startOutcome.readiness === 'ready') await preparedRestartRunner?.completeRestart();
         release();
         await settleSourceReload(child.pid);
         return startOutcome;
@@ -1716,8 +1741,24 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           );
         }
         }
-        await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env, followLauncher: true });
+        if (preparedRestartRunner) {
+          await preparedRestartRunner.activate(env);
+          await new Promise((resolve, reject) => {
+            preparedRestartRunner.child.once('error', reject);
+            preparedRestartRunner.child.once('exit', (code, signal) => code === 0 ? resolve()
+              : reject(new Error(`stack ${scriptPath} exited (code=${code}, sig=${signal})`)));
+          });
+          await preparedRestartRunner.completeRestart();
+        } else {
+          await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env, followLauncher: true });
+        }
       } catch (error) {
+        if (preparedRestartRunner) {
+          await preparedRestartRunner.failRestart({ code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'restart_failed' })
+            .catch(publicationError => console.error('[stack] restart failure publication failed:', publicationError));
+          await terminateSpawnedRunnerForBootFailure(preparedRestartRunner.child, { preserveRuntimeState: true })
+            .catch(cleanupError => console.error('[stack] replacement cleanup failed:', cleanupError));
+        }
         if (preservedDaemonForRestart) {
           await cleanupFailedRestartAttempt({
             rootDir,

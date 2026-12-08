@@ -22,6 +22,7 @@ import {
 import { killProcessGroupOwnedByStack, listPidsWithEnvNeedle } from '../proc/ownership.mjs';
 import { readDependencyPublicationState, resolveDependencyInstallRoot, waitForDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../proc/dependency_generations.mjs';
+import { completeSourceRestart, publishSourceRestartFailure } from '../../runtime/shared/pending_source_start.mjs';
 import {
   ensureExpoWorkspacePrepared,
   expoSpawn,
@@ -272,7 +273,25 @@ export function buildExpoDevEnv({
   return env;
 }
 
-export async function ensureDevExpoServer({
+export async function ensureDevExpoServer(options = {}) {
+  const publishesRuntime = options.stackMode && options.runtimeStatePath && (options.startUi || options.startMobile);
+  const publishStatus = async status => {
+    if (publishesRuntime) await recordStackRuntimeUpdate(options.runtimeStatePath, { expo: { status } });
+  };
+  await publishStatus('starting');
+  try {
+    return await startDevExpoServer(options);
+  } catch (error) {
+    // Keep the startup result even when its diagnostic publication fails.
+    await publishStatus('unavailable').catch(() => {});
+    if (publishesRuntime) await publishSourceRestartFailure({ stackBaseDir: options.autostart.baseDir, runnerPid: process.pid,
+      failure: { code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'expo_startup_failed' },
+    }).catch(() => {});
+    throw error;
+  }
+}
+
+async function startDevExpoServer({
   startUi,
   startMobile,
   uiDir,
@@ -417,7 +436,7 @@ export async function ensureDevExpoServer({
       ((baseEnv?.HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY ?? 'ephemeral').toString().trim() || 'ephemeral') === 'stable';
 
     // Always publish runtime metadata when we can.
-    const publishRuntime = async ({ pid, port, tailscaleForwarderPid = null, tailscaleIp = null, tailscaleEnabled = false }) => {
+    const publishRuntime = async ({ pid, port, status = 'ready', tailscaleForwarderPid = null, tailscaleIp = null, tailscaleEnabled = false }) => {
       if (!stackMode || !runtimeStatePath) return;
       const nPid = Number(pid);
       const nPort = Number(port);
@@ -428,6 +447,7 @@ export async function ensureDevExpoServer({
           expoTailscaleForwarderPid: Number.isFinite(nTsPid) && nTsPid > 1 ? nTsPid : null,
         },
         expo: {
+          status,
           port: Number.isFinite(nPort) && nPort > 0 ? nPort : null,
           // For now keep these populated for callers that still expect webPort/mobilePort.
           webPort: wantWeb && Number.isFinite(nPort) && nPort > 0 ? nPort : null,
@@ -708,6 +728,7 @@ export async function ensureDevExpoServer({
       await publishRuntime({
         pid: proc.pid,
         port: metroPort,
+        status: 'starting',
         tailscaleForwarderPid: tailscaleResult?.pid ?? null,
         tailscaleIp: tailscaleResult?.tailscaleIp ?? null,
         tailscaleEnabled,
@@ -749,6 +770,7 @@ export async function ensureDevExpoServer({
           expoTailscaleForwarderPid: null,
         },
         expo: {
+          status: 'unavailable',
           port: null,
           webPort: null,
           mobilePort: null,
@@ -851,10 +873,11 @@ export async function ensureDevExpoServer({
             // Never overlap a replacement with a child still being retired.
             await proc.completion;
             await clearRuntimeIfCurrent(proc.pid);
-            if (stopping()) {
-              return;
-            }
-            if (!restartPolicy.enabled || restartPolicy.maxAttempts <= 0) {
+            if (stopping() || !restartPolicy.enabled || restartPolicy.maxAttempts <= 0) {
+              if (stackMode) await publishSourceRestartFailure({
+                stackBaseDir: autostart.baseDir, runnerPid: process.pid,
+                failure: { code: 'ESOURCERESTARTEXPOEXITED', reason: 'expo_exited', exitCode: code, signal },
+              });
               return;
             }
             // A replacement that survives the same bounded stability window used by the session-runner
@@ -925,14 +948,21 @@ export async function ensureDevExpoServer({
       attachSupervision(proc);
       // Retirement is maintenance, never a Metro startup prerequisite. The
       // existing readiness owner settles it; the reaper still pins live graphs.
-      if (env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY) {
+      {
+        // One Metro readiness operation owns both the pushed runtime result
+        // and downstream Plugin UI retirement. Borrowers consume its result.
         const retirementAbort = new AbortController();
         void proc.completion.then(() => retirementAbort.abort(), () => retirementAbort.abort());
         retirementOperation = waitForExpoMetroRunning({ port: metroPort, env,
           signal: AbortSignal.any([restartAbort.signal, retirementAbort.signal]),
         }).then(async readiness => {
-          if (readiness.ok) await pluginUiRetirement.request();
-          else if (readiness.reason !== 'aborted') writeSupervisorLine('Plugin UI retirement deferred: Metro readiness unavailable.');
+          if (readiness.reason === 'aborted') return;
+          if (stackMode && runtimeStatePath) await recordStackRuntimeUpdate(runtimeStatePath, {
+            expo: { status: readiness.ok ? 'ready' : 'unavailable' },
+          });
+          if (readiness.ok && stackMode) await completeSourceRestart({ stackBaseDir: autostart.baseDir, runnerPid: process.pid });
+          if (readiness.ok && env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY) await pluginUiRetirement.request();
+          else writeSupervisorLine('Plugin UI retirement deferred: Metro readiness unavailable.');
         }).catch(() => writeSupervisorLine('Plugin UI retirement deferred: cleanup unavailable.'));
       }
       if (restartAttempt > 0 || spawnedBefore) process.stderr.write('[expo] dev Expo restarted (auto)\n');

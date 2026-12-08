@@ -4442,6 +4442,8 @@ test(`remote stack environment refusal for ${variable} settles with its producer
     const failure = states.find(state => state.status === 'failed');
     assert.equal(failure?.phase, 'environment');
     assert.match(failure?.error ?? '', /remote_stack_env_path_unavailable/);
+    assert.deepEqual(failure?.failure, { code: 'remote_stack_env_path_unavailable', phase: 'environment', retryable: false,
+      ...(variable === 'HAPPIER_MANAGED_NODE_BIN' ? { reason: 'not_found' } : {}) });
   } finally { releaseRetry(); await controller.close(); }
 });
 }

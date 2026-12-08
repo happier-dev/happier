@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { buildStackFixtureEnv } from '../../testkit/core/env_scope.mjs';
 import { resolveBestExpoWebappUrlForAuth, resolveStackWebappTargetForAuth, buildStackAuthLoginInvocation } from '../../utils/auth/stack_guided_login.mjs';
 import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
 import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
-import { beginPendingSourceStart } from './pending_source_start.mjs';
+import { beginPendingSourceStart, registerSourceRestartRunner, completeSourceRestart, publishSourceRestartFailure } from './pending_source_start.mjs';
 import { getDaemonEnv } from '../../daemon.mjs';
 import { buildServerRuntimeEnv } from '../../utils/server/server_env.mjs';
 import test from 'node:test';
@@ -28,10 +29,13 @@ import {
 async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
   const storageDir = await mkdirTempStackStorage(t);
   let reachable = metroRunning;
+  let observedProbe;
   const probedPorts = [];
   const metro = createServer((_request, response) => {
     probedPorts.push(port);
     response.writeHead(reachable ? 200 : 503).end(reachable ? 'packager-status:running' : 'unavailable');
+    observedProbe?.();
+    observedProbe = null;
   });
   metro.listen(0, '127.0.0.1');
   await once(metro, 'listening');
@@ -62,6 +66,7 @@ async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
   };
   const projected = await resolveBorrowedExpoRuntime(query);
   return { projected, probedPorts, query, port, setReachable(value) { reachable = value; },
+    nextProbe: () => new Promise(resolve => { observedProbe = resolve; }),
     refresh: () => resolveBorrowedExpoRuntime(query) };
 }
 
@@ -301,6 +306,65 @@ test('borrowed Expo discovers endpoint recovery without restarting its producer 
   assert.equal(recovered.runtimeStartedAt, projected.runtimeStartedAt);
 });
 
+test('borrowed Expo waits on its producer restart publication and keeps a terminal outage degraded', async t => {
+  const { query, setReachable, refresh, nextProbe } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: false });
+  const baseDir = join(query.env.HAPPIER_STACK_STORAGE_DIR, query.producerStackName);
+  const pending = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: process.cwd(), env: query.env });
+  t.after(() => pending.dispose());
+  await registerSourceRestartRunner({ stackBaseDir: baseDir, requestId: pending.requestId, runnerPid: process.pid });
+  assert.equal((await refresh()).status, 'restarting');
+  await pending.publishSelection(async () => {});
+  assert.equal((await refresh()).status, 'restarting', 'selection hands the pending restart to activation');
+  const probing = nextProbe();
+  const waiting = resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal });
+  await probing;
+  const activation = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: process.cwd(), env: query.env,
+    requestId: pending.requestId, activation: true });
+  t.after(() => activation.dispose());
+  setReachable(true);
+  await activation.publish(async () => {});
+  await completeSourceRestart({ stackBaseDir: baseDir, requestId: pending.requestId, runnerPid: process.pid });
+  assert.equal((await waiting).running, true);
+  setReachable(false);
+  assert.equal((await resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal })).status, 'degraded');
+
+  const cancelled = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: process.cwd(), env: query.env });
+  t.after(() => cancelled.dispose());
+  await registerSourceRestartRunner({ stackBaseDir: baseDir, requestId: cancelled.requestId, runnerPid: process.pid });
+  const probingCancellation = nextProbe();
+  const waitingCancellation = resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal });
+  await probingCancellation;
+  const failure = { code: 'ESOURCERESTARTCONTROLLEREXITED', reason: 'controller_exited' };
+  await publishSourceRestartFailure({ stackBaseDir: baseDir, requestId: cancelled.requestId, runnerPid: process.pid, failure });
+  const terminal = await waitingCancellation;
+  assert.equal(terminal.status, 'degraded');
+  assert.deepEqual(terminal.failure, failure);
+});
+
+test('a selected source without a terminal restart publisher is not a waitable borrowed UI restart', async t => {
+  const { query } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: false });
+  const baseDir = join(query.env.HAPPIER_STACK_STORAGE_DIR, query.producerStackName);
+  const pending = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: process.cwd(), env: query.env });
+  t.after(() => pending.dispose());
+  await pending.publishSelection(async () => {});
+  assert.equal((await resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal })).status, 'degraded');
+});
+
+for (const lifecycle of ['unowned', 'ready']) test(`Expo starting status with ${lifecycle} restart does not admit a borrowed wait`, async t => {
+  const { query } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: false });
+  const baseDir = join(query.env.HAPPIER_STACK_STORAGE_DIR, query.producerStackName);
+  const { recordStackRuntimeUpdate } = await import('../../utils/stack/runtime_state.mjs');
+  await recordStackRuntimeUpdate(join(baseDir, 'stack.runtime.json'), { expo: { status: 'starting' } });
+  if (lifecycle === 'ready') {
+    const pending = await beginPendingSourceStart({ stackBaseDir: baseDir, repoDir: process.cwd(), env: query.env });
+    t.after(() => pending.dispose());
+    await registerSourceRestartRunner({ stackBaseDir: baseDir, requestId: pending.requestId, runnerPid: process.pid });
+    await completeSourceRestart({ stackBaseDir: baseDir, requestId: pending.requestId, runnerPid: process.pid });
+  }
+  assert.equal((await resolveBorrowedExpoRuntime(query)).status, 'degraded');
+  assert.equal((await resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal })).status, 'degraded');
+});
+
 test('borrowed Expo remains degraded after an owner process exit instead of claiming local fallback', () => {
   const projected = projectBorrowedExpoRuntime({
     producerStackName: 'repo-happier-producer',
@@ -329,4 +393,24 @@ test('borrowed Expo log path follows the producer lifecycle owner', () => {
     resolveBorrowedExpoLogPath({ producerStackBaseDir: '/stacks/producer', remoteTarget: 'Second Mac' }),
     '/stacks/producer/logs/remote-second-mac.log',
   );
+});
+
+
+for (const outcome of ['running', 'failed', 'stopped']) test(`remote Expo supervisor ${outcome} settles the owned restart result`, async t => {
+  const { query } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: false });
+  const stackBaseDir = join(query.env.HAPPIER_STACK_STORAGE_DIR, query.producerStackName);
+  const pending = await beginPendingSourceStart({ stackBaseDir, repoDir: process.cwd(), env: query.env });
+  t.after(() => pending.dispose());
+  await registerSourceRestartRunner({ stackBaseDir, requestId: pending.requestId, runnerPid: process.pid });
+  const { publishDevTargetRuntimeState } = await import('../../utils/dev/target_runtime_state.mjs');
+  const { readPendingSourceRestart } = await import('./pending_source_start.mjs');
+  const failure = outcome === 'stopped' ? { code: 'ESOURCERESTARTREMOTETARGETSTOPPED', reason: 'remote_target_stopped' }
+    : { code: 'remote_stack_env_path_unavailable', phase: 'environment', retryable: false };
+  await publishDevTargetRuntimeState({ runtimeStatePath: join(stackBaseDir, 'stack.runtime.json'), stackBaseDir,
+    state: { name: 'mac', services: { expo: true }, status: outcome, serviceStatus: { expo: outcome },
+      ...(outcome === 'failed' ? { failure } : {}) } });
+  assert.equal((await readPendingSourceRestart({ stackBaseDir })).state, outcome === 'running' ? 'ready' : 'failed');
+  const borrowed = await resolveBorrowedExpoRuntime({ ...query, waitForRestart: true, signal: t.signal });
+  assert.equal(borrowed.status, 'degraded');
+  if (outcome !== 'running') assert.deepEqual(borrowed.failure, failure);
 });

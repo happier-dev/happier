@@ -11,6 +11,8 @@ import { assertCanonicalManagedStackName } from '../../utils/stack/names.mjs';
 import { normalizeStackRuntimeOwnerStartedAt } from '../../utils/stack/runtime_owner_incarnation.mjs';
 import { preferStackLocalhostUrl } from '../../utils/paths/localhost_host.mjs';
 import { buildBorrowedExpoWebappUrl, toPort } from './borrowed_expo_urls.mjs';
+import { readPendingSourceRestart } from './pending_source_start.mjs';
+import { createFileChangeObserver } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 export { buildBorrowedExpoUiUrl, buildBorrowedExpoWebappUrl } from './borrowed_expo_urls.mjs';
 
 export function isBorrowedExpoConsumer({ consumerStackName, producerStackName }) {
@@ -46,6 +48,8 @@ export function projectBorrowedExpoRuntime({
   runtimeState,
   localEndpoint,
   remoteEndpointRunning = false,
+  restartPending = false,
+  restartFailure,
 }) {
   const remote = resolveRuntimeRemoteServiceObservation(runtimeState, 'expo');
   const runtimeStartedAt = normalizeStackRuntimeOwnerStartedAt(runtimeState?.startedAt);
@@ -61,33 +65,64 @@ export function projectBorrowedExpoRuntime({
     producerStackName: String(producerStackName ?? '').trim(),
     ownership: 'borrowed',
     running,
-    status: running ? (localEndpoint?.metroStatus === 'busy' ? 'busy' : 'running') : 'degraded',
+    status: running ? (localEndpoint?.metroStatus === 'busy' ? 'busy' : 'running') : restartPending ? 'restarting' : 'degraded',
     port,
     mobilePort,
     devClientEnabled: expo.devClientEnabled === true,
     source: remote.target ? 'remote_target' : (localEndpoint?.source ?? 'local'),
     remoteTarget: remote.target,
+    ...(!running && restartFailure ? { failure: restartFailure } : {}),
     ...(runtimeStartedAt ? { runtimeStartedAt } : {}),
   };
 }
 
 export async function resolveBorrowedExpoRuntime(
-  { rootDir, producerStackName, env = process.env },
+  { rootDir, producerStackName, env = process.env, waitForRestart = false, signal },
 ) {
   const normalizedProducer = String(producerStackName ?? '').trim();
   if (!normalizedProducer) return null;
   assertCanonicalManagedStackName(normalizedProducer, 'borrowed Expo producer');
 
   const { baseDir, envPath } = resolveStackEnvPath(normalizedProducer, env);
+  if (waitForRestart) {
+    // The restart's own publications wake its borrowers; no readiness poll or
+    // subordinate deadline competes with the caller's existing start budget.
+    const observer = createFileChangeObserver([baseDir, join(baseDir, 'source-runtime')], {
+      persistent: true,
+      isRelevant: (_directory, name) => !name || ['stack.runtime.json', 'start.pending.json', 'source-runtime'].includes(String(name)),
+    });
+    let version = 0;
+    let wake;
+    const changed = () => { version++; wake?.(); };
+    observer.subscribe(changed);
+    signal?.addEventListener('abort', changed);
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const observedVersion = version;
+        const current = await resolveBorrowedExpoRuntime({ rootDir, producerStackName: normalizedProducer, env });
+        if (current.status !== 'restarting') return current;
+        if (version !== observedVersion) continue;
+        await new Promise(resolve => { wake = resolve; if (signal?.aborted) resolve(); });
+        wake = null;
+      }
+    } finally {
+      signal?.removeEventListener('abort', changed);
+      observer.close();
+    }
+  }
   const envRaw = await readTextOrEmpty(envPath);
   const producerEnv = envRaw ? parseEnvToObject(envRaw) : {};
   const componentEnv = { ...env, ...producerEnv };
   const runtimeState = await readStackRuntimeStateFile(join(baseDir, 'stack.runtime.json'));
+  const restart = await readPendingSourceRestart({ stackBaseDir: baseDir });
   if (!runtimeState) {
     return projectBorrowedExpoRuntime({
       producerStackName: normalizedProducer,
       runtimeState: null,
       localEndpoint: null,
+      restartPending: restart?.state === 'pending',
+      restartFailure: restart?.failure,
     });
   }
 
@@ -109,6 +144,8 @@ export async function resolveBorrowedExpoRuntime(
     runtimeState,
     localEndpoint,
     remoteEndpointRunning: localEndpoint.running,
+    restartPending: restart?.state === 'pending',
+    restartFailure: restart?.failure,
   });
 }
 

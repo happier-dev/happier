@@ -94,6 +94,44 @@ export function pendingSourceSelectionAwaitsActivation(marker) {
   return marker?.phase === 'selected';
 }
 
+/** Only a restart with an attached replacement has a terminal IPC publisher.
+ * Other preparations/selections are not a waitable restart lifecycle. */
+export async function readPendingSourceRestart({ stackBaseDir }) {
+  return (await readJsonIfExists(join(stackBaseDir, 'source-runtime/start.pending.json')))?.restart ?? null;
+}
+
+export async function registerSourceRestartRunner({ stackBaseDir, requestId, runnerPid }) {
+  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  await withJsonOwnerFileLock(async () => {
+    const current = await readJsonIfExists(markerPath);
+    if (current?.requestId !== requestId) throw supersededError();
+    if (current.restart?.state === 'failed') throw Object.assign(new Error('Replacement runner exited before restart admission'), current.restart.failure);
+    await writeJsonAtomic(markerPath, { ...current, restart: { state: 'pending', runnerPid } });
+  }, { lockPath: `${markerPath}.lock` });
+}
+
+export async function publishSourceRestartFailure({ stackBaseDir, requestId, runnerPid, failure }) {
+  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  await withJsonOwnerFileLock(async () => {
+    const current = await readJsonIfExists(markerPath);
+    if (!current || (requestId && current.requestId !== requestId) || (!requestId && !current.restart)
+      || (current.restart && current.restart.runnerPid !== runnerPid)
+      || current.restart?.state === 'failed') return;
+    await writeJsonAtomic(markerPath, { ...current, restart: { state: 'failed', runnerPid, failure } });
+  }, { lockPath: `${markerPath}.lock` });
+}
+
+export async function completeSourceRestart({ stackBaseDir, requestId, runnerPid }) {
+  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  await withJsonOwnerFileLock(async () => {
+    const current = await readJsonIfExists(markerPath);
+    if (current && (!requestId || current.requestId === requestId) && current.restart?.runnerPid === runnerPid
+      && current.restart.state === 'pending') {
+      await writeJsonAtomic(markerPath, { ...current, restart: { ...current.restart, state: 'ready' } });
+    }
+  }, { lockPath: `${markerPath}.lock` });
+}
+
 /** A terminal stop revokes the request and settles its rollback pin. */
 export async function releasePendingSourceSelection({ stackBaseDir }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
@@ -195,7 +233,12 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
   const close = () => { closed = true; watcher.close(); };
   await checkCurrent();
   const removeOwnMarker = async () => {
-    if (ownsMarker && (await readJsonIfExists(markerPath))?.requestId === requestId) await unlink(markerPath);
+    const current = await readJsonIfExists(markerPath);
+    // The restart controller retains its lifecycle through server preparation
+    // and Expo readiness; its terminal publisher releases it after readiness.
+    if (!ownsMarker || current?.requestId !== requestId) return;
+    if (current.restart) await writeJsonAtomic(markerPath, { requestId, phase: 'restart', restart: current.restart });
+    else await unlink(markerPath);
   };
   const publishCurrent = async fn => await withJsonOwnerFileLock(async () => {
     controller.signal.throwIfAborted();
@@ -240,7 +283,8 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
       return await publishCurrent(async () => {
         const result = await fn();
         close();
-        await writeJsonAtomic(markerPath, { requestId, phase: 'selected' });
+        const current = await readJsonIfExists(markerPath);
+        await writeJsonAtomic(markerPath, { requestId, phase: 'selected', ...(current?.restart ? { restart: current.restart } : {}) });
         ownsMarker = false;
         return result;
       });

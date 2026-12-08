@@ -457,7 +457,7 @@ export async function readStackInfoSnapshot({
     healthIssues.push('server_down');
   }
   if (uiExpected && !uiRunning) {
-    healthIssues.push('ui_down');
+    healthIssues.push(borrowedExpo?.status === 'restarting' ? 'ui_restarting' : 'ui_down');
   }
   if (daemonExpected && (running || remoteDaemonUnknown || remoteDaemonSignInRequired) && !daemonRunning && !remoteDaemonRunning) {
     healthIssues.push(remoteDaemonSignInRequired ? 'daemon_sign_in_required' : remoteDaemonUnknown ? 'daemon_unknown' : 'daemon_down');
@@ -620,7 +620,7 @@ export async function readStackInfoSnapshot({
           running: uiRunning,
           pidAlive: uiPidAlive,
           portListening: uiPortListening,
-          ...(borrowedUi ? { status: uiRunning ? 'running' : 'waiting for dev Expo' } : {}),
+          ...(borrowedUi ? { status: uiRunning ? 'running' : borrowedExpo?.status === 'restarting' ? 'restarting' : 'waiting for dev Expo' } : {}),
           source: borrowedUi ? 'borrowed_expo' : remoteExpo.target || (sourceUi === 'export' && remoteServer.target) ? 'remote_target' : 'local',
           ownership: borrowedUi ? 'borrowed' : 'owned',
           producerStackName: borrowedExpo?.producerStackName ?? null,

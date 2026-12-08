@@ -14,7 +14,7 @@ import { readStackInfoSnapshot, resolveStackComponentRuntime } from './stack/sta
 import { resolveQaBrowserUrl } from './utils/dev_targets/qa_browser.mjs';
 import { resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
 import { createRuntimeSnapshotFixture } from './testkit/runtime_snapshot_testkit.mjs';
-import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
+import { beginPendingSourceStart, registerSourceRestartRunner } from './runtime/shared/pending_source_start.mjs';
 import { resolvePreferredStackDaemonStatePaths } from './utils/auth/credentials_paths.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import { captureStackRuntimeStopSnapshot, finalizeStackRuntimeStop, recordStackRuntimeStart, recordStackRuntimeStopRequest, recordStackRuntimeUpdate } from './utils/stack/runtime_state.mjs';
@@ -106,7 +106,17 @@ for (const mode of ['owned', 'remote-owned', 'borrowed', 'remote-borrowed', 'dev
     assert.equal(down.ports.ui, null);
     assert.ok(requests.length > 0);
     assert.ok(requests.every(path => path === '/status'), 'failed readiness must not fetch HTML or a bundle');
-    if (borrowed) assert.equal(down.runtime.components.ui.status, 'waiting for dev Expo');
+    if (borrowed) {
+      assert.equal(down.runtime.components.ui.status, 'waiting for dev Expo');
+      const pending = await beginPendingSourceStart({ stackBaseDir: join(tmp, producer), repoDir: process.cwd() });
+      try {
+        await registerSourceRestartRunner({ stackBaseDir: join(tmp, producer), requestId: pending.requestId, runnerPid: process.pid });
+        const restarting = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName });
+        assert.equal(restarting.runtime.components.ui.status, 'restarting');
+        assert.ok(restarting.runtime.health.issues.includes('ui_restarting'));
+        assert.ok(!restarting.runtime.health.issues.includes('ui_down'));
+      } finally { await pending.dispose(); }
+    }
     serving = true;
     const recovered = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName });
     assert.equal(recovered.runtime.components.ui.running, true);

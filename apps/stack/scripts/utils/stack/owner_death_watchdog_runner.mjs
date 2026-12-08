@@ -9,6 +9,7 @@ import {
 import { isPidAlive } from '../proc/pids.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { normalizeStackRuntimeOwnerStartedAt } from './runtime_owner_incarnation.mjs';
+import { STACK_OWNER_WATCHDOG_READY } from './owner_death_watchdog.mjs';
 
 function parseFlagValue(flag) {
   const entry = process.argv.slice(2).find((arg) => arg.startsWith(`${flag}=`));
@@ -114,6 +115,12 @@ async function sweepOwnedRuntime(runtimeState = null) {
   if (stopping) return;
   stopping = true;
 
+  // The replacement owns its restart after launcher handoff. Its existing
+  // owner-exit observer settles that publication before runtime retirement.
+  const { publishSourceRestartFailure } = await import('../../runtime/shared/pending_source_start.mjs');
+  await publishSourceRestartFailure({ stackBaseDir: baseDir, runnerPid: ownerPid,
+    failure: { code: 'ESOURCERESTARTRUNNEREXITED', reason: 'owner_exited' } })
+    .catch(error => writeLog(`restart exit publication failed: ${error.message}`));
   await writeLog(`owner pid ${ownerPid} is gone; sweeping stack-owned runtime`);
   const env = await buildStackEnv();
   const preserveDaemon = runtimeState?.stopRequest?.preserveDaemon === true;
@@ -273,4 +280,5 @@ function startPolling() {
 if (watchesParent) process.once('disconnect', startPolling);
 await writeLog(`watching owner pid=${ownerPid}`);
 await tick();
+if (watchesParent && process.connected) process.send(STACK_OWNER_WATCHDOG_READY);
 if (!watchesParent || !process.connected) startPolling();
