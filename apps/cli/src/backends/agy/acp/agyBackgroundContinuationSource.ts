@@ -37,6 +37,8 @@ type Continuation = {
   pendingFinish: object | null;
   settleTimer: ReturnType<typeof setTimeout> | null;
   stallTimer: ReturnType<typeof setTimeout> | null;
+  /** Whether a working subagent alone has already held this continuation past its stall deadline. */
+  heldBySubagents?: boolean;
 };
 
 export type AgyBackgroundContinuationTiming = Readonly<{
@@ -184,7 +186,13 @@ export function createAgyBackgroundContinuationSource(
     const restartStallTimer = (open: Continuation) => {
       if (open.stallTimer) clearTimeout(open.stallTimer);
       const onStall = () => {
-        if (hasBlockingToolCall(open.toolCalls) || hasWorkingSubagents()) {
+        const blockingToolCall = hasBlockingToolCall(open.toolCalls);
+        if (blockingToolCall || hasWorkingSubagents()) {
+          // A subagent holds the continuation with no limit of its own; make that visible once.
+          if (!blockingToolCall && !open.heldBySubagents) {
+            open.heldBySubagents = true;
+            logger.warn(`[AgyContinuation] ${open.turnId} reported no progress for ${stallMs}ms; kept open while an agy subagent still works`);
+          }
           open.stallTimer = startTimer(stallMs, onStall);
           return;
         }

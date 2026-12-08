@@ -29,6 +29,8 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
         unsetEnv: launch.unsetEnv,
         ...(launch.admitInitializedAgent ? { admitInitializedAgent: launch.admitInitializedAgent } : {}),
         requireListedSessionOnLoad: true,
+        // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
+        preferSessionResume: true,
         providerTurnSource: createAgyBackgroundContinuationSource({}, { profileDir, subagents }),
       };
     },

@@ -150,14 +150,33 @@ describe('AcpBackend session load capability', () => {
     });
   }, 20_000);
 
-  it('reattaches with session/resume when advertised, without replaying history', async () => {
-    await withTempDir('happier-acp-resume-', async (dir) => {
+  it('keeps session/load for an advertised session/resume the provider did not opt into', async () => {
+    await withTempDir('happier-acp-resume-not-preferred-', async (dir) => {
       const { scriptPath, callsPath } = writeCapabilityAgentScript({ dir, declareLoadSession: true, declareResume: true });
       const backend = new AcpBackend({
         agentName: 'test',
         cwd: dir,
         command: process.execPath,
         args: [scriptPath],
+        declaredSessionLoadSupport: true,
+      });
+      try {
+        await expect(backend.loadSession('existing-session')).resolves.toEqual({ sessionId: 'existing-session' });
+        expect(readCalls(callsPath).filter((method) => method === 'session/load')).toHaveLength(1);
+        expect(readCalls(callsPath)).not.toContain('session/resume');
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('reattaches with session/resume when advertised and preferred by the provider, without replaying history', async () => {
+    await withTempDir('happier-acp-resume-', async (dir) => {
+      const { scriptPath, callsPath } = writeCapabilityAgentScript({ dir, declareLoadSession: true, declareResume: true });
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        prepareProcessLaunch: async () => ({ command: process.execPath, args: [scriptPath], preferSessionResume: true }),
         declaredSessionLoadSupport: true,
       });
       try {
@@ -177,8 +196,7 @@ describe('AcpBackend session load capability', () => {
       const backend = new AcpBackend({
         agentName: 'test',
         cwd: dir,
-        command: process.execPath,
-        args: [scriptPath],
+        prepareProcessLaunch: async () => ({ command: process.execPath, args: [scriptPath], preferSessionResume: true }),
         declaredSessionLoadSupport: true,
       });
       try {

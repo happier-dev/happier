@@ -1,3 +1,6 @@
+import { mkdirSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { AcpBackend } from '../AcpBackend';
@@ -50,6 +53,27 @@ describe('AcpBackend session/list', () => {
 
         const unfiltered = await backend.listSessions({});
         expect(unfiltered.sessions).toHaveLength(5);
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('keeps a session whose folder is the requested one through a symlink', async () => {
+    await withTempDir('happier-acp-list-symlink-', async (dir) => {
+      const real = join(dir, 'real-project');
+      const link = join(dir, 'linked-project');
+      mkdirSync(real);
+      symlinkSync(real, link, 'dir');
+      const scriptPath = writeUnfilteredListAgentScript(dir, [
+        { sessionId: 'via-real-path', cwd: real },
+        { sessionId: 'via-link', cwd: link },
+        { sessionId: 'elsewhere', cwd: join(dir, 'other') },
+      ]);
+      const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [scriptPath] });
+      try {
+        const page = await backend.listSessions({ cwd: link });
+        expect(page.sessions.map((session) => session.sessionId)).toEqual(['via-real-path', 'via-link']);
       } finally {
         await backend.dispose();
       }

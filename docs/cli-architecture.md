@@ -1469,11 +1469,10 @@ hints and replay summaries as execution runs, and commit messages
 (`ephemeral.task.run`) with scope `ephemeral_task`, which keeps the session's
 own connected account instead of scrubbing it. A backend contributes through
 `resolveIsolation` on its execution-run registry descriptor: it may add env and
-cleanup, or throw `BackendIsolationRefusedError` (typed `reason`) for an
-ephemeral run it cannot keep isolated. After an ephemeral run's backend is
-disposed, the bundle cleanup receives the native session ids the run opened.
-Antigravity refuses while the profile's global hooks or MCP servers configure
-anything and deletes the helper conversation. Configured custom ACP backends
+cleanup. After an ephemeral run's backend is disposed, the bundle cleanup
+receives the native session ids the run opened. Antigravity deletes the helper
+conversation; the helper runs with the profile's global hooks and MCP servers,
+like every Antigravity session of that account. Configured custom ACP backends
 return before the bundle and have no contribution.
 
 ## API client architecture

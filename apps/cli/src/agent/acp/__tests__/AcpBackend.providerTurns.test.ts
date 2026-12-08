@@ -392,6 +392,18 @@ describe('ACP provider continuation ownership', () => {
         });
     });
 
+    it('leaves resumed provider work to a host turn that has begun but not yet reached the agent', async () => {
+        await fixture(async ({ backend, host }) => {
+            let hostTurnStarting = true;
+            backend.setHostTurnStartPending(() => hostTurnStarting);
+            expect(host().beginContinuation({ turnId: 'native-1' })).toBeNull();
+            hostTurnStarting = false;
+            const sink = host().beginContinuation({ turnId: 'native-2' });
+            expect(sink).not.toBeNull();
+            await sink!.finish({ kind: 'completed', stopReason: 'end_turn' });
+        });
+    });
+
     it('retries provider admission once the prompt RPC releases the session', async () => {
         await fixture(async ({ backend, host, events, setCatchUp }) => {
             const admissions: Array<'refused' | 'admitted'> = [];

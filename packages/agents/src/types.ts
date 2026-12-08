@@ -201,16 +201,16 @@ export type AgentCore = Readonly<{
      */
     cloudConnect?: Readonly<{ vendorKey: CloudVendorKey; status: CloudConnectTargetStatus }> | null;
     /**
-     * Optional Happier Connected Services compatibility for this agent.
-     *
-     * This is used by UI + daemon to offer "connect once, reuse everywhere" auth routing.
-     */
-    /**
      * Built-in slash commands (names without the slash) the agent runs when found anywhere in a prompt,
      * not only when they open it. Replayed history keeps these quoted commands inert; paths and other
      * `/word` text keep their exact bytes. Absent: only a command that opens the prompt runs.
      */
     promptSlashCommandsRunAnywhere?: ReadonlyArray<string>;
+    /**
+     * Optional Happier Connected Services compatibility for this agent.
+     *
+     * This is used by UI + daemon to offer "connect once, reuse everywhere" auth routing.
+     */
     connectedServices?: Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;

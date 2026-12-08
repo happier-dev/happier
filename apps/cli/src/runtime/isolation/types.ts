@@ -21,17 +21,3 @@ export type BackendIsolationBundle = Readonly<{
   /** Runs after the backend is disposed, only for an ephemeral run. */
   cleanup?: (context: BackendIsolationCleanupContext) => void | Promise<void>;
 }>;
-
-export type BackendIsolationRefusalReason =
-  /** The provider would run user automation (hooks, MCP servers) for the helper and cannot leave it out. */
-  | 'user_automation_configured';
-
-/** A backend cannot isolate an ephemeral run; thrown before any provider process starts. */
-export class BackendIsolationRefusedError extends Error {
-  readonly code = 'backend_isolation_refused';
-
-  constructor(readonly reason: BackendIsolationRefusalReason, message: string) {
-    super(message);
-    this.name = 'BackendIsolationRefusedError';
-  }
-}
