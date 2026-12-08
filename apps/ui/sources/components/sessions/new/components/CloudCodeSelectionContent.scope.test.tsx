@@ -21,6 +21,8 @@ it('does not show the active Home repositories when the target Home has no resol
         ...profileDefaults, id: 'account-a', connectedAccountsV4: [{
             ref: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'personal' },
             displayName: 'Personal GitHub', status: 'connected',
+            authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv', scopes: [],
         }],
     } });
     const screen = await renderScreen(<CloudCodeSelectionContent scope={null} projects={[]} selected={null}
