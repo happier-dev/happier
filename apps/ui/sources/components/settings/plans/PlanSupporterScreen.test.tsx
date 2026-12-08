@@ -7,6 +7,8 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { renderScreen } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
@@ -79,6 +81,7 @@ const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Recor
 
 describe('PlanSupporterScreen', () => {
     let respond: () => Response;
+    let checkout: () => Response;
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
@@ -115,16 +118,15 @@ describe('PlanSupporterScreen', () => {
         resetLeavingSessionsResourceForTests();
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         planReads = 0;
+        checkout = () => new Response('{}', { status: 404 });
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
-        setRuntimeFetch(async (input, init) => {
+        setRuntimeFetch(async (input) => {
             if (String(input).replace(/\?.*$/, '').endsWith('/v1/account/plan')) {
                 planReads += 1;
                 return respond();
             }
-            if (String(input).endsWith('/v1/billing/checkout') && init?.method === 'POST') {
-                return Response.json({ url: 'https://buy.example.test/x' });
-            }
+            if (String(input).endsWith('/v1/billing/checkout')) return checkout();
             if (String(input).includes('/v2/sessions/leaving')) return leaving();
             if (String(input).includes('/v2/sessions/retention-summary')) return summary();
             return new Response('{}', { status: 200 });
@@ -134,6 +136,40 @@ describe('PlanSupporterScreen', () => {
     afterEach(() => {
         Platform.OS = platformOS;
         resetRuntimeFetch();
+    });
+
+    it('opens the selected Backup Vault offer from the account catalog in the browser', async () => {
+        const checkoutProducts: unknown[] = [];
+        const cloud = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
+        const backupVault = [{ offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd' }];
+        const accountId = 'vault-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Checkout Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            ...cloud, offers: { ...cloud.offers, baseLimits: limits(60, 7, 50), billingReference: 'account', backupVault },
+        } });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
+            checkoutProducts.push(input);
+            return { body: { url: 'https://buy.example.test/vault' } };
+        } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            const rowId = 'plan-add-on-backup_vault:vault_500gb';
+            await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync(rowId);
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/vault'));
+            expect(checkoutProducts).toEqual([expect.objectContaining({ product: 'backup_vault:vault_500gb' })]);
+            await screen.unmount();
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
     });
 
     it('draws one column per offered plan with its server numbers, from a single read', async () => {
@@ -361,6 +397,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
+        checkout = () => Response.json({ url: 'https://buy.example.test/lite' });
         const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
         respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });
         const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
@@ -828,6 +865,7 @@ describe('PlanSupporterScreen', () => {
                 : { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 1), renews: true, graceEndsAt: null, overdue: false },
         });
         respond = () => Response.json(plan(true));
+        checkout = () => Response.json({ url: 'https://buy.example.test/lite' });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
         const status = texts(screen.root as never);
@@ -841,7 +879,7 @@ describe('PlanSupporterScreen', () => {
         await screen.pressByTestIdAsync('plan-ladder-resubscribe-lite');
         await flush();
         expect(openBrowser).toHaveBeenCalledTimes(1);
-        expect(String(openBrowser.mock.calls[0]![0])).toContain('https://buy.example.test/x');
+        expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/lite');
 
         resetAccountPlanResourceForTests();
         respond = () => Response.json(plan(false));

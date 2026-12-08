@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '../../plans/accountPlanV1.js';
-import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
 import {
@@ -29,6 +29,7 @@ const BillingCheckoutOpenInputSchema = z.strictObject({
   offerId: trimmed,
   interval: z.enum(['month', 'year', 'once']),
   amountMinor: z.optional(z.int().check(z.positive())),
+  storeProductId: z.optional(trimmed),
 });
 const BillingManageOpenInputSchema = z.strictObject({ target: z.optional(trimmed) });
 const SupporterCodeApplyInputSchema = lazyZodSchema(() => z.strictObject({ code: SupporterCodeV1Schema }));
@@ -210,15 +211,20 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
   }),
   {
-    id: 'billing.checkout.open',
+    id: BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     title: 'Open checkout',
-    description: 'Open checkout for an offer on this device. Spends money, so agents ask first by default.',
+    description: 'Open checkout for an offer in a connected Happier app.',
     safety: 'safe',
     sideEffectClass: 'external',
-    approval: { result: 'none' },
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'], uiConfirmation: 'direct' },
     placements: [],
     executionPlacement: 'client',
-    surfaces: UI_SURFACES,
+    requiredAuthority: 'account_automation',
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
+    bindings: { mcpToolName: 'billing_checkout_open' },
+    cli: { acceptsServerId: true, commands: [{ path: ['billing', 'checkout', 'open'], visibility: 'canonical' }] },
+    outputSchema: OpenedSchema,
     inputSchema: BillingCheckoutOpenInputSchema,
     inputHints: {
       title: 'Open checkout',
@@ -236,6 +242,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
           ],
         },
         { path: 'amountMinor', title: 'Amount (minor units)', widget: 'text' },
+        { path: 'storeProductId', title: 'Store product', widget: 'text' },
       ],
     },
   },
@@ -248,7 +255,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'client',
-    surfaces: UI_SURFACES,
+    requiredAuthority: 'account_automation',
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
+    bindings: { mcpToolName: 'billing_manage_open' },
+    cli: { acceptsServerId: true, commands: [{ path: ['billing', 'manage', 'open'], visibility: 'canonical' }] },
     inputSchema: BillingManageOpenInputSchema,
     inputHints: {
       title: 'Manage billing',
@@ -264,7 +274,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'client',
-    surfaces: UI_SURFACES,
+    requiredAuthority: 'account_automation',
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
+    bindings: { mcpToolName: 'billing_restore' },
+    cli: { acceptsServerId: true, commands: [{ path: ['billing', 'restore'], visibility: 'canonical' }] },
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Restore purchases', fields: [] },
   },

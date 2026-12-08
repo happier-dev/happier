@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+import { t } from '@/text';
 
 // The system browser is the boundary: the sheet's contract is the link it hands over.
 const opened: string[] = [];
@@ -21,6 +24,19 @@ vi.mock('@/utils/url/openExternalUrl', () => ({
 import { OfferSheet } from './OfferSheet';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
+vi.mock('@/config', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/config')>();
+    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+});
+
+const storeSdk = vi.hoisted(() => ({
+    LOG_LEVEL: { DEBUG: 'DEBUG' },
+    setLogLevel: vi.fn(),
+    configure: vi.fn(),
+    getOfferings: vi.fn(),
+    purchasePackage: vi.fn(),
+}));
+vi.mock('react-native-purchases', () => ({ default: storeSdk, LOG_LEVEL: storeSdk.LOG_LEVEL }));
 
 const offer = {
     suggestedMonthlyMinor: 500,
@@ -32,6 +48,8 @@ const offer = {
 
 describe('OfferSheet', () => {
     const originalPlatform = Platform.OS;
+    const homes = createHomeGovernanceHarness();
+    let disposeAccount: (() => void) | undefined;
     let requests = 0;
 
     beforeEach(async () => {
@@ -46,12 +64,42 @@ describe('OfferSheet', () => {
         });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+        disposeAccount?.();
+        disposeAccount = undefined;
+        await homes.reset();
         Platform.OS = originalPlatform;
         resetRuntimeFetch();
     });
 
+    async function openCheckoutFixture(supporterOffer: React.ComponentProps<typeof OfferSheet>['offer']) {
+        const accountId = 'acct-1';
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Checkout Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        disposeAccount = binding.dispose;
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            plan: null,
+            limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 10, artifactStorageBytes: null },
+            usage: { pinnedSessions: 0, artifactStorageBytes: null },
+            supporter: { active: false, since: null, number: null, recurringSince: null },
+            supporterRing: false,
+            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: supporterOffer, portalUrl: null, billingReference: 'account' },
+        } });
+        const checkouts: unknown[] = [];
+        homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
+            checkouts.push(input);
+            return { body: { url: 'https://buy.example.test/account-checkout' } };
+        } });
+        await refreshAccountPlan();
+        return checkouts;
+    }
+
     it('chooses amounts without a request, refuses one below the minimum, and opens checkout bound to the Account', async () => {
+        const checkouts = await openCheckoutFixture(offer);
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
@@ -69,37 +117,52 @@ describe('OfferSheet', () => {
 
         await pressTile('1000');
         expect(cta().props.disabled).toBeFalsy();
-        expect(requests).toBe(0);
+        expect(checkouts).toEqual([]);
 
         await act(async () => {
             await cta().props.onPress();
         });
-        expect(opened).toHaveLength(1);
-        const url = new URL(opened[0]!);
-        expect(url.origin + url.pathname).toBe('https://buy.example.test/monthly');
-        expect(url.searchParams.get('reference_id')).toBe('acct-1');
-        expect(url.searchParams.get('amount')).toBe('1000');
+        expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:monthly', amountCents: 1000 })]);
+        expect(opened).toEqual(['https://buy.example.test/account-checkout']);
+    });
+
+    it('sends the selected one-time Supporter tier to the iOS store', async () => {
+        Platform.OS = 'ios';
+        const accountOffer = { ...offer, storeOfferingId: 'supporter' };
+        const checkouts = await openCheckoutFixture(accountOffer);
+        const packages = [5, 25].map(price => ({
+            identifier: `package-${price}`,
+            packageType: 'CUSTOM',
+            product: {
+                identifier: `supporter-${price}`, currencyCode: 'USD', price,
+                priceString: `$${price}.00`, title: 'Supporter', description: 'One payment',
+            },
+        }));
+        storeSdk.getOfferings.mockResolvedValue({
+            current: null,
+            all: { supporter: { identifier: 'supporter', availablePackages: packages } },
+        });
+        storeSdk.purchasePackage.mockResolvedValue({ customerInfo: {
+            originalAppUserId: 'acct-1', activeSubscriptions: [], managementURL: null,
+            requestDate: new Date().toISOString(), entitlements: { all: {} },
+        } });
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+        );
+        const selectedTier = () => screen.root.find((node) =>
+            node.props.title === t('planSurface.payOnce', { amount: '$25.00' }) && typeof node.props.onPress === 'function');
+        await vi.waitFor(() => expect(selectedTier()).toBeTruthy());
+        expect(storeSdk.purchasePackage).not.toHaveBeenCalled();
+        await act(async () => selectedTier().props.onPress());
+        await vi.waitFor(() => expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(packages[1]));
+        expect(checkouts).toEqual([]);
+        expect(opened).toEqual([]);
+        await screen.unmount();
     });
 
     it('opens the Account checkout for an available one-time offer without a public link', async () => {
         const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: false, once: true } };
-        const checkouts: unknown[] = [];
-        setRuntimeFetch(async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            if (path === '/v1/billing/checkout') {
-                checkouts.push(JSON.parse(String(init?.body)));
-                return Response.json({ url: 'https://buy.example.test/account-checkout' });
-            }
-            return Response.json({
-                plan: null,
-                limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 10, artifactStorageBytes: null },
-                usage: { pinnedSessions: 0, artifactStorageBytes: null },
-                supporter: { active: false, since: null, number: null, recurringSince: null },
-                supporterRing: false,
-                offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: accountOffer, portalUrl: null, billingReference: 'account' },
-            });
-        });
-        await refreshAccountPlan();
+        const checkouts = await openCheckoutFixture(accountOffer);
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );

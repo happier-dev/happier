@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { formatMinorAmount, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -35,6 +37,8 @@ export function PlanAddOns(props: Readonly<{
     supporterFrom: string | null;
     onSupporter: (() => void) | null;
     companyPass: CompanyPassOffer | null;
+    backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
+    onBackupVault: (offerId: string) => void;
 }>) {
     const router = useRouter();
     const web = Platform.OS === 'web';
@@ -52,6 +56,15 @@ export function PlanAddOns(props: Readonly<{
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
         ...(web ? [{ id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) }] : []),
+        ...(web ? props.backupVault?.map((offer): AddOnRow => ({
+            id: offer.offerId,
+            icon: 'archive',
+            title: formatStorageBytes(offer.storageBytes),
+            subtitle: t('planSurface.addOnVaultTitle'),
+            detail: `${formatMinorAmount(offer.amountMinor, offer.currency)} ${t('planSurface.perMonthShort')}`,
+            onPress: () => props.onBackupVault(offer.offerId),
+            external: true,
+        })) ?? [] : []),
         ...companyPassRows(props.companyPass),
         ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void openExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];

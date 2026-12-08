@@ -19,6 +19,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { HAPPIER_APP_LINK_ORIGIN } from '@/constants/downloadUrls';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getManagementURL, hasNativeStoreOffers, purchaseProduct, readSupporterStorePackages, restorePurchases as restoreNativePurchases, supportsNativeStorePurchases } from '@/sync/engine/purchases/syncPurchases';
@@ -119,6 +120,7 @@ async function openCheckout(params: Readonly<{
     checkoutUrl: string | null | undefined;
     accountId: string;
     product: string;
+    returnUrl?: string;
     /** Pay-what-you-like amount for the Supporter pack; omitted for a fixed-price plan. */
     amountMinor?: number;
 }>): Promise<CheckoutOpenResult> {
@@ -129,7 +131,7 @@ async function openCheckout(params: Readonly<{
         const made = await postBillingCheckout({
             product: params.product,
             ...(params.amountMinor !== undefined ? { amountCents: params.amountMinor } : {}),
-            returnUrl: resolvePlanReturnUrl(),
+            returnUrl: params.returnUrl ?? resolvePlanReturnUrl(),
         }).catch(() => null);
         if (!currentness.isCurrent()) return 'unavailable';
         if (made && 'error' in made) return made.error;
@@ -186,9 +188,11 @@ export function openSupporterCheckout(params: Readonly<{
     if (!supportsHostedCheckout()) {
         const { storeOfferingId } = params.offer;
         const scope = supportsStoreCheckout() ? storeScope(params.accountId) : null;
-        if (!scope || !storeOfferingId || !params.storeProductId || params.interval !== 'once') return Promise.resolve('unavailable');
+        if (!scope || !storeOfferingId || !params.storeProductId || params.interval !== 'once'
+            || params.amountMinor !== undefined) return Promise.resolve('unavailable');
         return openStoreCheckout({ ...scope, offeringId: storeOfferingId, productId: params.storeProductId });
     }
+    if (params.storeProductId !== undefined) return Promise.resolve('unavailable');
     if (params.amountMinor !== undefined && params.amountMinor < params.offer.minimumMinor) return Promise.resolve('unavailable');
     return openCheckout({
         checkoutUrl: params.offer.checkoutUrls?.[params.interval],
@@ -200,12 +204,12 @@ export function openSupporterCheckout(params: Readonly<{
 
 /**
  * One-time Happier Voice packs come from the balance owner's configured offers. The server resolves the selected
- * minute size to its configured provider product. Only account billing on web sells packs.
+ * minute size to its configured provider product. Browser and desktop use the web checkout.
  */
 export type HappierVoiceMinutesProduct = Readonly<{ kind: 'pack'; minutes: number }>;
 
 export function supportsHappierVoicePackCheckout(): boolean {
-    return supportsHostedCheckout() && !isDesktopHost();
+    return supportsHostedCheckout();
 }
 
 export function openHappierVoiceMinutesCheckout(params: Readonly<{
@@ -217,6 +221,22 @@ export function openHappierVoiceMinutesCheckout(params: Readonly<{
         checkoutUrl: null,
         accountId: params.accountId,
         product: `voice_${params.product.kind}:${params.product.minutes}`,
+        returnUrl: resolveHostedPlanReturnUrl(),
+    });
+}
+
+function resolveHostedPlanReturnUrl(): string {
+    const url = resolvePlanReturnUrl();
+    return url.startsWith('http') ? url : `${HAPPIER_APP_LINK_ORIGIN}${SETTINGS_ROUTES.plan}`;
+}
+
+export function openBackupVaultCheckout(params: Readonly<{ offerId: string; accountId: string }>): Promise<CheckoutOpenResult> {
+    if (!supportsHostedCheckout() || !usesAccountBilling()) return Promise.resolve('unavailable');
+    return openCheckout({
+        checkoutUrl: null,
+        accountId: params.accountId,
+        product: params.offerId,
+        returnUrl: resolveHostedPlanReturnUrl(),
     });
 }
 

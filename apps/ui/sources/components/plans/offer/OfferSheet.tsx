@@ -3,6 +3,7 @@ import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -17,12 +18,13 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { log } from '@/log';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { applySupporterCode, checkPurchaseAgain, loadSupporterStorePackages, openSupporterCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { applySupporterCode, checkPurchaseAgain, loadSupporterStorePackages, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import type { Package } from '@/sync/domains/purchases/types';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
-import { formatMinorAmount, formatSupporterNumber } from '../planSurfaceCopy';
+import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber } from '../planSurfaceCopy';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SupporterPass } from '../pass/SupporterPass';
 import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
@@ -143,19 +145,31 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const pay = React.useCallback(async (storeProductId?: string) => {
         if (hosted && (amountMinor === null || belowMinimum || !checkoutAvailable)) return;
+        if (captureActiveServerAccountScopeLifetime()?.scope.accountId !== props.accountId) {
+            setError(t('planSurface.checkoutUnavailable'));
+            return;
+        }
         setBusy(true);
         setError(null);
-        const result = await openSupporterCheckout({
-            offer, interval: hosted ? interval : 'once', accountId: props.accountId,
-            amountMinor: hosted ? amountMinor ?? undefined : undefined, storeProductId,
-        });
-        setBusy(false);
-        if (result === 'opened') {
+        try {
+            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, {
+                offerId: 'supporter',
+                interval: hosted && interval === 'monthly' ? 'month' : 'once',
+                ...(hosted && amountMinor !== null ? { amountMinor } : {}),
+                ...(storeProductId === undefined ? {} : { storeProductId }),
+            }, { surface: 'ui' });
+            if (!result.ok) {
+                setError(formatPlanCheckoutActionError(result.errorCode));
+                return;
+            }
             setPurchaseStarted(true);
             setStep('pending');
+        } catch {
+            setError(t('planSurface.checkoutOpenFailed'));
+        } finally {
+            setBusy(false);
         }
-        else setError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
-    }, [amountMinor, belowMinimum, checkoutAvailable, hosted, interval, offer, props.accountId]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, props.accountId]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;

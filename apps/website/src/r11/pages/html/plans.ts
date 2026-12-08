@@ -158,6 +158,7 @@ const ADDONS = [
         id: 'backup-vault', icon: 'lock', name: 'Backup Vault',
         desc: 'Encrypted off-site backups for any Home, yours included. Happier can’t read them.',
         price: BACKUP_VAULT.map((t) => `${t.price} for ${t.storage}`).join(' · '), per: 'a month',
+        href: WEB_PLAN_URL, linkLabel: 'See Backup Vault options',
     },
     {
         id: 'company-sponsors', icon: 'team', name: 'Company sponsors',

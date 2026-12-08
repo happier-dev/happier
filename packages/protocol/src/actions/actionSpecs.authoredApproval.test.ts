@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Usage and visual Action approval parity', () => {
   it('keeps retained mutations discoverable and approval-default with explicit user waivers', async () => {
@@ -33,5 +34,24 @@ describe('Usage and visual Action approval parity', () => {
       expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'cli' })).toBe(true);
       expect(isHappierToolAutoApprovedByAgentLayerV1(getActionSpec(id).bindings!.mcpToolName!)).toBe(false);
     }
+  }, 60_000);
+});
+
+describe('Plans and Support checkout', () => {
+  it('lets a requester approve opening an offer in their connected app from CLI and MCP', async () => {
+    const [{ getActionSpec }, { resolveActionSurfaceAvailability }, { isApprovalRequiredByActionsSettings },
+      { ActionsSettingsV1Schema }] = await Promise.all([
+      import('./actionSpecs.js'), import('./actionSurfaceAvailability.js'), import('./actionApprovalPolicy.js'),
+      import('./actionSettings.js'),
+    ]);
+    const spec = getActionSpec(BILLING_CHECKOUT_OPEN_ACTION_ID_V1);
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
+    for (const surface of ['cli', 'mcp'] as const) {
+      expect(resolveActionSurfaceAvailability({ actionId: spec.id, surface, requireToolBinding: surface === 'mcp' }).available)
+        .toBe(true);
+      expect(isApprovalRequiredByActionsSettings(spec.id, settings, { surface })).toBe(true);
+    }
+    expect(spec.inputSchema?.safeParse({ offerId: 'supporter', interval: 'once', storeProductId: 'supporter_once_us' }).success).toBe(true);
+    expect(spec.outputSchema?.safeParse({ opened: true, url: 'https://buy.polar.sh/session' }).success).toBe(false);
   }, 60_000);
 });

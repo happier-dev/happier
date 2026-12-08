@@ -1,5 +1,6 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 
 import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
@@ -11,6 +12,7 @@ import {
     applySupporterCode,
     claimGithubSponsorship,
     openBillingManage,
+    openBackupVaultCheckout,
     openPlanCheckout,
     openSupporterCheckout,
     refreshBilling,
@@ -76,19 +78,22 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         }),
-        'billing.checkout.open': async ({ input: { offerId, interval, amountMinor } }) => {
+        [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: async ({ input: { offerId, interval, amountMinor, storeProductId } }) => {
             const plan = await readFocusedPlan();
             const offers = plan?.offers;
             if (!offers) return refusal('checkout_unavailable');
             const { accountId } = account;
             let result;
-            if (offerId === 'supporter' && offers.supporter && interval !== 'year') {
+            if (interval === 'month' && amountMinor === undefined && storeProductId === undefined
+                && offers.backupVault?.some((offer) => offer.offerId === offerId)) {
+                result = await openBackupVaultCheckout({ offerId, accountId });
+            } else if (offerId === 'supporter' && offers.supporter && interval !== 'year') {
                 result = await openSupporterCheckout({
-                    offer: offers.supporter, interval: interval === 'month' ? 'monthly' : 'once', accountId, amountMinor,
+                    offer: offers.supporter, interval: interval === 'month' ? 'monthly' : 'once', accountId, amountMinor, storeProductId,
                 });
             } else {
                 const offer = offers.plans.find(candidate => candidate.id === offerId);
-                if (!offer || interval === 'once' || amountMinor !== undefined) return refusal('checkout_unavailable');
+                if (!offer || interval === 'once' || amountMinor !== undefined || storeProductId !== undefined) return refusal('checkout_unavailable');
                 result = await openPlanCheckout({ plan: offer, interval, accountId });
             }
             if (result === 'opened') return opened;

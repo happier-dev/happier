@@ -33,6 +33,7 @@ export {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
 } from '../machines/maintenanceWindowV1.js';
+export const BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'billing.checkout.open' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
@@ -540,7 +541,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
     MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
     HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
-    'billing.checkout.open',
+    BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     'billing.manage.open',
     'billing.restore',
     'billing.refresh',

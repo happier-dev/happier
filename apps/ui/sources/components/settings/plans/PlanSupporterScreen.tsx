@@ -4,9 +4,10 @@ import { useIsFocused, useRouter } from '@/components/appShell/workspace/destina
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -107,6 +108,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const { entry, cloudPlans, isCloudServer } = props;
+    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage((state) => state.profile.id);
     const firstName = useStorage((state) => state.profile.firstName);
     const hostedCheckout = supportsHostedCheckout();
@@ -444,6 +446,15 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     supporterFrom={supporterFrom}
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
                     companyPass={companyPass}
+                    backupVault={accountBilling ? offers?.backupVault : undefined}
+                    onBackupVault={(offerId) => {
+                        setInlineError(null);
+                        void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, { surface: 'ui' }).then((result) => {
+                            if (!result.ok) setInlineError(formatPlanCheckoutActionError(result.errorCode));
+                        }, () => {
+                            setInlineError(t('planSurface.checkoutOpenFailed'));
+                        });
+                    }}
                 />
             ) : null}
 

@@ -23,6 +23,11 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
     }
 }
 
+export function formatPlanCheckoutActionError(errorCode: string | undefined): string {
+    if (errorCode === 'store_subscription_active') return formatPlanCheckoutError(errorCode);
+    return formatPlanCheckoutError(errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed');
+}
+
 export type PlanLadderColumn = Readonly<{
     id: string;
     name: string;
