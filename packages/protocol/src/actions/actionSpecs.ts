@@ -2038,7 +2038,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_REQUIRED,
     placements: ['voice_panel'],
-    bindings: { voiceClientToolName: 'listRecentPaths' },
+    bindings: { voiceClientToolName: 'listRecentPaths', mcpToolName: 'paths_list_recent' },
     examples: {
       voice: { argsExample: '{"limit":10}' },
     },
@@ -2067,7 +2067,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_REQUIRED,
     placements: ['voice_panel'],
-    bindings: { voiceClientToolName: 'listMachines' },
+    bindings: { voiceClientToolName: 'listMachines', mcpToolName: 'machines_list' },
     examples: {
       voice: { argsExample: '{"limit":50}' },
     },
