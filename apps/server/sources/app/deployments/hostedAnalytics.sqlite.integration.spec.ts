@@ -387,6 +387,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(0);
     });
 
+    it('refuses reads when the canonical plan configuration cannot be resolved', async () => {
+        harness.resetEnv({ ...env, HAPPIER_PLANS__CONFIG: '{' });
+        await start();
+        const f = await fixture();
+        const result = await query(f);
+        expect(result.statusCode).toBe(503);
+        expect(result.json()).toEqual({ ok: false, code: 'plan_config_unavailable' });
+        expect(writes).toHaveLength(0);
+    });
+
     it('serves the canonical browser analytics script at GET /v1/hosted/analytics/script.js and keeps visitor hashes stable across replicas', async () => {
         await start();
         const script = await app.inject({ method: 'GET', url: '/v1/hosted/analytics/script.js' });

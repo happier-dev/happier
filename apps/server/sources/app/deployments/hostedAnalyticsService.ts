@@ -229,13 +229,16 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 if (loaded.row.deletedAt !== null) {
                     return { ok: false as const, response: refuse(404, 'deployment_unavailable') };
                 }
-                // The owner's plan (Account or Team pool) decides whether Hosted Analytics is part of it at all: the same
-                // admission ingest uses, asked for one event against an empty month, refuses only a zero allowance.
+                // The owner's plan (Account or Team pool) decides read eligibility through the same admission as ingest,
+                // asked for one event against an empty month. Preserve configuration and owner refusals.
                 const { owner } = loaded.admission;
                 const included = await admitHostedAnalyticsEventsInTx(tx,
                     owner.kind === 'account' ? owner.accountId : owner, 0, 1, env, new Date());
-                if (!included.ok && included.error === 'hosted_analytics_events_limit' && included.limit === 0) {
-                    return { ok: false as const, response: refuse(403, 'hosted_analytics_not_included') };
+                if (!included.ok) {
+                    return { ok: false as const, response: included.error === 'hosted_analytics_events_limit' && included.limit === 0
+                        ? refuse(403, 'hosted_analytics_not_included')
+                        : refuse(included.error === 'hosted_analytics_events_limit' ? 429 : 503, included.error,
+                            { limit: included.limit, current: included.current }) };
                 }
                 if (operation === 'deleteActor' && !loaded.admission.canManage && !canEditDeploymentEnvironmentData(loaded.admission, loaded.row)) {
                     return { ok: false as const, response: refuse(403, 'deployment_access_denied') };
