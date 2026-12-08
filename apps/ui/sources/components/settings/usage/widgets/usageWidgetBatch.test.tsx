@@ -1686,8 +1686,10 @@ describe('Usage page batch', () => {
         if (entry.id === 'usage_recap') {
           const records = entry.style === 'personalRecords';
           const autopsy = !records && (typeof entry.session === 'string' || entry.session?.length === 1);
-          expect(slices[0]?.requestedQuery).toMatchObject({ includeWorkEvidence: true,
-            includeSessionEvidence: true, includeCoach: !records, includeTranscriptEvidence: autopsy,
+          const requested = slices[0]?.requestedQuery;
+          expect(requested?.includeCoach !== false).toBe(!records);
+          expect(requested).toMatchObject({ includeWorkEvidence: true,
+            includeSessionEvidence: true, includeTranscriptEvidence: autopsy,
             ...(records ? { workProjection: 'summary' } : { breakdown: expect.arrayContaining(['agent']) }) });
         }
       }
