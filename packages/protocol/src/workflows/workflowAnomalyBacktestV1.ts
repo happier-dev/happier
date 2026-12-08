@@ -8,6 +8,7 @@ import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableReasonV1Sc
 const extent = z.strictObject({ from: z.number().check(z.int(), z.nonnegative()), to: z.number().check(z.int(), z.nonnegative()) });
 const backtest = {
   viewRef: StrictJsonValueSchema,
+  machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   previewTo: z.number().check(z.int(), z.nonnegative()),
   granularity: z.enum(['hour', 'day', 'week']),
 };

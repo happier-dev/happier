@@ -30,6 +30,7 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   bindings: { mcpToolName: 'workflow_anomaly_backtest', voiceClientToolName: 'workflow_anomaly_backtest' },
   inputSchema: WorkflowAnomalyBacktestInputV1Schema, outputSchema: WorkflowAnomalyBacktestResultV1Schema,
   inputHints: { fields: [{ path: 'viewRef', title: 'Pinned Data View', widget: 'json', required: true },
+    { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
     { path: 'previewTo', title: 'Preview end (UTC milliseconds)', widget: 'number', required: true },
     { path: 'granularity', title: 'Period granularity', widget: 'text', required: true },
     { path: 'seasonality', title: 'Seasonality', widget: 'text', required: true },

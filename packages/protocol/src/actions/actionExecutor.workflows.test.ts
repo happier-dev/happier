@@ -12,6 +12,7 @@ import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../workflows/builtins/planWithAPanel.js';
 import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
 
 function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Parameters<typeof createWorkflowActionExecutor>[0]['resolveIngressContext']>) {
@@ -27,7 +28,8 @@ function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Paramete
 }
 
 describe('createActionExecutor (Workflow family)', () => {
-  it.each(['anomaly', 'percent_change'] as const)('backtests %s through one admitted Data View series Action', async kind => {
+  it.each([['cli', 'anomaly'], ['mcp', 'anomaly'], ['cli', 'percent_change']] as const)(
+    'backtests %s %s through one admitted Data View series Action', async (surface, kind) => {
     const day = 86_400_000;
     const previewTo = 80 * day;
     const viewRef = { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } };
@@ -42,12 +44,19 @@ describe('createActionExecutor (Workflow family)', () => {
         missingPeriods, provenance: { queryRef: { rowId: 'query-1' },
         completeness: { complete: true } } } };
     } });
-    const context = { surface: 'cli' as const, authority: 'account_automation' as const,
+    const context = { surface, authority: 'account_automation' as const,
       runtimeAccountId: 'requester', serverId: 'home', actionCaller: { kind: 'host' as const }, bypassApprovals: true };
-    const result = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, { viewRef, previewTo,
-      granularity: 'day', seasonality: 'none',
+    const input = {
+      viewRef, previewTo, granularity: 'day', seasonality: 'none',
       ...(kind === 'anomaly' ? { robustScoreThreshold: 3 } : { kind, direction: 'increase', percentThreshold: 200 }),
-      minAbsoluteChange: 5, minPercentChange: 10 }, context);
+      minAbsoluteChange: 5, minPercentChange: 10,
+      ...(surface === 'mcp' ? { machineId: 'executing-machine' } : {}),
+    };
+    if (surface === 'mcp') {
+      expect(resolveExternalActionTargetFromInputV1(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input, context))
+        .toEqual({ kind: 'machine', machineId: 'executing-machine' });
+    }
+    const result = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'available',
       previewRange: { from: 50 * day, to: previewTo } } });
     expect(result.ok && (result.result as { points: unknown[] }).points).toHaveLength(30);
