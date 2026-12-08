@@ -1,6 +1,6 @@
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentHealthAggregateV1, DeploymentHealthMemberV1, DeploymentHealthRoleEvidenceV1, DeploymentHealthRoleV1, DeploymentHealthStatusV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import type { DeploymentFailingSavedCheckV1 } from '@happier-dev/protocol/deployments/environmentHealthV1';
+import type { DeploymentFailingSavedCheckV1, DeploymentSavedCheckSummaryV1 } from '@happier-dev/protocol/deployments/environmentHealthV1';
 
 /**
  * Current, admitted owner facts, after P50's D5/expected-operation admission.
@@ -237,8 +237,24 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     const runtimeStatus: DeploymentHealthStatusV1 = n === 0 ? 'unknown'
         : edgeUnreachable || down === n ? 'down'
             : down > 0 || degraded > 0 || expectedStop ? 'degraded' : unknown > 0 ? 'unknown' : 'up';
-    const failures = savedChecks?.flatMap(({ environmentId, ...check }): DeploymentFailingSavedCheckV1[] =>
-        environmentId === environment.id && (check.status === 'down' || check.status === 'degraded')
+    const environmentSavedChecks = savedChecks?.flatMap(({ environmentId, ...check }): DeploymentSavedCheckSummaryV1[] =>
+        environmentId === environment.id ? [check] : []);
+    let primarySavedCheck: DeploymentSavedCheckSummaryV1 | undefined;
+    for (const check of environmentSavedChecks ?? []) {
+        if (!primarySavedCheck || rank[check.status] > rank[primarySavedCheck.status]) {
+            primarySavedCheck = check;
+        }
+    }
+    const priorPrimary = prior?.primarySavedCheck;
+    const samePrimary = priorPrimary === primarySavedCheck || Boolean(priorPrimary && primarySavedCheck
+        && priorPrimary.sourceInstanceId === primarySavedCheck.sourceInstanceId
+        && priorPrimary.automationId === primarySavedCheck.automationId
+        && priorPrimary.triggerId === primarySavedCheck.triggerId
+        && priorPrimary.checkId === primarySavedCheck.checkId
+        && priorPrimary.name === primarySavedCheck.name
+        && priorPrimary.status === primarySavedCheck.status);
+    const failures = environmentSavedChecks?.flatMap((check): DeploymentFailingSavedCheckV1[] =>
+        check.status === 'down' || check.status === 'degraded'
             ? [{ ...check, status: check.status }] : []);
     const before = prior?.failingSavedChecks;
     const failingSavedChecks = failures?.length ? failures : undefined;
@@ -252,11 +268,12 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     // A subject check proves a failure for the Environment, not for any particular Machine.
     const status = failingSavedChecks && runtimeStatus !== 'down' ? 'degraded' : runtimeStatus;
     const aggregate = prior && prior.protection === environment.protection && prior.status === status
-        && sameFailures
+        && samePrimary && sameFailures
         && rows.length === prior.members.length && rows.every((member, index) => member === prior.members[index]) ? prior : {
         v: 1, environmentId: environment.id, targetLinkId: targetLink.id, protection: environment.protection,
         status, n, down, degraded, unknown, members: rows,
         ...(expectedStop ? { expectedDown: 'stop' } : {}),
+        ...(primarySavedCheck ? { primarySavedCheck: samePrimary ? priorPrimary : primarySavedCheck } : {}),
         ...(failingSavedChecks ? { failingSavedChecks: sameFailures ? before : failingSavedChecks } : {}),
         affectedMachineIds: rows.filter(member => member.status !== 'up').map(member => member.machineId),
         edgeUnreachable, authoritativeRecovery: status === 'up',

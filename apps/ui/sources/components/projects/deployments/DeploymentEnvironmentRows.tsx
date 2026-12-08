@@ -16,9 +16,11 @@ import {
   resolveHappierCollectionTableColumns,
 } from '@happier-dev/plugin-ui/presentation';
 import type { DeploymentEnvironmentCollectionV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentSavedCheckSummaryV1 } from '@happier-dev/protocol/deployments/environmentHealthV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -37,7 +39,7 @@ import { currentStep } from './DeploymentStepStrip';
 import { deploymentActorIsViewer, deploymentActorLabel } from './deploymentPresentation';
 import { useDeploymentActorPresentations, type DeploymentActorPresentation } from './useDeploymentActorPresentations';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
-import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { buildServiceCheckHref, deploymentEnvironmentRoute } from './deploymentNavigation';
 import { deploymentProjectBands } from './deploymentProjectGroups';
 import { DeploymentEnvironmentMark, DeploymentEnvironmentStateMark } from './rows/DeploymentEnvironmentRow';
 
@@ -205,15 +207,19 @@ type FlatRowProps = Readonly<{
   contributedByline: ReturnType<typeof deploymentEnvironmentFields>['byline'];
   highlighted?: boolean;
   onPress: (environmentId: string) => void;
+  onOpenCheck: (check: DeploymentSavedCheckSummaryV1) => void;
   onSecondaryAction: (row: Row, tab: EnvironmentRowMenuTab) => void;
 }>;
 
 const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFlatRow(props: FlatRowProps) {
   const { theme } = useUnistyles();
-  const { row, showColumns, hereMachine, visibleColumns, shownColumnKeySet, contributedByline, testID, onPress, onSecondaryAction } = props;
+  const { row, showColumns, hereMachine, visibleColumns, shownColumnKeySet, contributedByline, testID, onPress, onOpenCheck, onSecondaryAction } = props;
   const [menuOpen, setMenuOpen] = React.useState(false);
 
   const handlePress = React.useCallback(() => onPress(row.environmentId), [onPress, row.environmentId]);
+  const handleOpenCheck = React.useCallback(() => {
+    if (row.primarySavedCheck) onOpenCheck(row.primarySavedCheck);
+  }, [onOpenCheck, row.primarySavedCheck]);
   const handleSelectAction = React.useCallback((id: string) => {
     setMenuOpen(false);
     onSecondaryAction(row, id === 'variables' ? 'variables' : 'settings');
@@ -360,6 +366,19 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
             );
           }) : null}
         </Pressable>
+        {row.primarySavedCheck ? (
+          <View style={flatStyles.menuSlot}>
+            <IconButton
+              testID={`${testID}.monitoring`}
+              iconName="pulse"
+              variant="plain"
+              tone={row.primarySavedCheck.status === 'down' ? 'danger' : 'default'}
+              accessibilityLabel={`${t('projects.deployments.overviewStatus.openCheck')}: ${row.primarySavedCheck.name}`}
+              tooltip={row.primarySavedCheck.name}
+              onPress={handleOpenCheck}
+            />
+          </View>
+        ) : null}
         {showColumns ? (
           <View style={flatStyles.menuSlot}>
             <ContextMenu
@@ -434,6 +453,15 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     [byId, openBackups, router, serverId],
   );
   const openRow = useEventCallback((environmentId: string) => open(environmentId));
+  const openCheck = React.useCallback((check: DeploymentSavedCheckSummaryV1) => {
+    router.push(
+      buildServiceCheckHref({
+        automationId: check.automationId,
+        triggerId: check.triggerId,
+        checkId: check.checkId,
+      }) as never,
+    );
+  }, [router]);
   const openTab = React.useCallback((row: Row, tab: EnvironmentRowMenuTab) => {
     router.push(deploymentEnvironmentRoute({ serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId, tab }));
   }, [router, serverId]);
@@ -535,6 +563,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
               contributedByline={contributed.byline}
               highlighted={highlightedEnvironmentId === row.environmentId}
               onPress={openRow}
+              onOpenCheck={openCheck}
               onSecondaryAction={openTab}
             />
           );

@@ -286,6 +286,9 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         deploymentTitle: [currentDeployment?.commitSubject, currentDeployment?.title, liveVersionTitle]
           .find((candidate): candidate is string => !!candidate && !isSameDeploymentName(candidate, title)) ?? null,
         state: latest,
+        primarySavedCheck: removed
+          ? null
+          : item.healthAggregate?.primarySavedCheck ?? item.healthAggregate?.failingSavedChecks?.[0] ?? null,
         // The State column: the state that speaks, else the latest deploy's own settled word, quiet; never deployed says so,
         // quietly, in the word its filter uses (PAGE-ACCEPT-176 R12-D8: it read "—").
         stateWord: latest ?? (environment.deletedAtMs !== undefined ? null : {

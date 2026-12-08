@@ -33,15 +33,30 @@ describe('Environment health aggregate', () => {
 
         const failed = projectDeploymentHealthAggregateV1({ ...input, savedChecks: [otherFailing, failing] });
         expect(failed).toMatchObject({ status: 'degraded', n: 2, down: 0, degraded: 0, affectedMachineIds: [],
-            authoritativeRecovery: false, failingSavedChecks: [
+            authoritativeRecovery: false,
+            primarySavedCheck: { sourceInstanceId: 'saved-staging', automationId: 'automation', triggerId: 'trigger', checkId: 'http', name: 'Staging HTTP', status: 'down' },
+            failingSavedChecks: [
                 { sourceInstanceId: 'saved-staging', checkId: 'http', name: 'Staging HTTP', status: 'down' },
             ] });
+        const recovered = projectDeploymentHealthAggregateV1({ ...input, savedChecks: [
+            { ...failing, status: 'up' }, otherFailing,
+        ] }, failed);
+        expect(recovered).toMatchObject({ status: 'up', authoritativeRecovery: true,
+            primarySavedCheck: { sourceInstanceId: 'saved-staging', automationId: 'automation', triggerId: 'trigger', checkId: 'http', name: 'Staging HTTP', status: 'up' } });
+        expect(recovered.failingSavedChecks).toBeUndefined();
+        expect(DeploymentEnvironmentHealthAggregateV1Schema.parse(recovered)).toEqual(recovered);
         expect(projectDeploymentHealthAggregateV1({ ...input, savedChecks: [
             { ...failing, status: 'up' }, otherFailing,
-        ] }, failed)).toMatchObject({ status: 'up', authoritativeRecovery: true });
+        ] }, recovered)).toBe(recovered);
+        const healthyFirst = { ...failing, checkId: 'http-healthy', name: 'Healthy HTTP', status: 'up' as const };
+        const degradedSecond = { ...failing, checkId: 'http-degraded', name: 'Degraded HTTP', status: 'degraded' as const };
+        expect(projectDeploymentHealthAggregateV1({ ...input, savedChecks: [healthyFirst, degradedSecond] }).primarySavedCheck)
+            .toMatchObject({ checkId: 'http-degraded', status: 'degraded' });
+        expect(projectDeploymentHealthAggregateV1({ ...input, savedChecks: [otherFailing] }).primarySavedCheck).toBeUndefined();
         expect(projectDeploymentHealthAggregateV1({ ...input, observations: [], savedChecks: [
             { ...failing, status: 'unknown' }, otherFailing,
-        ] })).toMatchObject({ status: 'unknown', authoritativeRecovery: false });
+        ] })).toMatchObject({ status: 'unknown', authoritativeRecovery: false,
+            primarySavedCheck: { sourceInstanceId: 'saved-staging', checkId: 'http', status: 'unknown' } });
     });
 
     it('reports a passing web check beside an unchecked database and keeps a real gap visible', () => {

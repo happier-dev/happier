@@ -23,6 +23,16 @@ export const DeploymentHealthMemberV1Schema = z.strictObject({
 });
 export type DeploymentHealthMemberV1 = z.infer<typeof DeploymentHealthMemberV1Schema>;
 
+export const DeploymentSavedCheckSummaryV1Schema = z.strictObject({
+    sourceInstanceId: id,
+    automationId: id,
+    triggerId: id,
+    checkId: id,
+    name: z.string(),
+    status: DeploymentHealthStatusV1Schema,
+});
+export type DeploymentSavedCheckSummaryV1 = z.infer<typeof DeploymentSavedCheckSummaryV1Schema>;
+
 const DeploymentFailingSavedCheckV1Schema = z.strictObject({
     sourceInstanceId: id,
     automationId: id,
@@ -43,6 +53,7 @@ export const DeploymentEnvironmentHealthAggregateV1Schema = z.strictObject({
     unknown: z.number().check(z.int(), z.nonnegative()),
     members: z.array(DeploymentHealthMemberV1Schema), affectedMachineIds: z.array(id),
     expectedDown: z.optional(z.literal('stop')),
+    primarySavedCheck: z.optional(DeploymentSavedCheckSummaryV1Schema),
     failingSavedChecks: z.optional(z.array(DeploymentFailingSavedCheckV1Schema)),
     edgeUnreachable: z.boolean(), authoritativeRecovery: z.boolean(),
 });
