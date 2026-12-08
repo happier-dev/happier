@@ -22,6 +22,12 @@ export type HappierListDetailLayoutProps = HappierCollectionRailSizingProps & Re
   /** Receives the same measured layout used by the panes; null before measurement. */
   list: ReactNode | ((layout: HappierListDetailLayoutState | null) => ReactNode);
   detail: ReactNode;
+  /**
+   * The page's own header (a Project band over its Environments) above both panes. Where the panes stack and the
+   * detail is the page, the detail's header names it, so this one steps aside: one place names a page on a phone.
+   * Pass `null` rather than leaving it out while it is only hidden, so the panes keep their hosts.
+   */
+  header?: ReactNode;
   /** Keep a route outlet mounted while no detail is selected. Defaults to detail != null. */
   detailActive?: boolean;
   /**
@@ -63,6 +69,7 @@ const SEAM_HANDLE_WIDTH_PX = 10;
 export function HappierListDetailLayout({
   list,
   detail,
+  header,
   detailActive = detail != null,
   idleDetail,
   stackedPane = 'detail',
@@ -98,10 +105,11 @@ export function HappierListDetailLayout({
   const split = (detailActive || idle) && layout?.mode === 'split' ? layout : null;
   const listVisible = !detailActive || split !== null || stackedPane === 'list';
   const detailVisible = idle || (detailActive && (split !== null || stackedPane === 'detail'));
+  const detailIsPage = layout?.mode === 'stacked' && detailVisible && !listVisible;
 
-  return (
-    <HappierCollectionLayoutContext.Provider value={collectionLayout}>
-      <View ref={viewportRef} testID={testID} onLayout={onLayout} style={[fillStyle, { flexDirection: 'row', gap }, style]}>
+  const panes = (
+      <View {...(header === undefined ? { ref: viewportRef, testID, onLayout } : {})}
+        style={[fillStyle, { flexDirection: 'row', gap }, header === undefined ? style : null]}>
         <View
           testID={listTestID}
           aria-hidden={!listVisible || undefined}
@@ -140,6 +148,16 @@ export function HappierListDetailLayout({
           </HappierPageBarFrameProvider></HappierCollectionDetailWidthContext.Provider>
         </View>
       </View>
+  );
+  return (
+    <HappierCollectionLayoutContext.Provider value={collectionLayout}>
+      {header === undefined ? panes : (
+        // The header spans the panes' width, so the frame that holds both is the one measured.
+        <View ref={viewportRef} testID={testID} onLayout={onLayout} style={[fillStyle, style]}>
+          {detailIsPage ? null : header}
+          {panes}
+        </View>
+      )}
     </HappierCollectionLayoutContext.Provider>
   );
 }

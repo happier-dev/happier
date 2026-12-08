@@ -224,3 +224,35 @@ describe('useHappierCollection', () => {
     mount.unmount();
   });
 });
+
+describe('List and detail page header', () => {
+  it('stands above both panes, and steps aside where the stacked detail is the page (one place names it)', () => {
+    const page = (detailActive: boolean) => (
+      <HappierListDetailLayout
+        testID="layout"
+        header={<Text testID="page-header">Billing API</Text>}
+        list={<Text>Environments</Text>}
+        detail={detailActive ? <Text testID="detail">Production</Text> : null}
+        detailActive={detailActive}
+        minListWidth={272}
+        minDetailWidth={480}
+        preferredListRatio={0}
+      />
+    );
+    const mount = mountThroughReactNativeWeb(page(true));
+    const header = () => mount.container.querySelector('[data-testid="page-header"]');
+    measure(mount.container, 'layout', 1280);
+    expect(header()).not.toBeNull();
+    // A phone: the panes stack and the open detail is the page, so its own header names it.
+    measure(mount.container, 'layout', 390);
+    expect(header()).toBeNull();
+    expect(mount.container.querySelector('[data-testid="detail"]')).not.toBeNull();
+    mount.unmount();
+
+    // The phone's list is the page: the header names it.
+    const list = mountThroughReactNativeWeb(page(false));
+    measure(list.container, 'layout', 390);
+    expect(list.container.querySelector('[data-testid="page-header"]')).not.toBeNull();
+    list.unmount();
+  });
+});

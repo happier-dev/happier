@@ -767,8 +767,9 @@ const ProjectDeploymentsPage = React.memo(
           minHeight: 0,
           }}
       >
-        {besideList ? null : props.header}
         <HappierListDetailLayout
+          // Above both panes; a phone's pushed Environment page names itself, so the Project band steps aside there.
+          header={besideList ? null : props.header ?? null}
           testID="project-deployments.layout"
           listTestID="project-deployments.list-pane"
           detailTestID="project-deployments.detail-pane"
