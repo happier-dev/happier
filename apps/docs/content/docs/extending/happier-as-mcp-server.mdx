@@ -94,6 +94,11 @@ directory. The example uses Happier Cloud. For a self-hosted relay, set the
 directory first, then follow [Target a specific server](#target-a-specific-server)
 to save the relay profile before signing in.
 
+If your shell already sets any of `HAPPIER_SERVER_URL`,
+`HAPPIER_LOCAL_SERVER_URL`, `HAPPIER_PUBLIC_SERVER_URL`, `HAPPIER_WEBAPP_URL`,
+or `HAPPIER_ACTIVE_SERVER_ID`, unset those variables in the sign-in terminal.
+That lets sign-in use the same saved profile as the MCP entry below.
+
 <Tabs items={['macOS / Linux', 'Windows']}>
 <Tab value="macOS / Linux">
 
