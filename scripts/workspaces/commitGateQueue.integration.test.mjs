@@ -1157,7 +1157,7 @@ test('each writer is timed from the head of its attempt and alerts without chang
   assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'writer 1\nwriter 2');
 });
 
-test('a stalled ticket is reported and the frozen packet publishes once at its original arrival',
+for (const signal of ['SIGSTOP', 'SIGKILL']) test(`a live ticket tolerates a pause and recovers at its original arrival after ${signal}`,
   { skip: process.platform !== 'linux' || !hasFlock, timeout: 15_000 }, async t => {
     const { repo, git, start } = await writerFixture(t);
     const base = git('rev-parse', 'HEAD');
@@ -1169,7 +1169,7 @@ test('a stalled ticket is reported and the frozen packet publishes once at its o
     await writeFile(join(repo, 'packet.patch'), git('diff', '--binary', base, candidate) + '\n');
     const ledger = join(repo, '.project/tmp/commit-tree-gate');
     await mkdir(ledger, { recursive: true });
-    await writeFile(join(ledger, 'holds.jsonl'), JSON.stringify({ queue: { publicationLockWaitMs: 1800 } }) + '\n');
+    await writeFile(join(ledger, 'holds.jsonl'), JSON.stringify({ queue: { publicationLockWaitMs: 20 } }) + '\n');
 
     const lockFile = commitGateLockPath(repo);
     const guard = spawn('flock', ['-x', lockFile, 'sh', '-c', 'echo locked; read release'], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -1183,8 +1183,27 @@ test('a stalled ticket is reported and the frozen packet publishes once at its o
       }
       await guardClosed;
     };
+    const pauseRecorded = join(repo, 'publication-pause');
+    const preload = join(repo, 'publication-load.mjs');
+    // Simulate a live writer blocked in synchronous work immediately after
+    // entering publication-wait. Only the fixture writer receives this preload.
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { writeFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const original = childProcess.spawn;
+      childProcess.spawn = function(command, args, options) {
+        const child = original(command, args, options);
+        if (command === 'flock' && args.join(' ') === '-x 3' && process.argv.includes('--writer-attempt')) {
+          writeFileSync(${JSON.stringify(pauseRecorded)}, String(process.pid));
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 160);
+        }
+        return child;
+      };
+      syncBuiltinESMExports();
+    `);
     const arrival = Date.now() - 1000;
-    const gateWriter = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + git('symbolic-ref', 'HEAD'),
+    const gateWriter = spawn(process.execPath, ['--import', preload, gate, '--candidate=' + candidate, '--ref=' + git('symbolic-ref', 'HEAD'),
       '--packet=' + join(repo, 'packet.patch'), '--message=' + join(repo, 'message')], {
       cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival), P03_CP_PREPARE_OFF_QUEUE: 'false' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1216,18 +1235,26 @@ test('a stalled ticket is reported and the frozen packet publishes once at its o
       assert.equal(original.candidate, candidate);
       assert.equal(original.namespace, await readlink('/proc/self/ns/pid'));
       assert.match(original.processInstance, /^linux-proc:\d+$/u);
-      assert.equal(original.measuredMaximumMs, 1800);
-      await waitFor(async () => (await readPulses()).find(pulse => pulse?.pid === original.pid
+      assert.equal(original.measuredMaximumMs, 20);
+      assert.equal(original.intervalMs, 1000);
+      assert.equal(original.expiryMs, 4000);
+      assert.equal(await waitFor(async () => readFile(pauseRecorded, 'utf8').then(Number, () => undefined),
+        'publication must exercise the controlled synchronous pause'), original.pid);
+      const renewed = await waitFor(async () => (await readPulses()).find(pulse => pulse?.pid === original.pid
         && pulse.monotonicMs - original.monotonicMs >= original.measuredMaximumMs),
         'a live writer must continue to renew its heartbeat beyond the stage maximum');
-      assert.doesNotMatch(output, /heartbeat expired/u);
+      assert.doesNotMatch(output, /heartbeat expired|exited unexpectedly/u);
       later = start(arrival + 1);
       const laterPrefix = String(arrival + 1).padStart(16, '0') + '-';
       await waitFor(async () => (await readdir(queue)).some(name => name.startsWith(laterPrefix)),
         'the successor must already hold its ticket before recovery');
       stopped = original.pid;
-      process.kill(stopped, 'SIGSTOP');
-      await waitFor(() => output.includes('heartbeat expired'), 'the gate must report the stopped holder');
+      process.kill(stopped, signal);
+      const event = signal === 'SIGSTOP' ? 'heartbeat expired' : 'exited unexpectedly';
+      await waitFor(() => output.includes(event), 'the gate must report the lost holder');
+      if (signal === 'SIGSTOP') {
+        assert.ok(Number(process.hrtime.bigint() / 1_000_000n) - renewed.monotonicMs >= original.expiryMs);
+      }
       await waitFor(async () => (await readPulses()).find(pulse => pulse?.stage === 'publication-wait'
         && pulse.pid !== stopped && pulse.arrival === arrival && pulse.candidate === candidate),
         'the verified frozen packet must reattach at its original arrival');
@@ -1239,7 +1266,7 @@ test('a stalled ticket is reported and the frozen packet publishes once at its o
       assert.equal((output.match(/^COMMITTED /gmu) ?? []).length, 1, output);
       stopped = undefined;
     } finally {
-      if (stopped) {
+      if (stopped && signal === 'SIGSTOP') {
         try { process.kill(stopped, 'SIGCONT'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
       }
       await release();

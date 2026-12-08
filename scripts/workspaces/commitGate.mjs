@@ -691,12 +691,19 @@ function recordQueueHead(repo, record) {
     console.error(`commit gate: could not record queue head (${error.message})`);
   }
   const expired = record.event === 'heartbeat-expired';
-  if (expired) console.error(`commit gate: heartbeat expired for ${record.ticket} (${record.stage}, measured maximum ${record.limit} ms); requeueing ${record.candidate} at arrival ${record.arrival}`);
-  if ((!expired && record.event !== 'alert') || !existsSync(join(repo, BOARD_PATH))) return;
+  const exited = record.event === 'writer-exited';
+  const recovery = expired || exited;
+  const reason = expired ? `heartbeat expired for ${record.ticket} (${record.stage}, expiry ${record.limit} ms)`
+    : `writer exited unexpectedly for ${record.ticket} (${record.stage}, ${record.signal})`;
+  if (recovery) console.error(`commit gate: ${reason}; requeueing ${record.candidate} at arrival ${record.arrival}`);
+  if ((!recovery && record.event !== 'alert') || !existsSync(join(repo, BOARD_PATH))) return;
   const writer = record.lane ?? `${record.attemptedBy} pid ${record.pid}`;
-  const subject = expired ? 'Recovering writer with an expired heartbeat' : 'Writer at queue head for five minutes';
-  const detail = expired
-    ? `${writer} (ticket ${record.ticket}, pid ${record.pid}) last reported ${record.stage} at ${record.pulseAt}. Its heartbeat exceeded the measured ${record.limit} ms maximum. The gate reserved arrival ${record.arrival} to retry frozen candidate ${record.candidate}.`
+  const subject = expired ? 'Recovering writer with an expired heartbeat'
+    : exited ? 'Recovering writer after an unexpected exit' : 'Writer at queue head for five minutes';
+  const detail = recovery
+    ? `${writer} (ticket ${record.ticket}, pid ${record.pid}) ${expired
+      ? `last reported ${record.stage} at ${record.pulseAt}. Its heartbeat exceeded the ${record.limit} ms expiry (cadence ${record.intervalMs} ms, measured stage maximum ${record.measuredMaximumMs} ms).`
+      : `exited on ${record.signal} in ${record.stage}.`} The gate reserved arrival ${record.arrival} to retry frozen candidate ${record.candidate}.`
     : `${writer} (ticket ${record.ticket}, pid ${record.pid}) has held queue head for ${record.ref} since ${record.headAt}.`;
   const utc = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
   const scratch = mkdtempSync(join(tmpdir(), 'happier-queue-alert-'));
@@ -986,12 +993,12 @@ function watchFrozenWriter({ repo, candidate, ref, arrival, supervised }) {
 
 async function finalizeFrozenAttempt({ repo, candidate, ref, arrival, label, replayScratchRoot, message, dry,
   sign, assessRestoration },
-  { maxima, intent } = {}) {
+  { maxima, intent, cadenceExpiry } = {}) {
   const git = gitIn(repo);
   const packet = frozenCandidate(git, candidate);
   const writerReload = !dry && watchFrozenWriter({ repo, candidate, ref, arrival, supervised: Boolean(intent) });
   if (intent) {
-    writerReload.heartbeat = createWriterHeartbeat({ candidate, arrival, maxima, notify: event => process.send(event) });
+    writerReload.heartbeat = createWriterHeartbeat({ candidate, arrival, maxima, cadenceExpiry, notify: event => process.send(event) });
     writerReload.beforePublish = ({ commit, head }) => {
       const draft = intent + '.tmp';
       writeFileSync(draft, JSON.stringify({
@@ -1053,9 +1060,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (!process.connected) throw new Error('writer attempt requires gate custody');
       const parentLost = () => process.kill(-process.pid, 'SIGKILL');
       process.once('disconnect', parentLost);
-      const [{ request, maxima, intent }] = await once(process, 'message');
+      const [{ request, maxima, intent, cadenceExpiry }] = await once(process, 'message');
       try {
-        const result = await finalizeFrozenAttempt(request, { maxima, intent });
+        const result = await finalizeFrozenAttempt(request, { maxima, intent, cadenceExpiry });
         await new Promise((resolve, reject) => process.send({ result }, error => error ? reject(error) : resolve()));
       } catch (error) {
         await new Promise((resolve, reject) => process.send({

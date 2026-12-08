@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
@@ -43,12 +44,22 @@ function measuredStageMaxima(ledgerDirectory) {
   return maxima;
 }
 
-export function createWriterHeartbeat({ candidate, arrival, maxima, notify }) {
+function stageHeartbeat(maxima, stage) {
+  const measuredMaximumMs = maxima[stage] ?? null;
+  const intervalMs = Math.max(DEFAULT_FILE_CHANGE_CATCH_UP_MS, Math.floor((measuredMaximumMs ?? 300_000) / 3));
+  // Allow three missed writes and the shared file-observation catch-up interval.
+  const expiryMs = measuredMaximumMs === null ? null
+    : Math.max(measuredMaximumMs, 3 * intervalMs) + DEFAULT_FILE_CHANGE_CATCH_UP_MS;
+  return { measuredMaximumMs, intervalMs, expiryMs };
+}
+
+export function createWriterHeartbeat({ candidate, arrival, maxima, cadenceExpiry, notify }) {
   const namespace = readlinkSync('/proc/self/ns/pid');
   const processInstance = readProcessInstanceFingerprintSync(process.pid);
   if (!processInstance) throw new Error('commit gate could not identify the writer process instance');
   let ticket;
   let stage;
+  let budget;
   let timer;
   const stop = () => {
     clearInterval(timer);
@@ -58,26 +69,34 @@ export function createWriterHeartbeat({ candidate, arrival, maxima, notify }) {
     const file = pulseFile(ticket.dir);
     const draft = file + '.tmp';
     writeFileSync(draft, JSON.stringify({ candidate, arrival, pid: process.pid, namespace, processInstance, stage,
-      measuredMaximumMs: maxima[stage] ?? null, timestamp: new Date().toISOString(), monotonicMs: monotonicMs() }), { mode: 0o600 });
+      ...budget, timestamp: new Date().toISOString(), monotonicMs: monotonicMs() }), { mode: 0o600 });
     renameSync(draft, file);
+  };
+  const notifyStage = () => {
+    // Older supervisors can reload the attempt without restarting themselves.
+    // They expire on the raw stage maximum, so do not arm an unsafe old timer.
+    const unsafeLegacyLimit = !cadenceExpiry && budget.measuredMaximumMs !== null
+      && budget.measuredMaximumMs < 3 * budget.intervalMs;
+    notify({ pulse: ticket.dir, stage: unsafeLegacyLimit ? undefined : stage });
   };
   const update = (current, next) => {
     if (ticket === current && stage === next) return;
     stop();
     ticket = current;
     stage = next;
+    budget = stageHeartbeat(maxima, stage);
     write();
-    notify({ pulse: ticket.dir, stage });
+    notifyStage();
     // Before the first completed sample, still expose liveness using the
     // existing five-minute queue-head alert cadence, without expiring tickets.
-    timer = setInterval(write, Math.max(1, Math.floor((maxima[stage] ?? 300_000) / 3))).unref();
+    timer = setInterval(write, budget.intervalMs).unref();
   };
   return {
     update,
     move(current) {
       // The rename moves the open ticket's heartbeat along with the lock.
       ticket = current;
-      notify({ pulse: ticket.dir, stage });
+      notifyStage();
     },
     stop,
   };
@@ -169,8 +188,9 @@ export async function superviseFrozenWriter(request, { entry, ledgerDirectory, a
       };
       const observe = (dir, stage) => {
         clearTimeout(timer);
-        const limit = maxima[stage];
-        if (!limit) return;
+        const budget = stageHeartbeat(maxima, stage);
+        const limit = budget.expiryMs;
+        if (limit === null) return;
         const activePulse = () => {
           const pulse = readJson(pulseFile(dir));
           if (pulse?.pid === attempt.pid && pulse.namespace === namespace && pulse.stage === stage
@@ -186,7 +206,7 @@ export async function superviseFrozenWriter(request, { entry, ledgerDirectory, a
               timer = setTimeout(check, limit - elapsed);
               return;
             }
-            recover('heartbeat-expired', { ticket: basename(dir), stage, limit, pulseAt: pulse.timestamp,
+            recover('heartbeat-expired', { ticket: basename(dir), stage, limit, ...budget, pulseAt: pulse.timestamp,
               processInstance: pulse.processInstance, namespace },
               () => activePulse()?.monotonicMs === pulse.monotonicMs);
             const pending = recovery;
@@ -221,7 +241,7 @@ export async function superviseFrozenWriter(request, { entry, ledgerDirectory, a
         }
         if (event.result || event.error) response = event;
       });
-      attempt.send({ request, maxima, intent });
+      attempt.send({ request, maxima, intent, cadenceExpiry: true });
       try {
         const [status, signal] = await closed;
         if (response?.result) {
@@ -235,6 +255,12 @@ export async function superviseFrozenWriter(request, { entry, ledgerDirectory, a
         }
         if (recovery && await recovery) continue;
         if (response?.error) throw Object.assign(new Error(response.error.message), { exitCode: response.error.exitCode });
+        if (signal && last && !cancelled) {
+          await reserve(last.ticket.startsWith('0000000000000000-'));
+          reportSafely({ event: 'writer-exited', signal, ticket: last.ticket, stage: last.stage,
+            candidate, ref, arrival, lane, pid: attempt.pid, attemptedBy: label });
+          continue;
+        }
         throw new Error(`commit gate writer exited (${signal ?? status})`);
       } finally {
         clearTimeout(timer);

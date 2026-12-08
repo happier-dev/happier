@@ -885,6 +885,11 @@ Writers retrying an invalidated preparation after yielding their ticket retain
 that retry path. A writer encountering the controller disk floor keeps its
 earned arrival and waits for disk capacity outside the publication lock.
 The gate logs the available bytes and required floor before retrying.
+Writer heartbeats record the measured stage maximum, pulse cadence and expiry.
+The gate allows at least three pulse intervals and one file-observation catch-up
+interval before reclaiming a stale holder. If the holder's process dies
+unexpectedly, the gate can recover immediately. Either case preserves the frozen
+packet and original arrival.
 
 A prepared ordinary writer may publish ahead of still-preparing writers when
 all of their preparation inputs are tied to the current parent and their
