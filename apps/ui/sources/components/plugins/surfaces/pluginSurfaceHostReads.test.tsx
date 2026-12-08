@@ -745,6 +745,28 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
+    it('refuses Team quota at public Resource admission on native and hosted read and watch', async () => {
+        const resource = {
+            hostRead: 'connectedServices.quota.get', input: { teamCredential: { resourceId: 'team-share-42' } },
+        } satisfies PluginUiHostReadReferenceV1;
+        const { controller, native } = await mount(() => undefined);
+        const frame = hosted(controller);
+        const code = 'plugin_quota_personal_scope_required';
+        try {
+            await expect(native.api.readResource(resource)).rejects.toMatchObject({ code });
+            await expect(native.api.watchResource(resource, () => {})).rejects.toMatchObject({ code });
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            const requests: PluginUiJsonObjectV1[] = [
+                { kind: 'request', method: 'readResource', requestId: 'team-quota-read', payload: { resource } },
+                { kind: 'subscribe', method: 'watchResource', requestId: 'team-quota-watch', subscriptionId: 'team-quota-watch', payload: { resource } },
+            ];
+            for (const message of requests) {
+                expect((await frame.send(message)).payload).toMatchObject({ kind: 'error', error: { code } });
+            }
+            expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/'))).toEqual([]);
+        } finally { frame.dispose(); native.dispose(); }
+    });
+
     it('borrows the canonical quota entry for native hooks and hosted reads and watches', async () => {
         const { controller, native, lifetime } = await mount(request => {
             if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({ error: 'not_found' }, { status: 404 });

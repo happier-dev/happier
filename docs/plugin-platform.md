@@ -8925,6 +8925,9 @@ In 0.3 development source, Plugin UI `readResource` and `watchResource` also
 accept the closed host-read reference `{ hostRead: actionId, input }` for
 `usage.query`, `connectedServices.quota.get`, `connectedServices.pools.selection.get`,
 `discussion.get`, `review.get`, `reviews.comments.list`, `action.operations.get` and `deployments.environments.list`.
+The quota Resource accepts personal sources. Team credential inputs receive
+`plugin_quota_personal_scope_required` at admission on native and hosted reads
+and watches.
 The Review reference accepts only `{ reviewId }` and borrows the captured Account's
 existing Review detail owner. Its JSON contains the canonical `review` and opened
 `human` projection. Live demand shares the owner's scoped AccountChange observation;

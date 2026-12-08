@@ -26,6 +26,7 @@ import { projectMarkdownFindText } from '@/components/markdown/rendering/markdow
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -2578,6 +2579,11 @@ export async function preparePluginSurfaceHostRead(input: DispatchPluginSurfaceA
         : projectPluginActionFailure({ ...prepared.result, code: prepared.result.errorCode, message: prepared.result.error,
             details: prepared.result.details as PluginUiJsonValueV1 | undefined,
             requestId: prepared.result.requestId ?? input.actionRequestId });
+    const resourceInput = input.input;
+    if (actionId === CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 && resourceInput
+        && typeof resourceInput === 'object' && 'teamCredential' in resourceInput) {
+        return failure('denied', 'plugin_quota_personal_scope_required');
+    }
     return { ok: true, result: null };
 }
 

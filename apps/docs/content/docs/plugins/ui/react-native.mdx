@@ -1910,6 +1910,11 @@ presentation activity is not keyboard authority. A standalone mount without
 host activity retains the existing live behavior. Raw imperative
 `watchResource` calls remain caller-owned until their unsubscribe function runs.
 
+In 0.3 development source, the `connectedServices.quota.get` Resource accepts
+personal sources. `readResource` and `watchResource` return
+`plugin_quota_personal_scope_required` for a Team credential input on native
+and hosted surfaces.
+
 For Account-backed rows, use `usePluginCollectionQuery` from
 `@happier-dev/plugin-ui/data` with a same-plugin, statically declared Data UI
 query. The Data owner validates the query, keeps cursor and Account currentness,
