@@ -2270,6 +2270,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           'build-mode': { type: 'string', default: '' },
           'local-runtime': { type: 'string', default: '' },
           'artifact-out': { type: 'string', default: '' },
+          'apk-artifact-out': { type: 'string', default: '' },
           interactive: { type: 'string', default: 'auto' },
           'eas-cli-version': { type: 'string', default: '' },
           'dump-view': { type: 'string', default: 'true' },
@@ -2347,6 +2348,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           ...(buildMode ? ['--build-mode', buildMode] : []),
           ...(localRuntime ? ['--local-runtime', localRuntime] : []),
           ...(artifactOut ? ['--artifact-out', artifactOut] : []),
+          ...(values['apk-artifact-out'] ? ['--apk-artifact-out', values['apk-artifact-out']] : []),
           ...(interactive ? ['--interactive', interactive] : []),
           ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
           ...(dumpView ? ['--dump-view', dumpView] : []),
@@ -2610,6 +2612,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       options: {
         environment: { type: 'string' },
         'apk-path': { type: 'string' },
+        'build-json': { type: 'string', default: '' },
         'retry-version': { type: 'string', default: '' },
         'target-sha': { type: 'string' },
         'release-message': { type: 'string', default: '' },
@@ -2670,6 +2673,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         '--environment',
         environmentArg,
         ...(apkPath ? ['--apk-path', apkPath] : []),
+        ...(values['build-json'] ? ['--build-json', String(values['build-json'])] : []),
         ...(retryVersion ? ['--retry-version', retryVersion] : []),
         '--target-sha',
         targetSha,
@@ -2790,6 +2794,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         'native-local-runtime': { type: 'string', default: 'host' },
         'build-json': { type: 'string', default: '/tmp/eas_build.json' },
         'out-dir': { type: 'string', default: 'dist/ui-mobile' },
+        'apk-artifact-out': { type: 'string', default: '' },
         interactive: { type: 'string', default: 'auto' },
         'eas-cli-version': { type: 'string', default: '' },
         'dump-view': { type: 'string', default: 'true' },
@@ -3079,7 +3084,8 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       }
 
       const shouldHandleAndroid = platform === 'android' || platform === 'all';
-      const shouldDownloadAndroidApk = shouldHandleAndroid && profile.endsWith('-apk');
+      const apkArtifactOut = String(values['apk-artifact-out'] ?? '').trim();
+      const shouldDownloadAndroidApk = shouldHandleAndroid && (profile.endsWith('-apk') || Boolean(apkArtifactOut));
       const supportsApkReleasePublishing = supportsMobileApkReleasePublishing(environment);
       if (publishApkReleaseMode === 'true' && !supportsApkReleasePublishing) {
         fail(`--publish-apk-release true is supported only for --environment ${JSON.stringify(MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES)}.`);
@@ -3091,9 +3097,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             ? false
             : supportsApkReleasePublishing &&
               (nativeBuildMode === 'local'
-                ? shouldHandleAndroid && localArtifactOutForPlatform('android', appVersion || '0.0.0').endsWith('.apk')
+                ? shouldHandleAndroid && (Boolean(apkArtifactOut) || localArtifactOutForPlatform('android', appVersion || '0.0.0').endsWith('.apk'))
                 : shouldDownloadAndroidApk);
 
+      const skippedLocalPlatforms = new Set();
       if (nativeBuildMode === 'local') {
         if (nativeLocalRuntime === 'dagger' && platform !== 'android') {
           fail("--native-local-runtime 'dagger' currently supports only --platform android.");
@@ -3123,6 +3130,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(nativeLocalRuntime !== 'host' ? ['--local-runtime', nativeLocalRuntime] : []),
               '--artifact-out',
               localArtifactOutForPlatform(p, appVersion || '0.0.0'),
+              ...(p === 'android' && apkArtifactOut ? ['--apk-artifact-out', apkArtifactOut] : []),
               ...(interactive ? ['--interactive', interactive] : []),
               ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
               ...(dumpView ? ['--dump-view', dumpView] : []),
@@ -3130,6 +3138,14 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(dryRun ? ['--dry-run'] : []),
             ],
           });
+          if (!dryRun) {
+            const result = JSON.parse(fs.readFileSync(path.resolve(repoRoot, buildJsonForPlatform(p)), 'utf8'));
+            if (result.skipped === true) skippedLocalPlatforms.add(p);
+          }
+        }
+        if (buildPlatforms.every(p => skippedLocalPlatforms.has(p))) {
+          console.log('[pipeline] ui-mobile release: skipped native build (fingerprint unchanged).');
+          return;
         }
       } else {
         const waitForCloudBuild = action !== 'native_submit' || (productionStoreSubmit && shouldHandleAndroid);
@@ -3190,12 +3206,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       }
 
       let apkPath = '';
-      if (shouldDownloadAndroidApk) {
+      if (shouldDownloadAndroidApk && !skippedLocalPlatforms.has('android')) {
         if (!dryRun && nativeBuildMode === 'cloud' && !cloudBuildPresence.android) {
           console.log('[pipeline] ui-mobile release: skipping APK download (no Android build was scheduled).');
         } else {
         if (nativeBuildMode === 'local') {
-          apkPath = localArtifactOutForPlatform('android', appVersion || '0.0.0');
+          apkPath = apkArtifactOut || localArtifactOutForPlatform('android', appVersion || '0.0.0');
           if (!apkPath.endsWith('.apk')) {
             fail('Android APK workflows require an *-apk EAS profile (internalpreview-apk, dev-apk, preview-apk, or production-apk).');
           }
@@ -3230,7 +3246,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         }
       }
 
-      if (shouldPublishApkRelease) {
+      if (shouldPublishApkRelease && !skippedLocalPlatforms.has('android')) {
         if (!dryRun && nativeBuildMode === 'cloud' && !cloudBuildPresence.android) {
           console.log('[pipeline] ui-mobile release: skipping APK GitHub release publish (no Android build was scheduled).');
         } else {
@@ -3256,6 +3272,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           environmentArg,
           '--apk-path',
           apkPath,
+          ...(nativeBuildMode === 'local' && !dryRun ? ['--build-json', buildJsonForPlatform('android')] : []),
           '--target-sha',
           sha,
           ...(releaseMessage ? [`--release-message=${releaseMessage}`] : []),
@@ -3269,6 +3286,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         if (nativeBuildMode === 'local') {
           const toSubmit = platform === 'all' ? ['android', 'ios'] : [platform];
           for (const p of toSubmit) {
+            if (skippedLocalPlatforms.has(p)) continue;
             const rel = localArtifactOutForPlatform(p, appVersion || '0.0.0');
             runExpoSubmit({
               repoRoot,
@@ -3358,7 +3376,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         }
 
         const shouldHandleIos = platform === 'ios' || platform === 'all';
-        if (shouldHandleIos) {
+        if (shouldHandleIos && !skippedLocalPlatforms.has('ios')) {
           if (productionStoreSubmit) {
             if (testflightDistributionMode === 'deferred') {
               console.log('[pipeline] ui-mobile release: App Store publication deferred to the recovery workflow.');

@@ -6,21 +6,32 @@ import { createEasLocalBuildEnv } from '../pipeline/expo/eas-local-build-env.mjs
 test('EAS local builds disable expo doctor step by default', () => {
   const env = createEasLocalBuildEnv({ baseEnv: {}, platform: 'ios' });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '1');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '1');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '1');
   assert.equal(env.FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT, '30');
 });
 
 test('EAS local builds do not override explicit expo doctor setting', () => {
   const env = createEasLocalBuildEnv({
-    baseEnv: { EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP: '0', FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '5' },
+    baseEnv: {
+      EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP: '0',
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '5',
+      EAS_SKIP_AUTO_FINGERPRINT: '',
+      EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP: '',
+    },
     platform: 'ios',
   });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '0');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '');
   assert.equal(env.FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT, '5');
 });
 
 test('EAS local builds do not set fastlane xcode settings timeout for android', () => {
   const env = createEasLocalBuildEnv({ baseEnv: {}, platform: 'android' });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '1');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '1');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '1');
   assert.ok(!('FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT' in env));
 });
 
@@ -116,7 +127,7 @@ test('EAS local builds do not override explicit SENTRY_DISABLE_AUTO_UPLOAD setti
   assert.equal(env.SENTRY_DISABLE_AUTO_UPLOAD, 'false');
 });
 
-// REL-ANDROID-FIX-1208: operator controls remain available on other runner sizes.
+// Operator controls remain available on other runner sizes.
 test('EAS local Android builds preserve explicit worker, parallel and cache settings', () => {
   const env = createEasLocalBuildEnv({
     baseEnv: {

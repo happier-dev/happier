@@ -351,6 +351,8 @@ jobs:
           RELEASE_MESSAGE: ${{ inputs.release_message }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs ui-mobile-release \
@@ -388,6 +390,14 @@ jobs:
           RELEASE_MESSAGE: ${{ inputs.release_message }}
         run: |
           set -euo pipefail
+          fingerprint_args=()
+          if [ "$EAS_BUILDER" = 'eas_local' ]; then
+            if [ "$(node -p "require('/tmp/eas_build.json').skipped === true")" = true ]; then
+              echo 'Native fingerprint unchanged; skipping APK publication.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            fingerprint_args=(--build-json "/tmp/eas_build.json")
+          fi
           apk="dist/ui-mobile/happier-dev-android.apk"
           if [ ! -f "$apk" ]; then
             if [ "$EAS_BUILDER" = 'eas_cloud' ]; then
@@ -402,6 +412,7 @@ jobs:
             --environment dev \
             --apk-path "$apk" \
             --target-sha "$AUTHORIZED_SHA" \
+            "${fingerprint_args[@]}" \
             --release-message="$RELEASE_MESSAGE"
 
       - name: Note

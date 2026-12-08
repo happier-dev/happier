@@ -158,8 +158,16 @@
       "autoIncrement": true,
       "distribution": "store",
       "channel": "preview",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
-        "APP_ENV": "preview"
+        "APP_ENV": "preview",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
       }
     },
     "preview-apk": {
@@ -184,8 +192,16 @@
       "android": {
         "resourceClass": "large"
       },
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
-        "APP_ENV": "production"
+        "APP_ENV": "production",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
       }
     },
     "production-preview": {
@@ -194,11 +210,19 @@
       "autoIncrement": true,
       "distribution": "store",
       "channel": "preview",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
         "APP_ENV": "production",
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
-        "EXPO_APP_BUNDLE_ID": "dev.happier.app"
+        "EXPO_APP_BUNDLE_ID": "dev.happier.app",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
       }
     },
     "production-apk": {
