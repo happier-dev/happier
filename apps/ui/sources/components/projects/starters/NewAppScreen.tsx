@@ -34,6 +34,7 @@ import {
   readNewAppSessionDraft,
   resetNewAppSessionDraft,
   writeNewAppSessionDraft,
+  type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -72,7 +73,6 @@ import { useOpenProject } from '../useOpenProject';
 import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
-import type { DeploymentNewDefinitionKind } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import { NewAppCodeSources } from './NewAppCodeSources';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
@@ -102,8 +102,6 @@ const STEPS: readonly Step[] = ['start', 'describe', 'create'];
 /** Source, then the draft's three steps (journey-deploy D3). */
 // What, Where, Setup: Setup's named press creates and deploys, so there is no Review step (lab deploy-target-step-1129 dt8).
 const DEPLOY_STEPS: readonly DeploymentDraftFrame['step'][] = ['where', 'configure'];
-/** Already built (a stored definition the Project draft picks a Project for) or a catalog app's listing. */
-type Door = `built:${DeploymentNewDefinitionKind}` | `catalog:${string}` | 'describe';
 /** The lab's From the catalog row: two apps, the rest one press away in the Store (dt10-what-repo). */
 const CATALOG_TILES = 2;
 const REGISTRY_SEARCH_PAUSE_MS = 180;
@@ -306,8 +304,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, []);
   // The catalog's first apps, read only while the person is choosing a way in.
   const appCatalog = useAppList({ query: search }, { presented: step === 'start' });
-  // An app chosen in Browse all apps comes back as a tile here, selected, even when it is not among the first apps.
-  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(null);
+  // Keep the selected version if the catalog refreshes or the draft is reopened.
+  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(initialSessionDraft?.catalogApp ?? null);
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
   const bodyScrollRef = React.useRef<ScrollView>(null);
@@ -325,9 +323,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, [revealChosenApp, theme.space.s24]);
   const catalogApps = React.useMemo(() => {
     const first = appCatalog.items.slice(0, CATALOG_TILES);
-    if (!chosenCatalogApp || first.some((item) => catalogDoor(item) === catalogDoor(chosenCatalogApp))) return first;
-    return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
-  }, [appCatalog.items, chosenCatalogApp]);
+    if (!chosenCatalogApp || catalogDoor(chosenCatalogApp) !== door) return first;
+    const index = first.findIndex((item) => catalogDoor(item) === door);
+    if (index < 0) return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
+    first[index] = chosenCatalogApp;
+    return first;
+  }, [appCatalog.items, chosenCatalogApp, door]);
   const builtOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => [
     {
       id: 'built:image',
@@ -473,7 +474,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     const item = catalogApps.find((candidate) => catalogDoor(candidate) === chosen);
     if (!item) return;
-    startDeploy({ kind: 'catalogApp', app: { sourceId: item.sourceId, itemId: item.itemId } });
+    const { sourceId, itemId, version } = item;
+    startDeploy({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
   };
   // Every app, in the Store's own Add dialog in choose mode: the chosen app returns here selected (owner 11-28).
   const browseCatalog = async () => {
@@ -902,7 +904,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   theme={pluginTheme}
                   accessibilityLabel={t('newApp.fromCatalog')}
                   value={door}
-                  onChange={chooseDoor}
+                  onChange={(next) => {
+                    setChosenCatalogApp(catalogApps.find((item) => catalogDoor(item) === next) ?? null);
+                    chooseDoor(next);
+                  }}
                   options={catalogOptions}
                 />
               </View>
@@ -1231,6 +1236,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     query: string;
     codeSource: Readonly<{ id: string; name: string | null }> | null;
     door: Door | null;
+    catalogApp?: RegistryCatalogItemSummary | null;
   }>({ scopeKey: draftScopeKey, skipSave: false, query, codeSource, door });
   latestSessionDraftRef.current = {
     scopeKey: draftScopeKey,
@@ -1238,6 +1244,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     query,
     codeSource,
     door,
+    catalogApp: chosenCatalogApp && catalogDoor(chosenCatalogApp) === door ? chosenCatalogApp : null,
   };
   React.useEffect(() => () => {
     const latest = latestSessionDraftRef.current;
@@ -1250,6 +1257,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       query: latest.query,
       codeSource: latest.codeSource,
       door: latest.door,
+      catalogApp: latest.catalogApp ?? null,
     });
   }, []);
   const startOver = React.useCallback(() => {
@@ -1260,6 +1268,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setSearch('');
     setCodeSource(null);
     setDoor(null);
+    setChosenCatalogApp(null);
     setPastedRepository(null);
     setStarterId(null);
     setStep('start');

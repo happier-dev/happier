@@ -663,7 +663,7 @@ it('offers one Umami catalog choice during a source outage while keeping unrelat
   }
 });
 
-it('shows why a picked catalog app cannot run on repository platforms and uses its catalog address declaration', async () => {
+it('keeps the selected catalog version and uses its declared address on a compatible target', async () => {
   const digest = `sha256:${'b'.repeat(64)}`;
   const summary = { sourceId: 'app', kind: 'app', itemId: 'umami', title: 'Umami', version: digest };
   const reads: unknown[] = [];
@@ -706,7 +706,9 @@ it('shows why a picked catalog app cannot run on repository platforms and uses i
     await screen.pressByTestIdAsync('newApp.catalog.umami');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
-    expect(reads).toContainEqual(expect.objectContaining({ kind: 'app', sourceId: 'app', itemId: 'umami' }));
+    expect(reads, 'Where reads the selected version of the app').toContainEqual(expect.objectContaining({
+      kind: 'app', sourceId: summary.sourceId, itemId: summary.itemId, version: digest,
+    }));
     expect(onClose, 'the dialog stays: Where runs inside it').not.toHaveBeenCalled();
     expect(routerMock.spies.push, 'no detour through the Store listing').not.toHaveBeenCalled();
     // Where names the chosen app and puts the reason on each unavailable place.

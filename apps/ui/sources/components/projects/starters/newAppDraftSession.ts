@@ -1,15 +1,13 @@
 import type { DeploymentNewDefinitionKind } from '@/components/projects/deployments/deploymentNavigation';
+import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 
-export type NewAppSessionDraftDoor =
-  | Readonly<{ kind: 'definition'; definitionKind: DeploymentNewDefinitionKind }>
-  | Readonly<{ kind: 'catalog' }>
-  | Readonly<{ kind: 'describe' }>
-  | Readonly<{ kind: 'catalogApp'; app: Readonly<{ sourceId: string; itemId: string }> }>;
+export type NewAppSessionDraftDoor = `built:${DeploymentNewDefinitionKind}` | `catalog:${string}` | 'describe';
 
 export type NewAppSessionDraft = Readonly<{
   query: string;
   codeSource: Readonly<{ id: string; name: string | null }> | null;
   door: NewAppSessionDraftDoor | null;
+  catalogApp?: RegistryCatalogItemSummary | null;
 }>;
 
 /**

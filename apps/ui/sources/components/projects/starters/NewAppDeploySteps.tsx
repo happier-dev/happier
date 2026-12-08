@@ -45,7 +45,7 @@ export type NewAppDeploySource =
       kind: 'definition';
       definitionKind: DeploymentNewDefinitionKind;
     }>
-  | Readonly<{ kind: 'catalogApp'; app: Readonly<{ sourceId: string; itemId: string }>; targetId?: string }>;
+  | Readonly<{ kind: 'catalogApp'; app: Readonly<{ sourceId: string; itemId: string; version?: string }>; targetId?: string }>;
 
 /**
  * Deploy an app's Where → Configure → Review (journey-deploy D3): the one Environment draft, hosted as steps inside
@@ -196,8 +196,11 @@ function DefinitionDeploy(
 /**
  * The ready registry item supplies the App's exact pin and declared inputs to the draft.
  */
-function CatalogAppDeploy(props: BoundProps & Readonly<{ app: Readonly<{ sourceId: string; itemId: string }>; targetId: string | null }>) {
-  const read = useRegistryItem({ kind: 'app', sourceId: props.app.sourceId, itemId: props.app.itemId }, true, { scope: props.lifetime.scope });
+function CatalogAppDeploy(props: BoundProps & Readonly<{
+  app: Extract<NewAppDeploySource, { kind: 'catalogApp' }>['app'];
+  targetId: string | null;
+}>) {
+  const read = useRegistryItem({ kind: 'app', ...props.app }, true, { scope: props.lifetime.scope });
   // Platform target declarations need only the captured Account: start them in parallel with the catalog item read.
   const platforms = useDeploymentPlatformTargets(props.lifetime);
   const router = useRouter();

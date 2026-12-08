@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
 import {
   CapabilityAddModalBody,
@@ -10,13 +11,15 @@ import { StoreMachineScopeContext } from '@/components/settings/plugins/model/us
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
-import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
+import { admitRegistrySummaryMark, type RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { useAppList } from './catalog/storeRegistryLists';
 import {
   StoreAppListingBody,
   StoreAppListingController,
+  type StoreAppListingControllerState,
 } from './StoreAppListing';
 import {
   isStoreOwnSourceGroup,
@@ -72,6 +75,8 @@ export function StoreAppChooseModal(
 }
 
 type Row = DirectoryRow & Readonly<{ item: RegistryCatalogItemSummary }>;
+type ReviewedApp = Readonly<{ rowKey: string; summary: RegistryItemSummaryV1; lifetime: ServerAccountScopeLifetime }>;
+type ReviewedAppRef = React.RefObject<ReviewedApp | null>;
 const keyOf = (row: Row) => row.key;
 const NO_OPEN = () => undefined;
 
@@ -80,6 +85,7 @@ function StoreAppChooseBody(
 ) {
   const [query, setQuery] = React.useState('');
   const [catalogDemanded, setCatalogDemanded] = React.useState(true);
+  const reviewedApp = React.useRef<ReviewedApp | null>(null);
   const demand = React.useMemo(
     () => ({ presented: catalogDemanded }),
     [catalogDemanded],
@@ -194,14 +200,16 @@ function StoreAppChooseBody(
       ),
     },
     renderDetail: (row) => (
-      <StoreAppChooseDetail key={row.key} item={row.item} />
+      <StoreAppChooseDetail key={row.key} row={row} reviewedApp={reviewedApp} />
     ),
     detailFooter: (row) => ({
       primary: {
         label: t('newApp.chooseApp.use', { name: row.title }),
         onPress: async () => {
+          const reviewed = reviewedApp.current;
+          if (reviewed?.rowKey !== row.key || !reviewed.lifetime.isCurrent()) return null;
           onClose();
-          params.onChoose(row.item);
+          params.onChoose(admitRegistrySummaryMark(reviewed.summary, row.item));
           return null;
         },
       },
@@ -212,42 +220,55 @@ function StoreAppChooseBody(
 
 /** The Store's own listing for the open row, read only while it is open. */
 function StoreAppChooseDetail(
-  props: Readonly<{ item: RegistryCatalogItemSummary }>,
+  props: Readonly<{ row: Row; reviewedApp: ReviewedAppRef }>,
 ) {
-  const { sourceId, itemId, version } = props.item;
+  const { sourceId, itemId, version } = props.row.item;
   const selection = React.useMemo(
     () => ({ sourceId, itemId, ...(version ? { version } : {}) }),
     [sourceId, itemId, version],
   );
   return (
     <StoreAppListingController selection={selection}>
-      {(state) => {
-        const listing = state.listing;
-        if (
-          listing &&
-          (listing.kind === 'ready' || listing.kind === 'needs_review')
-        )
-          return <StoreAppListingBody state={listing} />;
-        if (!listing || listing.kind === 'loading') {
-          return (
-            <SurfaceStateCard
-              testID={`${TEST_ID}.detail.loading`}
-              kind="loading"
-              size="line"
-              title={t('common.loading')}
-            />
-          );
-        }
-        return (
-          <SurfaceStateCard
-            testID={`${TEST_ID}.detail.unavailable`}
-            kind="unavailable"
-            size="line"
-            title={t('capabilities.store.listing.removed')}
-            reason={t('capabilities.store.listing.removedBody')}
-          />
-        );
-      }}
+      {(state) => <StoreAppChooseListing state={state} rowKey={props.row.key} reviewedApp={props.reviewedApp} />}
     </StoreAppListingController>
+  );
+}
+
+function StoreAppChooseListing(
+  props: Readonly<{ state: StoreAppListingControllerState; rowKey: string; reviewedApp: ReviewedAppRef }>,
+) {
+  const { rowKey, reviewedApp } = props;
+  const { listing, lifetime } = props.state;
+  const presented = listing?.kind === 'ready' || listing?.kind === 'needs_review' ? listing : null;
+  const summary = presented?.item.summary;
+  // The content version may be known only once the listing loads. The detail action takes that version.
+  React.useLayoutEffect(() => {
+    if (!summary || !lifetime) return;
+    const reviewed = { rowKey, summary, lifetime };
+    reviewedApp.current = reviewed;
+    return () => {
+      if (reviewedApp.current === reviewed) reviewedApp.current = null;
+    };
+  }, [lifetime, reviewedApp, rowKey, summary]);
+
+  if (presented) return <StoreAppListingBody state={presented} />;
+  if (!listing || listing.kind === 'loading') {
+    return (
+      <SurfaceStateCard
+        testID={`${TEST_ID}.detail.loading`}
+        kind="loading"
+        size="line"
+        title={t('common.loading')}
+      />
+    );
+  }
+  return (
+    <SurfaceStateCard
+      testID={`${TEST_ID}.detail.unavailable`}
+      kind="unavailable"
+      size="line"
+      title={t('capabilities.store.listing.removed')}
+      reason={t('capabilities.store.listing.removedBody')}
+    />
   );
 }
