@@ -104,6 +104,7 @@ export async function dispatchSessionPermissionDecision(params: Readonly<{
         : activeScope === null && !explicitScope;
     if (
         params.request.approved === false
+        && params.request.optionId === undefined
         && isSessionPermissionDecisionAccepted(result)
         && stillTargetsActiveScope
         // Settlement can remove the request before its ACK; a different live

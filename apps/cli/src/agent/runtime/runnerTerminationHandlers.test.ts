@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fatalSpy } = vi.hoisted(() => ({
+const { fatalSpy, warnSpy } = vi.hoisted(() => ({
   fatalSpy: vi.fn(),
+  warnSpy: vi.fn(),
 }));
 
 vi.mock('@/ui/logger', () => ({
-  logger: { fatal: fatalSpy },
+  logger: { fatal: fatalSpy, warnFile: warnSpy },
 }));
 
 vi.mock('../../configuration', () => ({
@@ -28,6 +29,7 @@ function createFakeProcess() {
 describe('registerRunnerTerminationHandlers', () => {
   beforeEach(() => {
     fatalSpy.mockClear();
+    warnSpy.mockClear();
   });
 
   it('closes runtime input admission synchronously before asynchronous termination cleanup starts', async () => {
@@ -76,6 +78,11 @@ describe('registerRunnerTerminationHandlers', () => {
       await vi.advanceTimersByTimeAsync(300);
 
       expect(exit).toHaveBeenCalledWith(0);
+      // Cutting cleanup short skips transcript drain and backend disposal; it must be visible.
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('termination cleanup exceeded'),
+        expect.objectContaining({ timeoutMs: 250, terminationKind: 'signal' }),
+      );
       await expect(handlers.whenTerminated).resolves.toEqual(
         expect.objectContaining({
           event: expect.objectContaining({ kind: 'signal', signal: 'SIGTERM' }),
@@ -193,6 +200,22 @@ describe('registerRunnerTerminationHandlers', () => {
 
       expect(exit).toHaveBeenCalledWith(0);
       expect(observedOutcome).toEqual({ exitCode: 0, terminationReason: 'Signal SIGTERM' });
+    } finally {
+      handlers.dispose();
+    }
+  });
+
+  it.runIf(process.platform !== 'win32')('runs termination cleanup once when a terminal hangup precedes SIGTERM', async () => {
+    const fakeProcess = createFakeProcess();
+    const exit = vi.fn();
+    const onTerminate = vi.fn();
+    const handlers = registerRunnerTerminationHandlers({ process: fakeProcess, exit, onTerminate });
+    try {
+      fakeProcess.emit('SIGHUP');
+      fakeProcess.emit('SIGTERM');
+      await expect(handlers.whenTerminated).resolves.toMatchObject({ event: { kind: 'signal', signal: 'SIGHUP' } });
+      expect(onTerminate).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(1);
     } finally {
       handlers.dispose();
     }

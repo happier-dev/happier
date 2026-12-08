@@ -16,6 +16,7 @@ import {
 const sessionAllow = vi.fn();
 const sessionAllowWithPermissionUpdates = vi.fn();
 const sessionDeny = vi.fn();
+const sessionRespondToPermission = vi.fn();
 const sendMessage = vi.fn();
 const modalAlert = vi.fn();
 let liveRequests: NonNullable<AgentState['requests']> = {};
@@ -55,6 +56,7 @@ vi.mock('@/sync/ops', () => ({
     sessionAllow: (...args: any[]) => sessionAllow(...args),
     sessionAllowWithPermissionUpdates: (...args: any[]) => sessionAllowWithPermissionUpdates(...args),
     sessionDeny: (...args: any[]) => sessionDeny(...args),
+    sessionRespondToPermission: (...args: unknown[]) => sessionRespondToPermission(...args),
 }));
 
 vi.mock('@/sync/sync', () => ({
@@ -95,9 +97,32 @@ describe('ExitPlanToolView', () => {
         sessionAllow.mockReset();
         sessionAllowWithPermissionUpdates.mockReset();
         sessionDeny.mockReset();
+        sessionRespondToPermission.mockReset();
         sendMessage.mockReset();
         modalAlert.mockReset();
         setLivePlanRequest('perm1');
+    });
+
+    it('sends the exact native plan choice from the current permission request', async () => {
+        liveRequests = {
+            perm1: {
+                tool: 'ExitPlanMode', occurrenceId: 'live-review', createdAt: 1,
+                arguments: { plan: 'plan', choices: [
+                    { id: 'plan_revise', label: 'Revise', approved: false },
+                    { id: 'plan_reject_and_exit', label: 'Reject and Exit', approved: false },
+                ] },
+            },
+        };
+        const tree = await renderView(makeRunningTool());
+
+        await tree.pressByTestIdAsync('exit-plan-option-plan_reject_and_exit');
+
+        expect(sessionRespondToPermission).toHaveBeenCalledWith({ sessionId: 's1', request: {
+            id: 'perm1', occurrenceId: 'live-review', approved: false,
+            decision: 'denied', optionId: 'plan_reject_and_exit',
+        } });
+        expect(sessionDeny).not.toHaveBeenCalled();
+        expect(collectHostText(tree)).toContain('tools.exitPlanMode.responded');
     });
 
     it.each(['missing', 'native-wrapper', 'same-id-question'] as const)('hides original plan actions for a %s request', async (request) => {

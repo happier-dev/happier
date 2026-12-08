@@ -7,6 +7,8 @@ import {
   SpawnSessionExecutionAuthorizationSchema,
   SpawnSessionTerminalSchema,
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
+  CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS,
+  isConnectedServiceResumeConversationGoneReason,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
   isSpawnSessionErrorDetail,
   normalizeSpawnSessionErrorDetail,
@@ -21,15 +23,22 @@ describe('spawn-session terminal hosts', () => {
     expect(isSpawnSessionErrorDetail(detail)).toBe(true);
     const unsupportedServer = { ...detail, reason: 'server_version_unsupported' };
     expect(normalizeSpawnSessionErrorDetail(unsupportedServer)).toEqual(unsupportedServer);
+    expect(normalizeSpawnSessionErrorDetail({ ...detail, host: 'herdr_core' })).toEqual({ ...detail, host: 'herdr_core' });
     expect(normalizeSpawnSessionErrorDetail({ ...detail, host: 'other' })).toBeUndefined();
     expect(normalizeSpawnSessionErrorDetail({ ...detail, reason: 'secret/path' })).toBeUndefined();
     expect(normalizeSpawnSessionErrorDetail({ ...detail, resolvedPath: '/private/tool' })).toBeUndefined();
     expect(SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED).toBe('SPAWN_FAILED');
   });
-  it('accepts Herdr and Zellij without reinterpreting them as tmux', () => {
+  it('accepts Herdr, Zellij and agent-manager without reinterpreting them as tmux', () => {
     expect(SpawnSessionTerminalSchema.parse({ mode: 'herdr', herdr: { sessionName: 'default' } }))
       .toEqual({ mode: 'herdr', herdr: { sessionName: 'default' } });
     expect(SpawnSessionTerminalSchema.parse({ mode: 'zellij' })).toEqual({ mode: 'zellij' });
+    expect(SpawnSessionTerminalSchema.parse({ mode: 'agent_manager' })).toEqual({ mode: 'agent_manager' });
+    expect(SpawnSessionTerminalSchema.parse({ mode: 'herdr_core' })).toEqual({ mode: 'herdr_core' });
+  });
+  it('reports a missing agent-manager as terminal-host unavailability', () => {
+    const detail = { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' };
+    expect(normalizeSpawnSessionErrorDetail(detail)).toEqual(detail);
   });
 });
 
@@ -325,6 +334,23 @@ describe('spawn-session error detail contract (D2 structured continuity)', () =>
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail(undefined)).toBe(false);
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail({ kind: 'something_else' })).toBe(false);
     expect(isConnectedServiceResumeUnreachableSpawnErrorDetail('provider_session_state_unavailable_for_resume')).toBe(false);
+  });
+
+  it('classifies only reasons that prove the native conversation is not in the target store as gone', () => {
+    for (const reason of Object.values(CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS)) {
+      expect(isConnectedServiceResumeConversationGoneReason(reason)).toBe(true);
+    }
+    for (const reason of [
+      'reachability_check_not_implemented',
+      'claude_native_store_unreachable',
+      'resume_reachability_unavailable',
+      'resume_reachability_inputs_missing',
+      'codex_session_index_reconciliation_failed',
+      '',
+      null,
+    ]) {
+      expect(isConnectedServiceResumeConversationGoneReason(reason)).toBe(false);
+    }
   });
 
   it('recognizes generic connected-service diagnostic spawn details', () => {

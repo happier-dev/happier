@@ -1,3 +1,4 @@
+import { resolvePendingMessageDisplayText } from '@/components/sessions/pending/pendingMessageDisplayText';
 import {
     getPendingMessageVisualState,
     isPendingMessageProviderEffectPossible,
@@ -127,8 +128,10 @@ function resolveCarriedUtteranceRowHeightPx(params: Readonly<{
  * The carry is only valid while the two chains paint the same box. `MessageView`'s user-text branch
  * can add a structured card, inline images, unavailable-media items, an attachments row and a
  * structured references row inside the same bubble — and a structured-only send paints a CARD with
- * no bubble at all. The pending block renders none of them, so its measurement would undershoot by
- * the whole media/reference block (~30-170px each).
+ * no bubble at all. The pending block renders no structured card or references row, so its
+ * measurement would undershoot by that block (~30-170px). It does paint the same media, but an
+ * attachment thumbnail without metadata dimensions resizes after its asynchronous load, so a bubble
+ * measured while queued is not a stable carry for the committed row either.
  *
  * Every input here is read through the module that OWNS it — the media meta parser, the references
  * resolver, the structured registry — rather than re-derived, so a row that starts painting one of
@@ -356,12 +359,12 @@ const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = settingsDefaults.transcriptPendingQue
 const PENDING_QUEUE_COLLAPSED_LINES = settingsDefaults.transcriptPendingMessageCollapsedLines;
 
 function estimatePendingQueueTextPx(
-    message: Pick<PendingMessage, 'text' | 'displayText'>,
+    message: Pick<PendingMessage, 'text' | 'displayText' | 'rawRecord'>,
     maxLines?: number,
 ): number {
-    // `displayText ?? text` is the string the block renders (`PendingMessagesTranscriptBlock`); a
-    // message with a distinct display form is otherwise sized from text it never paints.
-    const rendered = (message.displayText ?? message.text) ?? '';
+    // The string the block renders (`PendingMessagesTranscriptBlock`); a message with a distinct
+    // display form is otherwise sized from text it never paints.
+    const rendered = resolvePendingMessageDisplayText(message);
     const lines = estimateWrappedLineCount(rendered);
     return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * transcriptMarkdownTextStyle.lineHeight;
 }

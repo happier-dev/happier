@@ -242,6 +242,29 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     await client.dispose();
   });
 
+  it('reads one released V2 assistant message by session and message ID', async () => {
+    const { calls } = stubReleasedV2Server((call) => {
+      if (call.path === '/api/session/ses_1/message/msg_a1') {
+        return Response.json({ data: {
+          id: 'msg_a1', type: 'assistant', time: { created: 3, completed: 4 },
+          agent: 'build', model: { providerID: 'openai', id: 'gpt-5' }, content: [],
+        } });
+      }
+      return undefined;
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.sessionMessageGet({ sessionId: 'ses_1', messageId: 'msg_a1' })).resolves.toMatchObject({
+        info: { id: 'msg_a1', role: 'assistant', sessionID: 'ses_1', model: { providerID: 'openai', modelID: 'gpt-5' } },
+      });
+      expect(calls.filter((call) => call.path.includes('/message'))).toEqual([
+        { path: '/api/session/ses_1/message/msg_a1', method: 'GET', search: '' },
+      ]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it.each(['steer', 'queue'] as const)('preserves native agent attachments with %s delivery', async (delivery) => {
     const { calls } = stubReleasedV2Server(() => undefined);
     const client = await makeReleasedV2Client();
@@ -482,6 +505,43 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       expect(observation.signal?.aborted).toBe(true);
       expect(await outcome).toMatchObject({ name: 'AbortError' });
     } finally {
+      await client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces the control timeout while reading a native message response body', async () => {
+    const observation: { signal: AbortSignal | null } = { signal: null };
+    let cancelResponse: () => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/info') return Response.json({ version: '2.0.15', pid: 1, urls: [], paths: { tmp: '/tmp' } });
+      if (path === '/api/session/ses_1/message/msg_a1') {
+        observation.signal = init?.signal ?? null;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            cancelResponse = () => controller.error(new DOMException('Request aborted', 'AbortError'));
+            observation.signal?.addEventListener('abort', cancelResponse, { once: true });
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    const client = await makeReleasedV2Client({ HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS: '1000' });
+    vi.useFakeTimers();
+    const outcome = client.sessionMessageGet({ sessionId: 'ses_1', messageId: 'msg_a1' })
+      .then(() => null, (error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(observation.signal?.aborted).toBe(true);
+      expect(await outcome).toMatchObject({ message: expect.stringContaining('timed out after 1000ms') });
+    } finally {
+      if (!observation.signal?.aborted) {
+        observation.signal?.removeEventListener('abort', cancelResponse);
+        cancelResponse();
+      }
+      await outcome;
       await client.dispose();
       vi.useRealTimers();
     }

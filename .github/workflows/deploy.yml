@@ -15,8 +15,18 @@ on:
         description: "Confirm — Choose the exact deploy action (mobile-friendly)"
         required: true
         type: string
+      hosted_images:
+        description: "Exact GHCR image map for server/UI redeployment or rollback"
+        required: false
+        default: "{}"
+        type: string
   workflow_dispatch:
     inputs:
+      hosted_images:
+        description: "Exact GHCR image map for server/UI redeployment or rollback (from publisher output)"
+        required: false
+        default: "{}"
+        type: string
       environment:
         description: "Target — Environment (used for Environment-scoped vars/secrets)"
         required: true
@@ -60,7 +70,7 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Admit trusted workflow control ref
@@ -93,11 +103,12 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout trusted workflow control bytes
@@ -115,10 +126,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   deploy:
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    needs: ["release_actor_guard","trusted_ref_guard"]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: ${{ needs.release_actor_guard.result == 'success' }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     environment: ${{ inputs.environment }}
     steps:
       - name: Checkout trusted workflow control bytes
@@ -203,6 +214,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger deploy webhook(s)
+        if: inputs.component != 'server' && inputs.component != 'ui'
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_ENVIRONMENT: ${{ steps.target.outputs.environment }}
@@ -224,3 +236,18 @@ jobs:
             --component "$DEPLOY_COMPONENT" \
             --repository "$DEPLOY_REPOSITORY" \
             --ref-name "$DEPLOY_REF_NAME"
+
+      - name: Deploy exact hosted images
+        if: inputs.component == 'server' || inputs.component == 'ui'
+        env:
+          HOSTED_IMAGES: ${{ inputs.hosted_images }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          DOKPLOY_API_URL: ${{ vars.DOKPLOY_API_URL }}
+          DOKPLOY_UI_SERVER_URL: ${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_API_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_API_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
+          DOKPLOY_WORKER_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_WORKER_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
+          DOKPLOY_UI_APPLICATION_ID: ${{ inputs.component == 'ui' && vars[format('DOKPLOY_{0}_UI_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
+          CF_WEBHOOK_DEPLOY_CLIENT_ID: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_ID }}
+          CF_WEBHOOK_DEPLOY_CLIENT_SECRET: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_SECRET }}
+        run: node scripts/pipeline/deploy/deploy-hosted-images.mjs --images "$HOSTED_IMAGES"

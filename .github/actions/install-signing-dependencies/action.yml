@@ -1,0 +1,10 @@
+name: Install signing dependencies
+description: Install only the trusted signing tools and release-runtime compiler closure
+runs:
+  using: composite
+  steps:
+    - name: Set up pinned build package manager
+      uses: ./.github/actions/enable-corepack-yarn
+    - name: Install isolated signing dependencies
+      shell: bash
+      run: node scripts/pipeline/release/install-signing-dependencies.mjs

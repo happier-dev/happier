@@ -14,7 +14,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 ## Goals
 
 - Provide stable, renderer-friendly tool shapes across providers and protocols.
-- Preserve raw provider payloads for debugging without leaking provider-specific shapes into the UI.
+- Preserve unique provider details for debugging without leaking provider-specific shapes into the UI.
 - Make provider drift visible and easy to update via trace + fixture-driven regression tests.
 - Keep tool rendering configurable (title/summary/full + optional debug/raw view) without branching per provider.
 
@@ -25,7 +25,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 - **Tool call**: a request from the model to run a tool (e.g. `Read`, `Bash`, `Patch`).
 - **Tool result**: the output from running that tool.
 - **Canonical tool name**: the UI renderer key (e.g. `Read`, `Bash`, `Patch`, `TodoWrite`).
-- **V2 tool payload**: a normalized tool input/result that includes stable tool metadata under `_happier` (and `_raw`).
+- **V2 tool payload**: a normalized tool input/result with stable metadata under `_happier` and optional `_raw` details.
 - **Legacy session**: sessions created before V2 tool normalization was emitted by the CLI.
 - **Claude local-control**: sessions where the app mirrors a local terminal transcript and reconstructs tool events client-side.
 - **Codex local-control**: sessions where the CLI mirrors Codex rollout JSONL (`~/.codex/sessions`) into the session as V2-normalized tool calls/results.
@@ -61,7 +61,7 @@ At the **CLI boundary** (before events become “session messages”), tool call
 
 - tool name is canonicalized (`canonicalToolName`)
 - tool input/result is normalized into a stable shape suitable for rendering
-- `_raw` is preserved for debugging
+- `_raw` retains only provider details absent from the canonical fields, within its existing bounds
 
 This is the **preferred** normalization path.
 
@@ -172,7 +172,22 @@ Important design choices:
 Normalized tool input/results are wrapped with:
 
 - `_happier`: stable metadata used for routing/rendering and debugging
-- `_raw`: original provider payload (truncated for safety)
+- `_raw`: optional bounded provider details that are not already represented in the canonical input/result
+
+In current development source, normalization omits redundant `_raw` copies.
+Renderers consume canonical fields; the historical `_raw.output` fallback remains
+readable for retained Edit results. This changes new writes only and does not
+rewrite existing transcripts.
+
+Claude stores an exact repeated command/report body once when plain tool text
+matches native `stdout`, `stderr` or `content`: the full native result becomes
+the canonical tool content, including task/status/diff facts. Distinct text,
+annotations and ambiguous associations remain intact. Historical wrappers remain
+readable.
+
+Inline and native image bytes are removed only after the Session media owner
+persists that image. Unsupported images and failed members of a partially
+successful publication keep their inline bytes.
 
 The on-the-wire field name is `_happier`. Older *development* sessions may contain `_happy`; the app treats `_happy` as a legacy alias
 for routing and detail-level decisions.
@@ -377,10 +392,12 @@ In Happier, **tools** and **tasks** are related but not identical concepts:
 Current state:
 
 - Many “task-like” things are represented as **tool-ish structured events** (e.g. `EnterPlanMode`, `AskUserQuestion`).
-- Generic subagent launches, including OpenCode V2’s native `subagent` spelling, normalize to `SubAgent`; `Task` and `Agent` are legacy aliases. ACP result-time child replay import uses this same tool family when a launch result identifies a child session, so transport-resolved `SubAgent` calls retain their child transcript. Disposing the read-only replay attachment releases its transport while preserving the provider child session. The current development UI uses an explicit `input.sidechainId` or `result.sidechainId` as the exact child transcript identity, independently of the per-turn tool call id. Repeated launches sharing a child transcript identity use the newest occurrence for that roster row; per-turn transcript identities retain their separate history. Explicit interrupted, aborted, or cancelled results render as cancelled.
+- Generic subagent launches, including OpenCode V2’s native `subagent` spelling, normalize to `SubAgent`; `Task` and `Agent` are legacy aliases. ACP result-time child replay import uses this same tool family when a launch result identifies a child session, so transport-resolved `SubAgent` calls retain their child transcript. Disposing the read-only replay attachment releases its transport while preserving the provider child session. The current development UI uses an explicit `input.sidechainId` or `result.sidechainId` as the exact child transcript identity, independently of the per-turn tool call id. Repeated launches sharing a child transcript identity use the newest occurrence for that roster row; per-turn transcript identities retain their separate history. Explicit interrupted, aborted, or cancelled results render as cancelled. A provider whose subagents stream their tool activity into the parent ACP session attributes it through the runtime hook `createToolCallSidechainResolver`: the ACP runtime forwards each attributed call, result, permission request and tool-start status into that sidechain with its provider call id unchanged, and never lets it close the main assistant segment. The main assistant segment still closes when the main agent streams reasoning after visible reply text (`isModelOutputSegmentBoundary` in `apps/cli/src/agent/core/reconcileModelOutput.ts`), so each reply the main agent writes as subagents finish is its own row; an authoritative reasoning snapshot restates the current message and does not split it. Antigravity (`apps/cli/src/backends/agy/acp/agySubagentSidechains.ts`) recognizes `<subagent uuid>:call_<n>` ids and links them to the launch call (`invoke_subagent`, `swarm` with `action: "add"`, `send_message`, or a `post_message` mentioning a worker, all named `SubAgent` by its transport) named in the subagent's own inbox (`brain/<child>/.system_generated/messages/*.json`, `sourceMetadata.tool.toolCall.id`), else by the role agy records under `brain/<parent>/.system_generated/subagents/`, else the only waiting launch, else a sidechain keyed by the subagent id. agy completes a launch call as soon as the child exists; `apps/cli/src/backends/agy/acp/subagents/agySubagentWork.ts` is the one owner of child lifecycle: the agy transport's `sanitizeToolUpdateContent` keeps a live launch call `in_progress`, and the agy turn source closes it from agy's records (a child report or idle/error/cancel notice in the parent inbox, a `SUBAGENT_STATE_KILLED` record, or the swarm board and roster) with the same subagent result vocabulary Codex uses (`{ status: 'completed' | 'cancelled', content, model }`, or a failed call). A card is one hand-off of work: `invoke_subagent`, `swarm` `action: "add"`, `send_message`, and a `post_message` whose text mentions a worker (`@name`) each open their own `SubAgent` card, so re-messaging a finished subagent opens a new card rather than reopening a completed one. Completion never reads the record's `SUBAGENT_STATE_ALIVE` or the roster's `wake_mode` (an `invoke_subagent` child stays ALIVE after reporting; a worker in `swarm_wait` stays `working`): a child ends on a report or notice in the parent inbox, a killed record, or the all-stopped notice; a swarm worker ends on its next completion post to `brain/<parent>/.system_generated/swarm/board.jsonl` after the hand-off (agy's swarm skill starts a worker's final post with `[done]` after the `@mention`; `[progress]` updates and questions keep the card running), or a stopped/killed roster entry. Swarm worker tool calls do not reach the parent ACP stream. On attach (a restart or `session/load`) the owner's `resumeRecordedWork` reopens, as `in_progress` with the launch's kind, title and `rawInput`, each card whose newest delivering inbox message has no later ending signal; agy kills subagents on restart and writes its stopped notice on the next turn, which then settles those cards cancelled through the same reconcile path. Sidechain attribution follows each child's newest delivering inbox message, so revived work threads under the revival card. A live sidechain subagent's roster subtitle reads `result.model`, the model that ran it.
 - ACP turn-scoped permission requests belong to the exact provider session and prompt that admitted them. The backend withdraws requests without current ownership with the protocol `cancelled` outcome and a default-on bounded warning before changing tool state or invoking policy. It rechecks the captured prompt after asynchronous decisions, so old refusals or approvals cannot affect a successor or its reused tool id. Grok declares session-scoped permission requests because its native children share the root permission actor; those requests reach the existing session permission handler between turns and their answers settle the requesting native tool. They never seed, cache, count, terminalize or cancel foreground tools. A missing handler retains the active query's existing default, while an idle attachment cannot authorize a request. Replay attachments borrow no interactive handler, and disposal skips native session cancel/close while still closing their transport and process.
 
 This keeps the pipeline coherent (everything renders through one tool registry) while leaving room to introduce a future, universal Task model if needed.
+
+In development source, ACP approval inputs use the same canonical command and file fields as tool calls. The permission extractor reads the full command and working directory from Kimi's approval display blocks. ACP file locations and diffs supply paths and edit previews when the request lacks those fields. The forwarding bridge preserves the extracted input for the shared approval renderers.
 
 ---
 

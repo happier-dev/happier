@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -16,47 +14,19 @@ function loadInstallActionSteps() {
   return YAML.parse(raw).runs.steps;
 }
 
-function resolveCacheIdentity(args) {
-  const step = loadInstallActionSteps().find((candidate) => candidate.id === 'runtime');
-  const directory = mkdtempSync(join(tmpdir(), 'happier-dependency-cache-key-'));
-  try {
-    const output = join(directory, 'output');
-    const result = spawnSync('bash', ['-e', '-c', step.run], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      env: { ...process.env, ...step.env, INSTALL_ARGS: args, GITHUB_OUTPUT: output, HAPPIER_INSTALL_SCOPE: '' },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return Object.fromEntries(
-      readFileSync(output, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => line.split(/=(.*)/s, 2)),
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-test('installs that produce the same dependency tree share one modules cache entry', () => {
+test('dependency cache retains downloads rather than installed native trees and ignores version-only manifests', () => {
   const steps = loadInstallActionSteps();
-  const key = steps.find((step) => step.id === 'dependencies').with.key;
-  assert.doesNotMatch(key, /inputs\.args/, 'raw install arguments must not split the modules cache');
-  assert.match(key, /steps\.runtime\.outputs\.tree/);
-  assert.equal(steps.find((step) => step.id === 'runtime').env.INSTALL_ARGS, '${{ inputs.args }}');
-
-  // --frozen-lockfile and --ignore-engines only validate; they never change what is installed.
-  const canonical = resolveCacheIdentity('--frozen-lockfile --ignore-engines').tree;
-  assert.equal(resolveCacheIdentity('--frozen-lockfile').tree, canonical);
-  assert.equal(resolveCacheIdentity('--ignore-engines   --frozen-lockfile').tree, canonical);
-
-  // Flags that change the installed tree keep their own entries.
-  const scripted = resolveCacheIdentity('--frozen-lockfile --ignore-engines --ignore-scripts').tree;
-  const platform = resolveCacheIdentity('--frozen-lockfile --ignore-engines --ignore-platform').tree;
-  assert.notEqual(scripted, canonical);
-  assert.notEqual(platform, canonical);
-  assert.notEqual(platform, scripted);
-  for (const value of [canonical, scripted, platform]) assert.doesNotMatch(value, /[,\s]/);
+  const cache = steps.find((step) => step.id === 'dependencies');
+  assert.equal(cache.with.path, '${{ steps.downloads.outputs.path }}');
+  assert.match(cache.with.key, /yarn-downloads-v1/);
+  assert.match(cache.with.key, /yarn.lock/);
+  assert.doesNotMatch(cache.with.key, /package\.json|runtime.outputs|inputs.args/);
+  const locate = steps.find((step) => step.id === 'downloads');
+  assert.match(locate.run, /yarn cache dir/);
+  const install = steps.find((step) => /yarn-install-with-retry/.test(step.run ?? ''));
+  assert.ok(install);
+  assert.equal(install.if, undefined, 'frozen install runs on both cache hits and misses');
+  assert.doesNotMatch(JSON.stringify(steps), /node_modules|--offline/);
 });
 
 test('jobs restoring the installed-modules cache do not also restore the Yarn download cache', () => {

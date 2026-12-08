@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useMemo, useSyncExternalStore, useLayoutEffect } from 'react';
+import { useEffect, useRef, useCallback, useMemo, useSyncExternalStore, useLayoutEffect, useState } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useIsFocused } from '@react-navigation/native';
@@ -28,6 +28,7 @@ import type { ComposerTextStore } from '@/components/sessions/agentInput/compose
 interface UseDraftOptions {
     autoSaveInterval?: number; // in milliseconds, default 2000
     active?: boolean;
+    subscribeAfterHydration?: (sessionId: string, consume: (update: (draft: string) => string) => void) => () => void;
 }
 
 export type SessionDraftTextSnapshot = Readonly<{
@@ -50,7 +51,7 @@ export function useDraft(
     textStore: ComposerTextStore,
     options: UseDraftOptions = {}
 ) {
-    const { autoSaveInterval = 2000 } = options;
+    const { autoSaveInterval = 2000, subscribeAfterHydration } = options;
     const onChange = textStore.setPrompt;
     const scope = useActiveServerAccountScope();
     const address = useMemo(() => sessionId ? { kind: 'session' as const, sessionId } : null, [sessionId]);
@@ -122,12 +123,21 @@ export function useDraft(
     // decryption, and repository reconciliation. This effect therefore retries naturally when
     // a warm session renders before its account scope is available, instead of relying on the
     // one-shot session-visible notification that may have already fired.
+    const hydration = useMemo(() => active && scope && sessionId ? { sessionId } : null, [active, scope, sessionId]);
+    const [completedHydration, setCompletedHydration] = useState<typeof hydration>(null);
     useEffect(() => {
-        if (!active || !scope || !sessionId) return;
-        fireAndForget(sync.materializeExistingSessionDraft(sessionId), {
-            tag: 'useDraft.materializeExistingSessionDraft',
-        });
-    }, [active, scope, sessionId]);
+        if (!hydration) return;
+        let current = true;
+        fireAndForget((async () => {
+            try {
+                await sync.materializeExistingSessionDraft(hydration.sessionId);
+            } finally {
+                // If remote hydration fails, dictation can still edit the current local draft.
+                if (current && subscribeAfterHydration) setCompletedHydration(hydration);
+            }
+        })(), { tag: 'useDraft.materializeExistingSessionDraft' });
+        return () => { current = false; };
+    }, [hydration, subscribeAfterHydration]);
 
     const saveDraftForSession = useCallback((targetScope: ServerAccountScope | null, targetSessionId: string, draft: string) => {
         if (!targetScope) return;
@@ -412,6 +422,12 @@ export function useDraft(
             lastSavedValue.current = '';
         }
     }, [active, activeSessionInitialPrompt, adoptPersistedDraftText, clearForkInitialPrompt, clearSessionInitialPrompt, composeSessionInitialPromptText, flushDraftForSession, forkInitialPromptText, onChange, persistSeededDraftText, readDraftSnapshot, saveDraftForSession, scope, sessionId, storedDraft]);
+
+    // Subscribe after restoration has adopted the materialized draft and any initial prompt.
+    useEffect(() => {
+        if (!hydration || completedHydration !== hydration) return;
+        return subscribeAfterHydration?.(hydration.sessionId, setDraftValue);
+    }, [completedHydration, hydration, setDraftValue, subscribeAfterHydration]);
 
     // Auto-save with smart debouncing
     const autosaveValue = useCallback((value: string) => {

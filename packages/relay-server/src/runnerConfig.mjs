@@ -1,5 +1,7 @@
 import {
   getReleaseRingCatalogEntry,
+  getReleaseRingRetirement,
+  listPublicReleaseRingCatalogEntries,
   normalizePublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 
@@ -38,6 +40,11 @@ function normalizeChannel(raw) {
   return channel;
 }
 
+function resolveRollingTagRing(tag, prefix) {
+  return listPublicReleaseRingCatalogEntries().find((ring) =>
+    ring.rollingReleaseSuffix && tag === `${prefix}-${ring.rollingReleaseSuffix}`)?.id ?? null;
+}
+
 function parseBooleanFlag(raw, fallback) {
   const value = String(raw ?? '').trim().toLowerCase();
   if (!value) return fallback;
@@ -48,18 +55,28 @@ function parseBooleanFlag(raw, fallback) {
 
 export function parseRunnerInvocation(argv = []) {
   const { kv, flags, positionals } = parseArgs(Array.isArray(argv) ? argv : []);
-  const channel = normalizeChannel(kv.get('--channel'));
-  const suffix = getReleaseRingCatalogEntry(channel).rollingReleaseSuffix;
+  const requestedChannel = normalizeChannel(kv.get('--channel'));
+  const suffix = getReleaseRingCatalogEntry(requestedChannel).rollingReleaseSuffix;
   if (!suffix) {
-    throw new Error(`Missing rolling release suffix for channel '${channel}'.`);
+    throw new Error(`Missing rolling release suffix for channel '${requestedChannel}'.`);
   }
   const serverTag = String(kv.get('--tag') ?? '').trim() || `server-${suffix}`;
   const uiWebTag = String(kv.get('--ui-tag') ?? '').trim() || null;
+  const channel = resolveRollingTagRing(serverTag, 'server') ?? requestedChannel;
 
   const withUiWeb =
     !(flags.has('--without-ui') || parseBooleanFlag(kv.get('--with-ui'), true) === false);
 
+  const uiWebRing = withUiWeb ? resolveRollingTagRing(uiWebTag, 'ui-web') : null;
+  const retirement = getReleaseRingRetirement(channel) ?? (uiWebRing ? getReleaseRingRetirement(uiWebRing) : null);
+  const retirementNotice = retirement ? [
+    retirement.message,
+    ...retirement.replacementRingIds.map((ring) => `happier-server --channel ${getReleaseRingCatalogEntry(ring).publicLabel}`),
+    'Restart with the chosen channel and keep your existing server arguments. Remove preview --tag and --ui-tag overrides.',
+  ].join('\n') : null;
+
   return {
+    retirementNotice,
     channel,
     serverTag,
     uiWebTag,

@@ -175,11 +175,11 @@ describe('sessionRunnerRespawnDescriptor', () => {
     expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!).terminal).toEqual(options.terminal);
   });
 
-  it('round-trips Zellij terminal placement through the same descriptor', () => {
+  it.each(['zellij', 'herdr_core', 'agent_manager'] as const)('round-trips %s terminal placement through the same descriptor', (mode) => {
     const options = {
       directory: '/tmp/repo',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      terminal: { mode: 'zellij' },
+      terminal: { mode },
     } satisfies SpawnSessionOptions;
     const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(options);
     expect(descriptor?.terminal).toEqual(options.terminal);

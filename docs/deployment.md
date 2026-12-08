@@ -38,6 +38,8 @@ Run `yarn --cwd apps/server validate:redis-adapter` from a development checkout 
 - `METRICS_PORT`: metrics server port (default `9090`).
 - `S3_PORT`: optional S3 port.
 - `S3_USE_SSL`: `true`/`false` (default `true`).
+- `S3_PUBLIC_READ_ACL`: `true` uploads each public file with a `public-read` object ACL, for S3 services
+  without bucket policies (OVHcloud). Default `false`; AWS buckets with ACLs disabled reject it.
 
 **Optional integrations**
 - GitHub (OAuth + optional org allowlist enforcement)
@@ -62,13 +64,11 @@ Run `yarn --cwd apps/server validate:redis-adapter` from a development checkout 
     - `AUTH_GITHUB_APP_PRIVATE_KEY` (PEM)
     - `AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG` (e.g. `acme=123,other=456`)
 - Voice (server-minted ElevenLabs conversation tokens via `POST /v1/voice/token`):
-  - Required: `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID_PROD`
-  - Required when `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION=true`: `REVENUECAT_SECRET_KEY`
+  - Required: `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID_PROD`. Setting both turns hosted voice on; there is no subscription check.
   - Optional controls:
     - `HAPPIER_FEATURE_VOICE__ENABLED` (`true`/`false`, default `true`)
-    - `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION` (`true`/`false`, defaults to `true` when `NODE_ENV=production`)
-    - `VOICE_FREE_SESSIONS_PER_MONTH` (default `0`)
-    - `VOICE_FREE_MINUTES_PER_MONTH` (default `0`, enforced when `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION=true`)
+    - `VOICE_FREE_SESSIONS_PER_MONTH` (default `0` = unlimited; per-Account monthly session cap on the operator's ElevenLabs bill)
+    - `VOICE_FREE_MINUTES_PER_MONTH` (default `0` = unlimited; per-Account monthly minute cap on the operator's ElevenLabs bill)
     - `VOICE_MAX_CONCURRENT_SESSIONS` (default `1`)
     - `VOICE_MAX_SESSION_SECONDS` (default `1200`, min `30`)
     - `VOICE_MAX_MINUTES_PER_DAY` (default `0` = unlimited; global per-user guardrail)

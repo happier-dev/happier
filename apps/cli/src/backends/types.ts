@@ -12,6 +12,7 @@ import type { ExactTerminalAttachmentInfo } from '@/terminal/attachment/terminal
 import type { DirectSessionsProviderId } from '@happier-dev/protocol';
 import type {
   BackendTargetRefV1,
+  AccountSettings,
   ConnectedServiceBindingsV1,
   ConnectedServiceId,
   ConnectedServiceMaterializationIdentityV1,
@@ -274,6 +275,8 @@ export type CliDetectSpec = Readonly<{
    * When omitted/undefined, the snapshot returns null (unknown/unsupported).
    */
   loginStatusArgs?: ReadonlyArray<string> | null;
+  /** Environment added to every ambient probe of this CLI (for example, to keep a self-updater off). */
+  probeEnv?: Readonly<Record<string, string>>;
 }>;
 
 export type AgentCatalogEntry = Readonly<{
@@ -283,6 +286,8 @@ export type AgentCatalogEntry = Readonly<{
    * Optional CLI subcommand handler for this agent.
    */
   getCliCommandHandler?: () => Promise<CommandHandler>;
+  /** Default daemon autostart policy for a direct interactive terminal invocation. */
+  autostartDaemonInInteractiveTerminal?: boolean;
   getCliCapabilityOverride?: () => Promise<Capability>;
   /**
    * Optional extra capabilities contributed by this agent.
@@ -305,6 +310,12 @@ export type AgentCatalogEntry = Readonly<{
    * These are evaluated by the daemon before spawning a child process.
    */
   getDaemonSpawnHooks?: () => Promise<DaemonSpawnHooks>;
+  /** Apply account preferences to provider-owned local configuration and report confirmed facts. */
+  applyAccountSettings?: (params: Readonly<{
+    accountSettings: AccountSettings;
+    processEnv: NodeJS.ProcessEnv;
+    activeServerDir: string;
+  }>) => Promise<Readonly<Record<string, unknown>>>;
   /** Reconcile provider-owned resources during the daemon's serialized heartbeat. */
   reconcileDaemonResources?: () => Promise<void>;
   /**
@@ -314,6 +325,7 @@ export type AgentCatalogEntry = Readonly<{
    * and expose them through this catalog hook instead of side registries.
    */
   getDirectSessionProviderOps?: () => Promise<DirectSessionProviderOps>;
+  readLocalHistoryKeptDueAtMs?: () => Promise<number | null>;
   /**
    * Optional provider-owned attach operations for shared local-control backends.
    *

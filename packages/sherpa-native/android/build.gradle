@@ -91,11 +91,20 @@ tasks.register("prepareSherpaOnnxAndroid") {
   }
 }
 
+def reactNativeArchitectures = project.findProperty("reactNativeArchitectures")?.split(",")
+
 android {
+  ndkVersion rootProject.ext.ndkVersion
   namespace "dev.happier.sherpa"
   defaultConfig {
     versionCode 1
     versionName version
+
+    if (reactNativeArchitectures) {
+      ndk {
+        abiFilters(*reactNativeArchitectures)
+      }
+    }
 
     externalNativeBuild {
       cmake {

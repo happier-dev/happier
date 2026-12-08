@@ -60,7 +60,7 @@ export function useNewSessionMcpSelection(params: Readonly<{
                 params.selectedMachineId,
                 {
                     agentId: params.agentType,
-                    directory: params.selectedPath.trim(),
+                    directory: params.selectedPath,
                     selection: params.mcpSelection,
                 },
                 { serverId: params.targetServerId ?? undefined },
@@ -124,7 +124,7 @@ export function useNewSessionMcpSelection(params: Readonly<{
             params.selectedMachineId,
             {
                 agentId: params.agentType,
-                directory: params.selectedPath.trim(),
+                directory: params.selectedPath,
                 selection: params.mcpSelection,
             },
             { serverId: params.targetServerId ?? undefined },
@@ -183,7 +183,7 @@ export function useNewSessionMcpSelection(params: Readonly<{
     const contentProps = React.useMemo(() => ({
         machineId: params.selectedMachineId,
         machineName: params.selectedMachineName,
-        directory: params.selectedPath.trim(),
+        directory: params.selectedPath,
         agentType: params.agentType,
         hasContext: Boolean(params.selectedMachineId && params.selectedPath.trim().length > 0),
         preview: mcpPreview,
@@ -213,7 +213,7 @@ export function useNewSessionMcpSelection(params: Readonly<{
     const chipLabel = t('newSession.mcpChipLabel');
     const chipStabilityKey = React.useMemo(() => JSON.stringify({
         machineId: params.selectedMachineId,
-        directory: params.selectedPath.trim(),
+        directory: params.selectedPath,
         agentType: params.agentType,
         targetServerId: params.targetServerId ?? null,
         selection: params.mcpSelection,

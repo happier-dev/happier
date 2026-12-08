@@ -11,12 +11,16 @@ import { applyExpoWebModalEnv } from './expoWebModalEnv.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
-import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
+import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
   MOBILE_RELEASE_PROFILES,
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
+  resolveMobileRuntimeVersion,
+  resolveMobileOtaRuntimeVersions,
+  usesMobileFingerprintRuntime,
   resolveMobileBuildNodeEnvironment,
   resolveMobileAppEnvironmentConfig,
 } from './mobile-release-environments.mjs';
@@ -189,10 +193,10 @@ function validatePreparedUpdateMetadata({ inputDir, expectedSourceSha, environme
   if (requestedRuntimeVersion && metadata.runtimeVersion !== requestedRuntimeVersion) {
     fail('Prepared OTA runtime version does not match the explicit requested promotion runtime.');
   }
-  if (!requestedRuntimeVersion && environment === 'publicdev' && !/^[0-9a-f]{40}$/.test(metadata.runtimeVersion)) {
-    fail('Prepared public dev OTA runtime version must be a canonical fingerprint hash.');
+  if (!requestedRuntimeVersion && usesMobileFingerprintRuntime(environment) && !/^[0-9a-f]{40}$/.test(metadata.runtimeVersion)) {
+    fail('Prepared development OTA runtime version must be a canonical fingerprint hash.');
   }
-  if (!requestedRuntimeVersion && environment !== 'publicdev' && metadata.runtimeVersion !== '') {
+  if (!requestedRuntimeVersion && !usesMobileFingerprintRuntime(environment) && metadata.runtimeVersion !== resolveMobileRuntimeVersion(environment)) {
     fail('Prepared OTA runtime version does not match trusted release policy.');
   }
   if (metadata.updateLane !== updateLane) fail('Prepared OTA update channel does not match trusted release policy.');
@@ -212,38 +216,6 @@ function resolveOtaFingerprintProfile(environment, platform) {
   if (platform === 'ios') return environment;
   const apkProfile = `${environment}-apk`;
   return MOBILE_RELEASE_PROFILES.includes(/** @type {any} */ (apkProfile)) ? apkProfile : environment;
-}
-
-/**
- * @param {{
- *   opts: { dryRun: boolean };
- *   uiDir: string;
- *   platform: 'ios' | 'android';
- *   env: Record<string, string>;
- * }} params
- * @returns {string}
- */
-function generateCanonicalOtaFingerprintHash({ opts, uiDir, platform, env }) {
-  const fpJson = run(
-    opts,
-    'yarn',
-    [
-      '--silent',
-      'fingerprint',
-      'fingerprint:generate',
-      '--platform',
-      platform,
-    ],
-    { cwd: uiDir, env: { ...env, EXPO_TOKEN: '' }, stdio: 'pipe' },
-  ).trim();
-  if (!fpJson) return '';
-  const parsed = JSON.parse(fpJson);
-  const canonical = createCanonicalFingerprintFromExpoFingerprint(parsed);
-  const rawHash = String(parsed?.hash ?? parsed?.fingerprintHash ?? '').trim();
-  if (canonical.hash && rawHash && canonical.hash !== rawHash) {
-    console.log(`[pipeline] expo ota fingerprint: platform=${platform} raw=${rawHash} canonical=${canonical.hash}`);
-  }
-  return String(canonical.hash || rawHash).trim();
 }
 
 /**
@@ -287,7 +259,7 @@ function resolveOtaFingerprintEnv(uiDir, environment, profileId) {
   return resolved;
 }
 
-function main() {
+async function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
     options: {
@@ -312,6 +284,7 @@ function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${environment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(normalizedEnvironment);
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
   const phase = String(values.phase ?? '').trim() || 'all';
@@ -384,14 +357,16 @@ function main() {
   );
   let runtimeVersion =
     explicitRuntimeVersion ||
-    (phase !== 'publish' && normalizedEnvironment === 'publicdev' && platform !== 'all'
-      ? generateCanonicalOtaFingerprintHash({
-          opts,
+    resolveMobileRuntimeVersion(normalizedEnvironment, phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'
+      ? await generateProjectFingerprintHash({
           uiDir,
           platform,
+          profile: otaFingerprintProfile,
           env: easCommandEnv,
+          capture: (cmd, args, extra) => run(opts, cmd, args, { ...extra, stdio: 'pipe' }),
         })
       : '');
+  if (!usesMobileFingerprintRuntime(normalizedEnvironment)) easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
   if (runtimeVersion) {
     easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = runtimeVersion;
   }
@@ -410,7 +385,9 @@ function main() {
     const candidateEnv = { ...easCommandEnv, EXPO_TOKEN: '' };
     run(opts, 'yarn', ['tsx', 'sources/scripts/parseChangelog.ts'], { cwd: uiDir, env: candidateEnv });
     run(opts, 'yarn', ['tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
-    run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
+    if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
+      run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
+    }
     run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir], { cwd: uiDir, env: candidateEnv });
     if (!dryRun && phase === 'prepare') {
       writePreparedUpdateMetadata({ inputDir, sourceSha: preparedSourceSha, environment: normalizedEnvironment, platform, runtimeVersion, updateLane, easCliVersion });
@@ -454,27 +431,32 @@ function main() {
     inputDir,
   ];
 
-  for (let attempt = 0; attempt <= retrySettings.maxRetries; attempt += 1) {
-    try {
-      const stdout = run(opts, 'npx', updateArgs, {
-        cwd: uiDir,
-        env: easCommandEnv,
-        // In non-interactive mode we can capture output and pattern-match transient failures.
-        stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
-      });
-      if (interactivity.nonInteractive && stdout) {
-        // Preserve useful CLI output when we run with stdio=pipe.
-        process.stdout.write(stdout);
-      }
-      break;
-    } catch (error) {
-      if (!interactivity.nonInteractive || !isTransientEasUpdateFailure(error) || attempt >= retrySettings.maxRetries) {
-        throw error;
-      }
+  const runtimeVersions = resolveMobileOtaRuntimeVersions(normalizedEnvironment, platform, explicitRuntimeVersion);
+  for (const targetRuntime of runtimeVersions) {
+    const targetEnv = { ...easCommandEnv, HAPPIER_EXPO_RUNTIME_VERSION: targetRuntime || runtimeVersion };
+    console.log(`[pipeline] publishing OTA runtime=${targetRuntime || runtimeVersion}`);
+    for (let attempt = 0; attempt <= retrySettings.maxRetries; attempt += 1) {
+      try {
+        const stdout = run(opts, 'npx', updateArgs, {
+          cwd: uiDir,
+          env: targetEnv,
+          // In non-interactive mode we can capture output and pattern-match transient failures.
+          stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
+        });
+        if (interactivity.nonInteractive && stdout) {
+          // Preserve useful CLI output when we run with stdio=pipe.
+          process.stdout.write(stdout);
+        }
+        break;
+      } catch (error) {
+        if (!interactivity.nonInteractive || !isTransientEasUpdateFailure(error) || attempt >= retrySettings.maxRetries) {
+          throw error;
+        }
 
-      const delayMs = retrySettings.baseDelayMs * (2 ** attempt);
-      console.error(`[pipeline] eas update failed with a transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${retrySettings.maxRetries})`);
-      sleepMs(delayMs);
+        const delayMs = retrySettings.baseDelayMs * (2 ** attempt);
+        console.error(`[pipeline] eas update failed with a transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${retrySettings.maxRetries})`);
+        sleepMs(delayMs);
+      }
     }
   }
 
@@ -496,4 +478,4 @@ function main() {
   }
 }
 
-main();
+await main();

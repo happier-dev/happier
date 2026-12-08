@@ -1,5 +1,743 @@
 # Changelog
 
+## Release 2026-12-06.1 - 2026-12-06
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Edit local voice dictation before sending, rename sessions from the header, and hide suggested replies after answering. Session lists, queued attachments, Markdown links and Android keyboard handling are improved. Update the CLI for Kimi planning, terminal hosts, Claude approvals and reliable turn completion. This release needs new mobile binaries on runtime 0.2.15-native; older runtimes do not receive this OTA. Preview is retired: switch to Stable or Dev." },
+  "appStore": { "whatsNew": "Choose whether local voice transcripts are sent immediately or inserted into the composer for editing. Rename a session by tapping its header title, and automatically hide suggested replies after you answer; you can change this in Transcript settings.\n\nSession lists finish loading across pages and discard superseded refresh results. Queued messages keep their attachments visible, and durable transcript updates reconcile with streamed text. Markdown links handle emphasis, ports, parentheses and trailing punctuation more accurately. Android fixes address transcript jumps on first tap and composer positioning as the keyboard settles.\n\nWith an updated CLI, Kimi 2.9.0 or newer supports planning, review choices and structured questions, with native permission modes. New terminal host choices include agent-manager and Herdr Core on supported machines. Claude approvals use its native prompt, Codex history recovers dates across linked rollouts, and session send --wait follows the specific turn it started.\n\nWhere Plans and Supporter are enabled, Contributor passes have clearer perks, their own ring treatment and a Contributors link. Purchase controls link to privacy and purchase terms.\n\nNew mobile binaries use runtime 0.2.15-native. Older runtimes need the new app build and do not receive this release over the air. Preview no longer receives updates; switch to Stable or Dev." },
+  "playStore": { "whatsNew": "Edit local voice dictation before sending, rename sessions from the header, and hide answered reply suggestions. Fixes session-list loading, queued attachments, Markdown links, Android first-tap jumps and keyboard positioning. Update CLI for Kimi planning, new terminal hosts, Claude approvals and turn completion. New native runtime 0.2.15-native requires the new app build. Preview is retired; switch to Stable or Dev." }
+}
+-->
+
+Edit local voice dictation before sending, manage sessions from their headers, and keep transcripts and session lists in sync. The updated CLI adds terminal-host choices and Kimi planning, and fixes Claude approvals, turn completion and update handling.
+
+### Voice and everyday controls
+
+- **Review local dictation before sending:** in local voice's direct-session mode, choose whether the transcript is sent or inserted into the composer. Composer delivery preserves an existing draft and waits for that session's composer to return when needed. Immediate sending remains the default.
+- **Hanging up stops local voice startup and pending input:** ending a call no longer allows a late recording completion or hands-free startup to continue the call. Buffered speech requests the next audio batch while the current batch plays and cancels unused requests on stop.
+- **Rename from the session header:** tap or click the title to open the existing rename dialog.
+- **Hide answered suggestions:** suggested reply buttons disappear after a later user text reply by default. Keep them visible through the new Transcript setting if you prefer.
+- **Switch sessions while typing:** recent-session shortcuts work in the composer. On Windows and Linux, Alt+Up/Down also switches sessions while typing; macOS Option+arrow retains text navigation inside the composer.
+
+### Session lists, transcripts and Markdown
+
+- **Finish loading sessions across pages:** deferred session hydration continues when another page is loaded, while superseded reads cannot overwrite a newer refresh or advance its cursor. Cursor repair reconciles previously loaded sessions before checkpointing.
+- **Queued attachments stay visible:** pending message rows display image and file metadata alongside the readable message instead of exposing the provider-facing attachment block.
+- **Streamed text reconciles with saved transcript segments:** durable updates refresh the corresponding segment rather than leaving stale streamed content behind.
+- **Markdown links preserve the surrounding text:** bare URLs work inside bold and italic text, in tables and with ports or balanced parentheses; trailing punctuation stays outside the link, and code spans remain literal.
+- **Android touch and keyboard fixes:** taking touch focus in selectable Markdown no longer scrolls the transcript away from the tapped point; composer lift tracks the settled keyboard frame.
+- **Read selected controls in dark mode:** selected and primary labels use the matching foreground colors.
+- **Terminal availability explains the actual cause:** a terminal disabled locally or by the server is distinguished from unavailable feature information, instead of blaming daemon connectivity.
+
+### Agents, approvals and terminal hosts
+
+- **Kimi planning and questions:** Kimi Code 2.9.0 or newer can expose Plan mode, plan review choices and structured questions. Permissions map to Kimi's native manual, Ask When Needed and Never Ask modes. Plan work uses manual approval, including continuation in the same turn; the selected Build approval mode returns before the next prompt. Older Kimi versions use the modes they advertise.
+- **Choose agent-manager as a terminal host:** use an account default or machine override on supported non-native-Windows machines. App-started sessions appear in agent-manager rows and use its private tmux server for control and attachment. The host must be installed and running.
+- **Use Herdr Core for Claude unified terminals:** select the separate `hc` runtime on macOS or Linux, with terminal attachment and control through its running core. This is distinct from the existing Herdr terminal app; start or update the core when Happier reports it unavailable or unsupported.
+- **Claude approvals follow the native prompt:** remote choices answer the active native permission screen. Workspace trust choices are offered only when the visible accept and reject entries can be identified; newer unwanted-prompt footers are recognized. External-import choices remain confirmable.
+- **Claude interrupt and replay fixes:** interrupt-and-send uses the queued prompt's native control, and app-origin prompts are recognized during native transcript replay. Execution runs that launch background agents wait for their results and Claude's final answer; a detached shell alone does not hold the answer open.
+- **Optional direct MCP delivery for Claude Code:** set `HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` on the CLI or daemon to deliver eligible HTTP/SSE MCP endpoints directly, including Happier's session-local tools server. This is off by default; endpoints that require the bridge continue using it. Organizations should review the scope of any loopback URL allowlist before enabling it.
+- **Track the correct turn:** `session send --wait` uses the sent message's turn evidence, including native Pi and Codex paths, rather than treating an unrelated idle signal as completion. Authentication failures end the wait. An older runner may not confirm a prompt handed to a Pi terminal; update that runner for the improved evidence.
+- **Recover first-input startup after reconnects:** the initial queued prompt follows the current session, retries transient admission failures and stops retrying on cancellation; startup can complete after the later admission succeeds.
+- **Codex history keeps linked dates:** native history lookup follows the bounded inherited rollout prefix when restoring timestamps.
+- **Accurate agent details:** OpenCode V2 usage recognizes the active model's identifier; ACP model changes appear in the transcript. Devin YOLO uses an advertised bypass or dangerous mode and reports when neither is available. Antigravity readiness accepts `agy.exe` on Windows. Automatic session naming ignores echoed Happier title instructions.
+
+### Updates, passes and self-hosting
+
+- **Know when an update needs a restart:** the CLI and app distinguish an installed managed CLI update from the version still running. Daemon restart checks compare the selected build, avoiding source-checkout restart loops and recognizing in-place built upgrades.
+- **Keep payloads used by live processes:** managed CLI cleanup retains versions still used by a process or open file. If file-use observation is unavailable, it retains older payloads with a warning instead of deleting them.
+- **Git diffs use a private index:** working-tree diff refreshes happen against a temporary copy, preserving the shared index and its content checks.
+- **Contributor passes are clearer:** where the optional Plans/Supporter surface is enabled, Contributor cards show their perks and a Contributors link, with a silver ring when there is no financial Supporter pass. Purchase controls link to privacy and the applicable terms; iOS uses Apple's standard EULA. This release does not enable Plans or Supporter.
+- **Preview is retired:** use Stable (recommended) or Dev for new updates. Managed preview CLI users can run `hprev self update --channel=stable` or `hprev self update --dev`; npm-installed users use `happier` with the same options. Server-runner users select `happier-server --channel stable` or `--channel dev`, preserve their server arguments and remove preview tag overrides. npm `next` stays frozen; Docker `:preview` follows the stable image from the next stable publication, while other preview artifacts remain frozen.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.28; CLI and Stack 0.2.27; server and server runner 0.2.28.
+- **New mobile build required:** native Markdown changes and the fixed runtime bump from `0.2.14-native` to `0.2.15-native` require new Android and iOS binaries. OTA targets the new runtime family; old binaries do not receive incompatible JavaScript. Availability depends on build, submission and store processing.
+- **Web and desktop rebuild:** reload the updated web app or install the updated desktop build. Update each machine's CLI/daemon for agent, host, delivery and updater fixes. New terminal hosts require the updated runner; existing hosts remain available.
+- **No new database migration in this range:** there is no schema or migration delta from stable server 0.2.27. New terminal metadata uses released wire enum values with additive host details, and extended defaults avoid older apps' closed-enum settings. Existing session and account data stay readable by those compatibility projections; live skew validation remains a release check.
+
+## Release 2026-12-02.2 - 2026-12-02
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates." }
+}
+-->
+
+The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates.
+
+- CLI (managed preview install): `hprev self update --channel=stable` or `hprev self update --dev`.
+- CLI (npm install): `happier self update --channel=stable` or `happier self update --dev`.
+- Self-hosted server runner: `happier-server --channel stable` or `happier-server --channel dev`. Restart with the chosen channel and keep your existing server arguments. Remove preview `--tag` and `--ui-tag` overrides.
+
+## Release 2026-12-01.1 - 2026-12-01
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": {
+    "message": "Fixes native Markdown table crashes; the urgent December 1 OTA fix is now part of this release. Archived sessions match the main list, and Antigravity verification can offer a Verify account button. Update the CLI for long-session permission history, Git reads and Claude pasted prompts. Where Supporter is enabled, self-hosted GitHub claims import numbered Contributor passes. App 0.2.27: OTA for 0.2.26 apps on runtime 0.2.14-native; no store build. Desktop and web rebuild."
+  },
+  "appStore": {
+    "whatsNew": "Fixes the iOS and Android crash caused by Markdown table cells containing bold, italic, a link or inline code. The fix already reached stable and preview in an urgent over-the-air update on December 1 and is now part of this release.\n\nArchived sessions now use the same rows as the main session list, including density, activity time and the Unarchive and Delete menu. Notice links are tappable. When Google supplies a verification link for an Antigravity account, Happier can offer a Verify account button; verify with Google, then resend your message. Update the CLI for the matching verification handling.\n\nLong-running sessions retire settled permission history so accumulated approvals do not repeatedly disconnect the session at the relay packet limit. Git reads skip optional index locks, and diffs no longer refresh the index. Claude pasted prompts, including text sent alongside images, keep their identity through submission and acceptance so messages do not remain stuck delivering. These fixes need the updated CLI and daemon on your machines.\n\nQueued steers can reach an Agent that supports mid-turn steering before the previous steer is accepted. The ineffective Pending queue processing setting has been removed.\n\nWhere Supporter is enabled, web and desktop users on self-hosted servers can claim a merged-PR Contributor pass through GitHub and import its number and grant date. Return to Plans & Supporter after verification; the page checks again, with a manual Check again option. Contributor codes can carry the numbered pass to another server. Plans and Supporter remain optional; this release does not turn them on. Code entry and GitHub claims are not offered by these controls on iOS or Android.\n\nSelf-hosters can choose between deleting eligible inactive sessions and removing only their server copy while keeping the session entry. Review retention settings before updating: dry-run is now off by default, and an unset start date no longer delays enforcement. S3 services without bucket policies can opt into public-read object ACLs for public files.\n\nApp 0.2.27 arrives over the air for 0.2.26 apps on runtime 0.2.14-native, with no mobile store build. Desktop and web rebuild. Server 0.2.27 requires the Contributor code migration; CLI and Stack are 0.2.26."
+  },
+  "playStore": {
+    "whatsNew": "Fixes native Markdown table crashes; the urgent December 1 OTA fix is now included. Archived sessions match the main list. Antigravity can offer Verify account. Update CLI for long-session reliability, Git reads and Claude pastes. Where Supporter is enabled, self-hosted GitHub claims import Contributor passes on web/desktop. OTA for 0.2.26 apps on runtime 0.2.14-native; no store build. Desktop/web rebuild."
+  },
+  "storyDeck": {
+    "summary": "The native Markdown crash fix is now part of this release. Archived sessions match the main list, Antigravity offers verification links, and CLI fixes improve long sessions, Git reads and Claude pastes. Self-hosted Contributor claims work where Supporter is enabled."
+  }
+}
+-->
+
+The native Markdown crash fix already delivered by the urgent December 1 update is now part of this release. Archived sessions match the main list, Antigravity verification is easier to reach, and CLI fixes keep long sessions and pasted prompts moving. Where Supporter is enabled, self-hosted GitHub claims bring back a numbered Contributor pass.
+
+### Sessions and transcripts
+
+- **Native Markdown tables no longer crash sessions:** fixes the regression introduced by #1053 in app 0.2.25, where any table cell containing bold, italic, a link or inline code could crash iOS and Android with “Cannot read property bold of undefined”. This fix already reached stable and preview through an urgent over-the-air update on December 1 and is now included here.
+- **Archived sessions use the main session-list row:** archived rows now share its density, session identity and activity time, with **Unarchive** and **Delete** in the row menu.
+- **Verify an Antigravity account from the transcript:** notice links are tappable, and Google verification links can appear as a **Verify account** button. Complete verification with Google, then resend your message. When no link is available, the notice explains where to verify. This release includes the CLI-side classification as well as the app controls.
+- **Queued steers can move together:** while an Agent supports steering during an active turn, a later queued steer can reach it before the earlier steer has been accepted. It no longer waits behind that earlier steer for acceptance.
+- **Remove a setting that did nothing:** the **Pending queue processing** / **Drain all pending messages** picker is retired. Its previous choice had no effect on delivery; existing stored settings remain readable.
+
+### CLI and source control
+
+- **Long sessions keep receiving messages:** ordinary permission decisions that have already been delivered and settled are retired from Agent state after the turn ends or the runner restarts. Session grants, outstanding requests and user-action entries are kept. This prevents accumulated approval history from growing past the relay packet limit and repeatedly disconnecting the session. A state update that still exceeds the limit reports an error instead of sending a packet that drops the connection.
+- **Git reads avoid optional index writes:** Happier skips optional Git index locks, and working-tree diffs no longer refresh the index. Required locks for Git writes still apply.
+- **Claude pasted prompts keep their identity:** submission checks and acceptance matching recognize Claude's collapsed paste markers and native image labels around pasted text. Messages containing pasted text and images no longer remain stuck delivering because the submitted prompt looks different from its echo.
+
+### Contributor and Supporter passes
+
+- **Self-hosted GitHub claims import the Contributor pass:** where Supporter is enabled, web and desktop users can verify a merged pull request through GitHub and bring the numbered Contributor pass back to their self-hosted account, preserving its number and grant date. A self-hosted web claim ends with a completion page telling you to return to Happier. Plans & Supporter checks again when you return, and offers **Check again** while the claim is pending.
+- **Contributor codes carry the pass:** code lookup now recognizes Contributor grants as well as financial Supporter grants, so importing a code can restore the numbered Contributor pass without treating it as financial support. Contributor and Supporter passes stay separate; Cloud plans stay with the Cloud account. Code entry and GitHub claims remain web and desktop controls, not iOS or Android controls.
+
+### Self-hosting
+
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts. With both flags off, the page and offers stay hidden. Existing passes can appear when either feature makes the page available; code and GitHub claim controls require Supporter enabled. This release does not turn either feature on.
+- **Session deletion and cloud-copy removal are distinct:** `HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive` permanently deletes eligible sessions and their server data, removing their list entries. `remove_cloud_copy` removes the server transcript and related data but keeps the session entry. With Direct Sessions enabled, the entry can open the machine's transcript while that copy is available and the machine is online. Both finite modes respect inactivity checks and session pins.
+- **Retention can enforce without a scheduled start:** retention remains off unless enabled. When enabled with finite policies, `HAPPIER_SERVER_RETENTION__DRY_RUN` now defaults to `false`, and an unset `HAPPIER_SERVER_RETENTION__STARTS_AT` permits enforcement on the first sweep. Set dry-run to `true` to preview removals, or set a future start date to delay session and transcript enforcement. Review these settings before updating an enabled server.
+- **Public files on S3 services without bucket policies:** set `S3_PUBLIC_READ_ACL=true` to upload public files with a `public-read` object ACL, for services such as OVHcloud Object Storage. It is off by default. Leave it off on AWS buckets with ACLs disabled, which reject the ACL.
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts. With both flags off, the in-app page and offers stay hidden. Existing passes can appear when either feature makes the page available; code and GitHub claim routes require Supporter enabled and GitHub claims need configured OAuth. This release does not turn either feature on.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.27; server 0.2.27; CLI and Stack 0.2.26.
+- **Mobile runtime stays at `0.2.14-native`:** iOS and Android apps on app 0.2.26 receive this release over the air. There is no new mobile store build. Older native runtimes need a store build compatible with `0.2.14-native` before receiving this update.
+- **Desktop and web rebuild:** update the desktop build or reload the updated web app for the app changes. Update the CLI and daemon on your machines for the permission-history, Git, Claude and Antigravity fixes.
+- **Self-hosters must apply `20261201170000_add_contributor_code` before server 0.2.27:** the migration is additive in effect. PostgreSQL relaxes `ContributorRecord.accountId` from NOT NULL and adds a nullable, unique `code`. SQLite rebuilds the table while preserving existing rows and the highest issued number in its sequence. MySQL also includes the nullable account and code changes. Existing Contributor numbers and grant dates are kept.
+- **Use the updated app and server together** for self-hosted GitHub Contributor claims and numbered code imports. Retention API responses keep the previous finite-mode label for older readers; clients requesting `retentionModes=1` can distinguish cloud-copy removal from deletion.
+
+### App contributors
+
+Thanks to [wesl-ee](https://github.com/wesl-ee) for fixing the native Markdown crash ([#1080](https://github.com/happier-dev/happier/pull/1080)).
+
+## Release 2026-11-30.1 - 2026-11-30
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": {
+    "message": "ACP replies to mid-turn messages start a new transcript row, and fresh reasoning after an answer no longer runs into earlier rows. Where Plans or Supporter is enabled, Contributor and Supporter passes have separate numbers and can appear together. Save passes as PNG or SVG on web and desktop, or share them from your phone. Wallet export needs Supporter enabled and server signing credentials. OTA for 0.2.25 apps on runtime 0.2.14-native; update the CLI and daemon for transcript fixes."
+  },
+  "appStore": {
+    "whatsNew": "Replies stay in the right place in ACP sessions. When you send a message during a running turn, the reply starts a new assistant row instead of extending the answer above your message. When an Agent starts reasoning again after answering, the next reasoning and reply form a fresh segment, including replies after subagent work. Update the CLI and daemon on your machines for these fixes.\n\nWhere the Plans or Supporter page is enabled, merged-PR contributors have a separate permanent Contributor pass. If you also support financially, both passes appear with their own numbers. Contributors keep access to pass styles, alternate app icons and the optional avatar ring; Discord linking appears where configured. The supporter wall continues to list financial supporters.\n\nKeep a copy of your pass: save PNG or SVG on web and desktop, or share a picture from iOS and Android. Contributor passes link to the Contributors page. With Supporter enabled and the server's signing credentials configured, Apple Wallet is offered on iOS and web, and Google Wallet on Android and web. Image exports do not need wallet credentials.\n\nWhere Supporter is enabled, web and desktop have a dedicated code-entry dialog for existing supporters on self-hosted servers. Eligible Happier Cloud supporters can copy their code to carry their Supporter number and perks to another server; Cloud plans stay with the Cloud account. Offer previews can show the next Supporter number when available; the number is assigned only when the grant is recorded.\n\nPlans and Supporter remain optional server features. This update does not turn them on.\n\nThis is an over-the-air update for 0.2.25 apps on runtime 0.2.14-native, with no new mobile store build. Desktop and web rebuild. Use the updated app and server together for the separate passes and wallet controls."
+  },
+  "playStore": {
+    "whatsNew": "ACP replies to mid-turn messages start a new row; fresh reasoning after an answer stays separate. Where enabled, Contributor and Supporter passes have their own numbers. Save PNG/SVG on web and desktop or share from your phone. Wallet export needs Supporter enabled and signing credentials. Plans and Supporter stay optional. OTA for 0.2.25 apps on runtime 0.2.14-native; no store build. Update CLI and daemon for transcript fixes."
+  },
+  "storyDeck": {
+    "summary": "ACP replies stay below the messages that prompted them, and fresh reasoning starts a new segment. Where enabled, Contributor and Supporter passes have separate numbers, image exports and optional wallet export."
+  }
+}
+-->
+
+ACP replies stay with the messages that prompted them, and fresh reasoning no longer merges into an earlier answer. Where Plans or Supporter is enabled, Contributor and Supporter passes now keep separate numbers, with image exports and optional wallet passes.
+
+### Sessions and transcripts
+
+- **Replies to mid-turn messages start a new row:** in ACP sessions, sending a message while the Agent is working closes the earlier assistant segment. The reply no longer extends the answer above the message that triggered it.
+- **Fresh reasoning starts a fresh segment:** when an Agent reasons again after visible reply text, Happier separates the new reasoning and following reply from the previous answer. This also covers replies after subagent work and output from execution runs. A complete reasoning snapshot for the current segment does not create an extra split.
+
+### Contributor and Supporter passes
+
+- **Contributing and supporting have separate passes:** where the Plans or Supporter page is available, a permanent merged-PR Contributor grant has its own numbered Contributor pass. If you also support financially, both passes appear together with their own numbers. Claiming a contribution no longer makes it a financial Supporter grant, and a GitHub claim can recognize both a contribution and sponsorship.
+- **Contributors keep their perks:** Contributor grants unlock pass styles, alternate app icons and the optional avatar ring. Discord linking recognizes the Contributor grant where Discord is configured. Losing a financial Supporter grant does not remove a ring still backed by a Contributor grant. The supporter wall and public credit controls remain for financial supporters; Contributor passes link to the Contributors page.
+- **Save or share your pass:** numbered Supporter and Contributor passes offer **Save PNG** and **Save SVG** on web and desktop. On iOS and Android, **Share** opens the share flow with a picture of the pass, falling back to an SVG if the picture cannot be captured. Exports follow your selected pass style and finish and do not need wallet signing credentials.
+- **Add a pass to your wallet where configured:** with Supporter enabled and the relevant server credentials configured, Apple Wallet export is offered on iOS and web, and Google Wallet on Android and web. Each export uses the signed-in account's existing Supporter or Contributor grant. An older server that does not advertise wallet support shows no wallet button.
+- **Preview a number before joining:** the Supporter offer can show the next number when it is available, with a caption identifying the card as a preview. It is not reserved: the number is assigned when the server records the grant. If the preview cannot be read, the pass keeps a blank number.
+- **Existing supporters can use a smaller code dialog:** where Supporter is enabled, web and desktop offer a dedicated code-entry dialog on self-hosted servers, so applying an existing code does not reopen the purchase sheet. Eligible Happier Cloud supporters can copy their code from the page on web and desktop to carry their Supporter number and perks to another server. Lite and Plus stay with the Cloud account. Code entry, code copying and GitHub claims are not offered by these controls on iOS or Android.
+- **GitHub sponsorship claims distinguish ended subscriptions:** an active sponsorship or a one-time sponsorship can earn the financial Supporter grant; an ended recurring sponsorship alone no longer qualifies. Merged-PR contributions are checked separately for the signed-in account.
+
+### Self-hosting
+
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts, as in the previous release. With both flags off, the in-app page and offers stay hidden. This release does not enable either feature on Happier Cloud. Existing passes and image exports can appear on the page when either feature makes it available; Supporter code and wallet routes require the Supporter flag.
+- **Wallet credentials are separate from feature flags:** Apple Wallet requires `APPLE_WALLET_PASS_TYPE_ID`, `APPLE_WALLET_TEAM_ID`, `APPLE_WALLET_SIGNER_CERT_PEM`, `APPLE_WALLET_SIGNER_KEY_PEM` and `APPLE_WALLET_WWDR_CERT_PEM`. Google Wallet requires `GOOGLE_WALLET_ISSUER_ID`, `GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_WALLET_PRIVATE_KEY_PEM`. Each provider is configured independently. With Supporter enabled, a wallet request without that provider's credentials returns HTTP 503 with `wallet_unavailable`; credentials alone do not enable the Supporter routes.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.26; server 0.2.26; CLI and Stack 0.2.25.
+- **Mobile runtime stays at `0.2.14-native`:** iOS and Android apps on app 0.2.25 receive this release over the air. There is no new mobile store build. Older native runtimes still need a store build compatible with `0.2.14-native` before receiving this update.
+- **Desktop and web rebuild:** update the desktop build or reload the updated web app for the new pass controls. Update the CLI and daemon on your machines for the ACP transcript fixes.
+- **Self-hosters must apply the additive migration before server 0.2.26:** `20261130100000_separate_contributor_record` adds a new `ContributorRecord` table and copies existing account-linked contributor grants into it, preserving their grant dates. Existing Supporter records and numbers are kept; Contributor passes receive numbers in their own sequence. PostgreSQL, MySQL and SQLite migrations are included. Keep the new table if rolling back the server.
+- **Use the updated app and server together** for separate Contributor and Supporter passes, supporter-code retrieval and wallet controls. Older servers do not advertise the new wallet availability fields. Image exports need no wallet setup.
+- **Server Docker images now include `openssl`:** both server image variants include the signing tool used for Apple Wallet passes. Installations outside those images need it available on the server to sign Apple passes.
+
+## Release 2026-11-29.2 - 2026-11-29
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": {
+    "message": "Share Pi's native terminal session with Happier by opting in, and continue the last Pi session with happier pi --continue. Choose whether Happier reads each connected service's usage; Google account status reads stay opt-in. Permission changes take effect during ACP turns, and approval cards stay actionable. Android reconnects, queued-message recovery and transcript rendering are more dependable. This update reaches 0.2.24 native apps over the air. Update the CLI and daemon for Pi, background resume and quota recovery; update the desktop build for the Quit fix."
+  },
+  "appStore": {
+    "whatsNew": "Use Pi's native terminal and Happier together: opt in under Pi's settings, then start happier pi in your terminal. Prompts and replies appear in both places, messages from Happier wait while Pi is busy, and Stop reaches the running turn. Continue the latest Pi session with happier pi --continue. Native sharing needs the updated CLI and server; connected-account and daemon launches keep the Happier Pi view.\n\nChoose whether Happier reads connected-account usage for each service. Claude and Codex reads are on by default. Gemini and Antigravity reads stay opt-in, with confirmation; pool membership also consents for those accounts. Sessions waiting on a usage limit can resume as soon as fresh quota shows recovery, including after a banked reset. Manual pool choices are honored.\n\nChange an ACP session's permission mode during a turn: Happier applies it immediately where the Agent supports it. Background and subagent work keep their starting policy, and permission cards keep Approve and Deny until the CLI resolves them. Claude can refuse a policy-denied tool and continue the turn, and scrolled native questions are recognized. Codex can warn when Use CLI settings points to a model missing from the discovered catalog.\n\nAndroid uses websocket connections by default. Interrupted scoped connections can reconnect without restarting the app. Messages admitted for delivery stay visible until reconciled, and transcript conflicts hold queued messages for you to resolve. Bold Markdown links are clickable, long table cells wrap, and the transcript selection bar stays on one row. A complete session refresh removes entries archived elsewhere.\n\nOn your machines, happier resume <session-id> --background returns after the daemon confirms the session is ready. Terminal fixes cover macOS tmux hosts after updates and Windows console focus. Desktop Quit continues after native system tasks finish.\n\nThis is an over-the-air update for 0.2.24 native apps on runtime 0.2.14-native. Update your desktop build, and update the CLI and daemon for the Agent and recovery fixes."
+  },
+  "playStore": {
+    "whatsNew": "Opt in to share Pi's native terminal with Happier; continue with happier pi --continue. Control connected-account usage reads; Google reads stay opt-in. Change ACP permissions mid-turn. Approval buttons stay until resolved. Better Android reconnects, queued messages, bold links and tables. Quota recovery wakes waiting sessions sooner. OTA for 0.2.24 native apps; update the CLI and daemon for Agent fixes, and the desktop build for Quit."
+  },
+  "storyDeck": {
+    "summary": "Pi's native terminal, shared with Happier by choice; continue your last Pi session, control account usage reads, change ACP permissions mid-turn, and recover connections and quota waits more reliably."
+  }
+}
+-->
+
+Share Pi's native terminal with Happier, continue your last Pi session, and resume sessions in the background from the CLI. You can now choose which connected services Happier reads usage from, permission changes reach running ACP turns, and sessions waiting on quota can get back to work sooner. This update also fixes Android reconnects, queued-message recovery and terminal controls after updates.
+
+### Pi
+
+- **Use Pi's native terminal with Happier:** turn on **Use Pi's native terminal** in Pi's provider settings, then start `happier pi` in your own interactive terminal. The setting is off by default and takes effect on the next launch. Pi runs one session: prompts you type in the terminal and Pi's replies appear in Happier, and prompts sent from Happier appear in the terminal. A Happier prompt sent while Pi is busy waits until the current run ends.
+- **Continue where you left off:** `happier pi --continue`, or `-c`, opens the most recent session using Pi's own directory and session settings. An explicit `--resume` takes precedence. Custom session directories, `file://` directory settings and session IDs read from the file's header are handled; if no session matches, Pi starts a new one.
+- **Stop, readiness and voice follow the real turn:** Stop reaches a run started in either place, and a Happier prompt still waiting to be sent can be withdrawn. Completed terminal turns publish readiness and ready notifications after their transcript is saved. Automatic read-aloud with the updated app follows completed replies, including terminal-started replies, and skips interrupted ones. If Pi cannot confirm cancellation while preparing a prompt, it may still start; Stop can then cancel the active run.
+- **Switching sessions in Pi keeps conversations separate:** `/new`, `/resume` and `/fork` in the terminal pause remote control of the original Happier session. Returning to the bound Pi session restores it; another session's messages are not copied into the original conversation. Reloading the bridge restores local-control state, and exiting Pi ends its Happier runner.
+- **Native mode keeps Pi's own controls:** change the model from Happier, but answer extension dialogs in the terminal. Permissions and prompt settings stay as they were when Pi started; Happier explains when a requested change needs you to quit Pi and launch again. `/clear` in Happier cannot reset the native session, and images pasted in the terminal are not mirrored. Daemon, non-interactive, hosted-terminal and connected-account launches keep the Happier Pi view. Native sharing needs the new server; an older server falls back to that view with an explanation.
+
+### Accounts and pools
+
+- **Choose which services Happier reads usage from:** **Read account usage** appears on the service's Connected services page and on its Agent's settings page. Claude subscription and Codex reads are on by default. Gemini and Antigravity reads are off by default and ask for confirmation before you enable them. Adding an account to a Google-service pool is also consent for that pool member; remove it from its pools as well as turning off the switch to stop those reads. Existing account-status choices are kept.
+- **Turning reads off stops Happier's own checks:** the switch controls background usage checks and pre-switch probes. Usage reported by the Agent during a session still appears, and pools can still switch on classified failures and session-reported usage. For Claude and Codex, turning reads off also stops those checks for pool members. Recent runtime usage avoids an extra usage request until it goes stale. Antigravity quota reads now use the installed Antigravity CLI, and repeated failing background reads pause until next use or a manual refresh.
+- **Quota recovery wakes waiting sessions sooner:** when fresh usage shows reliable headroom in the allowance that ran out, waiting sessions for that account can resume before the original reset time, including after a banked reset applied in Happier or the provider's tools. Sessions with automatic resume turned off stay stopped. Codex recovery checks also share their observations with the daemon so other waiting sessions can benefit.
+- **Manual pool choices take effect:** choosing a pool member explicitly overrides older limiter failures, and newly observed quota headroom is considered before launch. A user-requested launch can use the current member when quota cannot be confirmed; automatic launches still wait for proof. A session joining a switch another session already made restarts on the new account before continuing.
+- **Shared throttles do not churn accounts:** a rate limit switches accounts only when the provider identifies it as account-scoped. Provider-wide or workspace throttles wait and retry on the same account. Codex spending limits and OpenAI and Kimi error codes are classified more accurately, Claude reset dates work across New Year, and a bare HTTP 403 is no longer assumed to mean expired credentials.
+
+### Permissions, Claude and Codex
+
+- **Change ACP permissions during a turn:** a composer permission-mode change updates Happier's approval policy and the provider's session mode immediately, including mid-turn where supported. A provider that cannot apply it live receives it before the next prompt. Pending requests from your own turn follow the new mode; background and subagent work keep their starting policy. Pi's shared native terminal keeps its launch permissions as described above.
+- **Approval cards stay actionable:** Approve and Deny remain until the CLI resolves the request. Switching to YOLO no longer hides buttons on requests that still need your choice.
+- **Antigravity keeps the active turn intact:** steering waits while provider input is pending. A rejected steer returns to pending delivery without failing the running turn. Background work keeps the matching admitted permission policy; differing policies require an explicit choice. Command, path and edit details use the shared tool presentation.
+- **Claude can deny a tool and keep working:** a tool refused by execution-run policy no longer interrupts the whole turn. An explicit abort still stops it.
+- **Scrolled Claude questions are recognized:** native questions and permission dialogs remain controllable when Claude shows a scroll indicator above wrapped keyboard hints.
+- **Codex warns about a missing configured model:** when starting with **Use CLI settings**, Happier can warn if live discovery for the launch directory has completed and the configured model is absent from that catalog. The check does not delay launch. Choose a listed model, or update Codex on the selected machine and refresh the picker.
+- **Plan and diagram guidance has switches:** account session settings let you turn off Happier's guidance for keeping plan steps current or suggesting Mermaid diagrams when they help explain a reply.
+
+### Sessions and transcripts
+
+- **Resume in the background:** `happier resume <session-id> --background` accepts a full ID or an unambiguous prefix, asks the session's reachable daemon to resume it, and returns to your shell after the daemon confirms readiness. The session keeps running after that shell exits. Resume also accepts saved controls that have no explicit update timestamp.
+- **Admitted messages stay visible:** messages accepted for delivery remain visible until delivery is reconciled, instead of disappearing while the provider is still taking them.
+- **Conflicting queued messages wait for you:** when a queued message conflicts with an existing transcript record, the server marks it blocked once and preserves both records. Later queued items wait behind it; dismissing the blocked item lets the queue continue in order.
+- **Transcript checks are batched:** the updated server checks which of many messages already exist in one request, reducing separate requests during pending-message recovery.
+- **Refresh removes remotely archived sessions:** a complete pull-to-refresh removes entries archived elsewhere. Partial lists keep sessions from older pages.
+- **Links and tables render correctly:** links inside bold Markdown are clickable and keep their bold styling. Long URLs, paths and other unbroken values wrap inside table cells on web, including expanded tables.
+- **Selection controls stay together:** the transcript selection bar keeps its actions on one row.
+
+### Phone, desktop and your machines
+
+- **Android reconnects more reliably:** sockets use websocket-only transport by default, avoiding polling handshakes that can become stuck when Android freezes the app. Explicit transport configuration still takes precedence. Interrupted or timed-out pooled RPC connections are retired so a later attempt can reconnect; separately owned sockets keep their own cleanup.
+- **Desktop Quit finishes after native tasks:** Quit waits for native system tasks to settle, then continues the original shutdown request. You no longer need to issue Quit again after installation or cleanup finishes.
+- **tmux controls survive macOS updates:** new Happier-managed tmux hosts are scoped to the running installation executable. Recorded sessions, shared hosts and explicit sockets keep their existing socket choices. Managed socket roots are checked before use.
+- **Windows attach and resume can focus the console:** the PowerShell focus script keeps its complete multiline form, so it reaches the window lookup instead of failing to parse.
+- **`npm install -g @happier-dev/cli` now works on Linux x64:** yesterday's notes said this was fixed, but the install still failed. Transformers is now outside the published npm runtime dependencies, so installing the CLI no longer runs the failing ONNX CUDA download. Local embeddings are acquired through Happier's managed memory runtime when needed.
+
+### Website
+
+- **Meet the contributors:** the website has a Contributors page linked from Open and the footer, with public contribution statistics and GitHub links. The wide-screen header adds Philosophy and Plans links; smaller screens keep them in the footer.
+- **Anonymous supporters keep their number:** the website supporter wall shows a permanent supporter number when no public name is shared. Personal supporter rows no longer carry outbound links; company sponsorship links remain separate.
+
+### Self-hosting
+
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls the in-app Plans surface, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the in-app Supporter offer, Credits page and star/support prompts. Happier Cloud keeps both flags off for now, so this release does not introduce those offers or prompts there. Self-hosters can set either flag to `0` to hide its surface; setting it to `1` allows the configured surface. Paid Cloud plan presentation is specific to Happier Cloud.
+- **Account checkout and billing management where enabled:** with the relevant app surface enabled and Polar configured, checkout can create a session bound to the signed-in Happier account. Manage opens an account billing-portal session, falling back to the public portal for older purchases or when a session is unavailable. Configure Polar product IDs in `HAPPIER_PLANS__CONFIG` and grant the token checkout/customer-session permissions. Existing checkout links remain a fallback.
+- **Supporter controls where enabled:** the Supporter screen can show a permanent contributor edition for an eligible merged-PR contributor, let an existing supporter contribute again, and choose a public credit name or remain anonymous by number in Credits and on the supporter wall. Discord linking appears only when the server has Discord configured. The thank-you view and pass controls are refreshed; star/support asks float in the session pane's bottom-right corner. These in-app entry points stay hidden on Happier Cloud while its flags are off.
+- **Clearer Discord link diagnostics:** server logs identify the linking step Discord refused, with its HTTP status and error code. Tokens and authorization codes are not logged.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.25; server 0.2.25; CLI and Stack 0.2.24.
+- **Mobile runtime is unchanged at `0.2.14-native`:** iOS and Android native apps from app 0.2.24 can receive this release over the air. There are no native mobile changes in this source range. Older native runtimes still need the store update to reach `0.2.14-native`.
+- **Update the desktop build** for the native Quit fix, and **update the CLI and daemon on your machines** for Pi sharing, background resume, permission updates, quota recovery and terminal fixes.
+- **Self-hosters must apply two additive migrations before running server 0.2.25:** `SupporterRecord.contributor` is a non-null boolean defaulting to false, and `SupporterRecord.publicNameSource` is nullable text. Existing records are preserved. Keep these columns if rolling back the server.
+- **Mixed versions:** native Pi sharing needs the updated CLI and server; an older server keeps the RPC view. Use the updated app for native Pi automatic read-aloud. The batched transcript-recovery check needs the updated server; an older server cannot provide that recovery evidence. Older clients retain their existing paths on the new server, and the optional new account-plan fields do not require them to upgrade in lockstep. The app's account-usage switches need the updated daemon to govern its reads.
+
+### App contributors
+
+Thanks to Chad Kunde for Android socket transport and scoped RPC recovery ([#1051](https://github.com/happier-dev/happier/pull/1051)); Berat Gül for clickable links inside bold Markdown ([#1053](https://github.com/happier-dev/happier/pull/1053)), with Airidas Brikas for table wrapping; and Vsxbamboo for the desktop Quit fix.
+
+### CLI contributors
+
+Thanks to Xingjian Du for native Pi terminal sharing and `happier pi --continue` ([#1021](https://github.com/happier-dev/happier/pull/1021)); Eli Bosley for the configured-model warning in Codex ([#1014](https://github.com/happier-dev/happier/pull/1014)); Dax Liniere for resuming waiting sessions when quota recovers ([#1046](https://github.com/happier-dev/happier/pull/1046)); theperfectbean for keeping Claude turns running after a policy-denied tool ([#1055](https://github.com/happier-dev/happier/pull/1055)); PoToMasz for background resume and Windows console focus; and Takashi Saito for macOS tmux host scoping.
+
+## Release 2026-11-28.1 - 2026-11-28
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Export a session, your selection or all your sessions as Markdown or JSON, and keep Claude transcripts on a machine with Local history. Antigravity now runs on its own CLI with one sign-in, steering, question forms, Build and Plan, and clear quota and verification messages. Account pools wait for the turn to end before switching agents that cannot switch mid-turn. Analytics wait for your account setting, and crash reports leave out server addresses, file paths and IDs. Cmd/Ctrl+K opens the command palette while you type. Install the new native app from the store to get this release, and update the CLI and daemon on your machines." },
+  "appStore": { "whatsNew": "Export your conversations: save the open session, the messages you selected, or all your sessions as Markdown or JSON. Everything is decrypted and written on your device, and a full export is zipped with one file per session. Choose the Night app icon under Settings > Appearance > App icon. Keep Claude transcripts on a machine for as long as you like from Settings > Sessions > Local history. Antigravity sessions now use the Antigravity CLI's own sign-in, accept steering while they run, show question forms as cards, offer Build and Plan, and explain quota limits and account verification with a link. Choose which account to use when you continue a session with another Agent. Account pools wait for the turn to end before switching Antigravity, OpenCode and Pi, and sessions stay on their pool when you move them. Notification actions clear the right notification and keep unanswered questions open. Cmd/Ctrl+K opens the command palette while you type, and icon-only sidebar buttons show tooltips on desktop. Analytics now wait for your account setting, and crash reports leave out server addresses, file paths and IDs. This is a native update. Update the CLI and daemon on your machines for the Agent and recovery fixes." },
+  "playStore": { "whatsNew": "Export a session, your selection or all your sessions as Markdown or JSON. Choose the Night app icon in Appearance. Antigravity uses its own CLI sign-in and supports steering and question forms. Pools switch Antigravity, OpenCode and Pi at turn end. Notification actions keep unanswered questions open. Analytics wait for your setting, and crash reports leave out addresses, paths and IDs. Install this native update; update the CLI on your machines too." },
+  "storyDeck": { "summary": "Export conversations as Markdown or JSON, a Night app icon, Claude local history control, Antigravity on its own CLI with steering and question forms, gentler pool switching, and quieter analytics." }
+}
+-->
+
+Export your conversations, keep Claude transcripts on a machine for as long as you choose, and pick a Night app icon. Antigravity now runs on its own CLI with a single sign-in, steering, question forms and clear quota and verification messages. Account pools switch more gently, recovery after a daemon restart is more dependable, and the apps send less analytics and strip identifying details from crash reports before they leave your device.
+
+### Sessions and transcripts
+
+- **Export transcripts:** export the open session from its menu, the messages you selected in the transcript, or all your sessions from **Settings → Account → Export everything**. Choose Markdown, one heading per message, or JSON with every message, tool call and timestamp, and optionally include subagent transcripts. A full export is saved as a zip with one file per session. Transcripts are decrypted and written on your device.
+- **Open the command palette while typing:** Cmd/Ctrl+K now works everywhere, including in the composer and on the web. Alt+K still works on the web outside text fields, and custom palette shortcuts also work while you type.
+- **Scroll subagent transcripts on the web:** scrolling up in the details panel no longer snaps back to the bottom.
+- **Hidden transcripts stay stable:** a transcript that updates while it is hidden keeps its row sizes instead of re-laying out the list in a loop.
+- **Pending messages go out when the Agent is idle:** a pending message deferred because the runner could not yet tell whether the Agent was busy is retried as soon as the runner confirms it is idle.
+- **Turn state survives a daemon restart:** a late session update can no longer mark a finished turn as running, or clear a running one, before the daemon reattaches.
+
+### Claude
+
+- **Happier sessions appear in Claude Code:** **Show sessions in Claude Code** is now on unless you turned it off. New Claude launches use Happier attribution, so their sessions can appear in Claude Code's history, including its VS Code extension. Turn the switch off in Claude settings before starting a session to keep Claude's default attribution.
+- **Keep Claude transcripts on a machine:** **Settings → Sessions → Local history** shows each machine's Claude cleanup period. Choose **Never** to set it to 36,500 days, which can use more disk space. In the Direct sessions browser, **Keep this local session** extends a transcript's life by the current cleanup period, and Local history lists kept transcripts that are due for cleanup so you can keep them again. A managed retention policy makes the control read-only. Needs the updated daemon.
+- **Longer retention wins for shared transcript folders:** when a connected-account profile has its own Claude settings but shares the machine's transcript folder, the launch keeps the longer of the configured cleanup periods.
+- **Model discovery works with a Claude Code gateway sign-in:** when Claude Code is signed in to a Cloud gateway with `/login`, the model picker lists the models that gateway offers, and that sign-in takes precedence over an older saved Claude.ai login. Requests go directly to the gateway over HTTPS and require the certificate Claude Code pinned at sign-in. If the sign-in has expired, the built-in model list is shown until Claude Code refreshes it.
+- **Resume Claude sessions with very large transcripts:** transcripts are checked one record at a time, so resuming works even when the file is too large to read at once.
+- **Terminal drafts send reliably:** in Claude's terminal composer, prompts that begin with a number and a dot (such as “1.1.5 is released”), drafts with a blank first line, quoted prompts and drafts containing a titled rule are recognized as your draft and submitted, instead of being mistaken for a terminal choice or left unsent.
+- **Pasted attachments reach Claude:** pasted files and images resolve from the session's workspace and their upload record, including attachments whose names span several lines.
+
+### Codex
+
+- **Conversations copied from another machine load and resume:** when a Codex thread's saved history points at a file on another machine, such as a conversation imported from Codex Desktop on Windows, its transcript loads from the local copy and Resume first points Codex's record at the local file.
+- **Compressed Codex history appears in Direct sessions:** Codex conversations stored in Codex's compressed format are listed with their titles and can be read, on machines whose CLI runtime can decompress that format.
+
+### Antigravity
+
+- **One sign-in:** every Antigravity session now runs on the ACP server built into the `agy` CLI, using your Antigravity CLI login. Happier no longer installs a separate ACP server, so there is no second sign-in, and the login flow works over SSH by pasting the code. Sessions need Antigravity CLI 1.5.0 or newer; connected accounts need 1.5.16 or newer, and Happier asks you to run `agy update` before starting one on an older CLI. Conversations started with earlier Happier releases still resume.
+- **Steer and answer questions:** messages sent while Antigravity works steer the running turn, which stays open until the steer is answered, and the steer is marked delivered as soon as Antigravity takes it. Question forms appear as question cards, including a free-text Other answer, and image input is supported.
+- **Build and Plan:** the mode picker offers **Build** and **Plan**, and the permission picker chooses Antigravity's approval level. Happier's Auto and YOLO permissions use Antigravity's Auto mode when the session offers it, otherwise Accept edits. Devin and FX no longer show a mode picker because all their modes are approval levels; CodeBuddy keeps Plan.
+- **Sub-agent work stays under its card:** sub-agent tool calls appear under the sub-agent card instead of splitting the main reply, and their permission requests still reach you.
+- **Clear limits and account problems:** an “Individual quota reached” reply ends the turn as a usage limit with its reset time, so a pool can move to another account. An account Google must verify fails the turn and posts Google's verification link. Invalid API keys, an empty prepaid balance and Terms of Service blocks are reported as such.
+- **New accounts work in pools:** refreshing quota completes the same setup Antigravity performs on first use for a never-used account, then reads its quota; an account that still needs verification says so. Accounts whose quota cannot be read yet show it as unknown instead of failing the pool.
+- **Update Antigravity from Happier:** `agy` appears in the Updates list with `agy update`, like Claude and Codex.
+- **Switch from your own login to a pool:** moving an Antigravity session from the machine's login to a pooled account prepares that account first, so the switch no longer fails as isolated.
+
+### Accounts and pools
+
+- **Switches wait for the turn to end where needed:** an automatic soft-threshold switch for Antigravity, OpenCode and Pi now waits until the current turn ends instead of interrupting a long turn after 60 seconds. Claude and Codex still switch mid-turn. The pool's soft-threshold setting explains which Agents switch at turn end.
+- **Refreshed tokens no longer restart sessions:** a token refresh for the account a session already uses no longer restarts that session.
+- **No credential retry loops:** a refreshed credential that needs a session restart no longer makes the machine retry its sync every few seconds, and an execution run's credentials are no longer pushed to the session hosting it.
+- **Sessions stay on their pool:** moving a session onto a pool while it resumes keeps the pool binding, and usage-limit recovery switches within the pool.
+- **Choose the account when continuing with another Agent:** the account chip in the continuation composer is now a picker, so you can pick a working account before pressing Continue instead of always using that Agent's default. The choice is checked before the current session stops; an account the Agent cannot use, or one that no longer exists, is refused with nothing changed. Needs the updated CLI.
+- **Joined pool switches finish on the new account:** when an Antigravity session joins a pool switch another session already made, it restarts on the new account and then continues, instead of stopping with nothing delivered.
+- **Move a session that has no conversation yet:** after a switch to another Agent fails to start, the session can move to another account and start fresh there.
+- **Missing account profiles are named:** a session or default that points at a deleted connected-account profile reports the profile as missing, with a shortcut to connected accounts, instead of asking you to reconnect it. Switching to Claude no longer binds a session to such a profile.
+
+### Sessions on your machines
+
+- **One out-of-memory kill no longer ends a Linux session:** when the kernel kills one heavy process, such as a tool command, only that process fails and the Agent keeps running. An Agent process that exits on its own is reported as “Provider process exited.”
+- **Stop and Resume after a daemon restart:** terminal attachments from before the restart can be stopped and retired using the runner records the daemon kept. On Windows the recorded runner must match. Resume stays blocked while the runner's exit cannot be verified.
+- **Stopping Antigravity and Kimi is quicker:** Stop cancels the running prompt without reopening and replaying the provider session.
+- **`npm install -g @happier-dev/cli` works on Linux x64 again:** the local embeddings package is now optional, so its failing download no longer aborts the install. Memory search falls back to Happier's signed memory runtime.
+
+### Phone, desktop and web
+
+- **Notification actions settle correctly:** approving from a notification clears that notification right away, even when the app was not running, and leaves newer notifications in place. An approval without answers no longer settles a question; it stays open for an answer or a denial.
+- **Choose an app icon:** **Settings → Appearance → App icon** switches between the Default and Night icons on iOS and Android with the new native app, and in the desktop app.
+- **Tooltips for icon-only buttons:** sidebar buttons that show only an icon have tooltips on web and desktop, and keyboard focus skips controls that are not meant to be focused.
+- **Reset a session color:** appearance menus show a labelled **Reset color** action.
+- **Readable loading label:** the memory search loading label follows the theme's text color.
+
+### Privacy
+
+- **Analytics wait for your setting:** the app starts every launch with analytics off and sends nothing until it has read your account's analytics setting. If you turned analytics off, nothing is sent; another account signing in stays off until its own setting applies. The app no longer sends app-open events, which included the link the app was opened with, no longer loads feature flags at startup, and no longer reports navigation or layout state as settings. Screen events carry only the screen name and create no person profile, settings are re-sent at most once a day, and repeated source-control status failures are reported at most once a day.
+- **Development and preview builds send no analytics** to the production project.
+- **Crash reports leave out identifying details:** query strings and fragments are removed from every address, the address and path of any server other than happier.dev is removed (including self-hosted, local and LAN servers), absolute file paths are removed, and Machine, Session, Account and Server IDs are blanked. New-session error reports no longer attach the machine, folder or worktree.
+- **Accurate privacy footer:** Settings now says that analytics and crash reports are anonymous and that either can be turned off there.
+- **Updated privacy policy and terms:** the privacy policy now describes what Happier Cloud and the apps collect, including encrypted content, metadata, analytics, crash reports and push notifications.
+
+### Self-hosting
+
+- **Anonymous daily heartbeat:** a self-hosted server now sends one `instance_heartbeat` event to PostHog EU shortly after startup and then every 24 hours, from the process that runs background jobs. It contains a random instance ID, the server version and flavor, the database provider, and the operating system and architecture: no accounts, hostnames, URLs, IP addresses or content. It is on by default; set `HAPPIER_INSTANCE_PING=0` or `DO_NOT_TRACK=1` to turn it off. The server logs one startup line saying so. Local Stack development servers do not send it.
+- **Web app analytics are yours to configure:** the web app image sends no analytics or error reports by default. Set `HAPPIER_WEBAPP_POSTHOG_KEY`, `HAPPIER_WEBAPP_POSTHOG_HOST`, `HAPPIER_WEBAPP_SENTRY_DSN` and `HAPPIER_WEBAPP_SENTRY_ENVIRONMENT` at container start to report to your own projects.
+- **Retention now previews by default. Action required if you rely on retention deleting data:** `HAPPIER_SERVER_RETENTION__DRY_RUN` now defaults to `1`, so an enabled retention policy only reports what it would remove. To keep removing data, set `HAPPIER_SERVER_RETENTION__DRY_RUN=0`; session, message and subagent transcript rules also wait for `HAPPIER_SERVER_RETENTION__STARTS_AT`. Session retention now removes the server transcript of an idle session and keeps its entry instead of deleting the whole session, and pinned sessions are kept.
+- **Voice access no longer depends on a separate entitlement:** a server with ElevenLabs configured issues voice sessions to every signed-in account, limited only by `VOICE_FREE_MINUTES_PER_MONTH` and `VOICE_FREE_SESSIONS_PER_MONTH` (unset means no limit). Set them to bound your ElevenLabs costs.
+- **OAuth callback details stay out of logs:** server logs and error reports no longer record OAuth callback query strings.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.24; CLI, server and Stack 0.2.23.
+- **Install the new native app on iOS and Android.** The runtime changes from `0.2.13-native` to `0.2.14-native`; an OTA update for the new runtime does not update older native builds.
+- **Update the CLI and daemon on your machines** for the Antigravity, Claude, Codex, pool and recovery fixes and for Local history. Antigravity connected accounts need Antigravity CLI 1.5.16 or newer.
+- **Self-hosters must apply the server migrations before running the new server.** Six additive migrations add new columns to accounts and sessions and one new table; existing rows are unchanged. Keep them if you roll the server back. Review the retention, voice and heartbeat notes above before upgrading.
+- **Mixed versions:** an updated app works with an older server, including export. Local history asks you to update the daemon until the machine runs the new CLI, and choosing an account when continuing with another Agent needs the new CLI on that machine. Older apps keep working with the new server.
+
+### App contributors
+
+Thanks to Dax Liniere for choosing the account when continuing with another Agent, notification action settlement, sidebar tooltips, the Reset color action and the themed memory search loading label; and Eric Poulin for keeping transcript row sizes while hidden.
+
+### CLI contributors
+
+Thanks to Interfish for running Antigravity sessions on the `agy` CLI's ACP server; Aron Gates for discovering Claude models through a Claude Code gateway sign-in; Atul Tameshwari for submitting Claude terminal drafts that start with a number, with Takashi Saito and clemenssautter-ai; Dax Liniere for continuing with a chosen account, loading and resuming Codex conversations copied from another machine, resolving pasted Claude attachments, the missing-profile diagnostic, moving sessions without a conversation to another account and ending the credential refresh retry loop; and monikermissing for resuming large Claude transcripts and recovering terminal attachments after a daemon restart.
+
+## Release 2026-11-25.1 - 2026-11-25
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Take a photo to attach to a session, keep drafts and folders in order, and see current account usage and reset countdowns. Fixes cover Claude model changes, permissions and duplicate messages; session recovery and stopping; file editing; and reading replies aloud. Android notification actions need the new app, server and CLI. Install the new native app for this release, including the iOS 16 and 17 startup fix." },
+  "appStore": { "whatsNew": "Take a photo from the attachment menu in a new or existing session. Drafts show their own launch progress and explain save errors. Sessions started in a folder stay there, dragging preserves other groups, and imported conversations keep their original dates when the machine and server are updated. Account usage shows current readings and live reset countdowns. Permission buttons stay reachable on long requests, menus fit above the keyboard, and the new-session wizard scrolls clear of the composer. Claude keeps model changes, follows live permission changes and avoids duplicate or generated-context messages in the conversation. File editing keeps your keystrokes and shows saved content when you leave the editor. Markdown tables retain inline formatting and aligned columns, OpenCode groups consecutive thoughts, and reading replies aloud can begin after the first sentence. Your language choice survives restart and sync. This native update also fixes startup on iOS 16 and 17. Update the CLI and daemon on your machines for the Agent and recovery fixes." },
+  "playStore": { "whatsNew": "Take photos to attach to sessions. Fixes improve drafts, folders, account usage countdowns, permission cards, file editing and read-aloud. Android permission and question notifications now show action buttons with the new app, server and CLI. Claude fixes cover model changes, permissions and duplicate messages. Install this native update; update your machines too." }
+}
+-->
+
+Take a photo straight into a session, keep drafts and folders in order, and see current account usage with live reset countdowns. This release fixes Claude model changes, permissions and transcript duplication, makes session recovery and stopping more dependable, and improves file editing, tables and reading replies aloud.
+
+### Starting and sending
+
+- **Take a photo to attach:** the attachment menu on iOS and Android can open the camera in both new and existing sessions. If camera access is denied, the app explains what needs permission.
+- **See each draft start:** a draft's own row shows its background launch progress and any launch failure, without moving its trailing controls while the launch settles.
+- **Understand draft save errors:** open the Error badge to see whether the problem is local storage or encryption. The explanation stays open, follows the selected badge and updates when draft persistence changes.
+- **Choose what Send does while the Agent works:** one setting chooses Steer, Queue or Interrupt, with the supported behavior applied to the current Agent. Clear composer is hidden when the session is inactive.
+- **Keep the running Agent recognizable:** when you arm a different Agent for the next message, the picker still identifies the Agent running the current session.
+- **Pending messages settle cleanly:** a locally sent message is reconciled with the conversation when its pending state clears, instead of lingering as an extra entry.
+
+### Sessions and folders
+
+- **New session in folder keeps its folder:** sessions started from a folder are filed into that folder when the machine and workspace match, including launches from saved drafts.
+- **Reorder without disturbing other groups:** moving a session preserves ordering outside its group, pinned rows keep the right indentation, and a new drag refreshes its drop geometry.
+- **Find and recognize your projects:** custom names and colors appear on project groups without a directory path, work with collapse and search, and session IDs are searchable. Visible rows refresh when their session details change.
+- **Imported sessions keep their original dates:** importing a native conversation can preserve its original creation and update times instead of making old work look new. Update the CLI and server for this change.
+- **See why an approved request failed:** approval details and Activity show the execution failure reason.
+- **Agent-requested launches have an explicit limit:** an approval in the app cannot start a session requested by another Agent when it cannot apply that request's permission policy. It reports the failure; start the session manually instead.
+- **Stop reaches the session runner:** stopping a session tracks the reported runner's exit, including Windows terminal attachments, rather than relying on a launcher process. Terminal hangup also retires the runner on supported platforms.
+- **Reconnect and replay preserve the conversation:** completed streamed replies can be replayed after reconnect, and turns removed by rollback stay out of replay and fork context. A late completion from an older turn no longer replaces the session's latest turn.
+- **Failed turns stay failed:** invalid diagnostic details no longer prevent the terminal failure state from being saved, and old failed turns are no longer replayed from quarantined records.
+
+### Accounts and usage limits
+
+- **Current usage and reset countdowns:** account screens and the composer use the current reading for the selected account. Rings show remaining capacity, reset labels count down while visible, and hovering a badge does not change its size.
+- **Recover when quota returns:** Claude retains usage-window evidence through request failures, and recovery waits for the provider's reset evidence rather than guessing from a fallback time. Recovery keeps retrying while the turn or account-pool state catches up.
+- **A selected reset can take effect immediately:** recovery can redeem a reset before the account inventory has finished loading. Automatic recovery checks for sessions using the same native provider are staggered instead of all starting together.
+- **Clearer connected-account failures:** connection and OAuth errors explain network failures instead of only showing “Failed to fetch.” One-use authorization writes are not blindly replayed.
+
+### Claude
+
+- **Model changes stick:** a model selected after startup applies to Claude, and the chosen model is retained through local, offline and fast startup. It stays separate from reusable launch arguments, and model choices are published when the server connection attaches.
+- **Live permission changes apply within the turn:** switching permission mode no longer lets an earlier prompt snapshot override your new choice.
+- **Answer native questions and permissions reliably:** Claude's terminal reader recognizes scrolled prompts and question review screens that have no extra confirmation prose, and prefers a newer prompt over an older scrolled composer.
+- **Cleaner conversations:** prompts sent through the terminal are matched before their echoes arrive, generated context stays out of user messages, and the coding instructions are appended once. Local sessions publish their identity when the native transcript appears, and Direct sessions are identified from startup.
+- **Cleaner terminal output:** terminal character-set controls no longer appear as stray text, and the Python terminal relay honors the configured terminal name.
+
+### Reading and editing
+
+- **Tables keep their formatting:** inline links, code and emphasis render inside table cells, and streamed rows stay aligned to the same column grid.
+- **Refresh the whole open file tree:** refreshing updates every expanded directory, including nested folders.
+- **Saved files show the saved content:** leaving edit mode waits for the file refresh, so the viewer does not briefly show the old text. Typing and Escape inside the code editor stay with the editor instead of going to the session composer.
+- **Read replies aloud sooner:** supported buffered speech providers can begin after the first sentence rather than waiting for the whole message to be synthesized. Stop also cancels an in-progress audio download.
+- **Clearer tool entries:** Skill headers name the invoked skill, and consecutive OpenCode thoughts appear together in one Thinking entry. Root-session OpenCode V2 tool calls appear in the transcript.
+
+### Phone and desktop
+
+- **Android notifications show their actions:** permission and question requests use app-rendered action buttons when the new Android app, server and CLI are all installed. Devices without the new native support keep the existing notification delivery path.
+- **Permission decisions stay reachable:** long request details scroll inside their card while approval controls remain available.
+- **Menus fit where you open them:** native popovers account for an already-open keyboard; web popovers avoid clipping in nested dialogs and do not accidentally activate the row behind them.
+- **More room around the composer:** the new-session wizard scrolls clear of the input, composer icons are centered, and sidebar and overlay-panel resize handles are easier to reach on web and desktop.
+- **Your language choice survives restart and sync,** including accounts that use plaintext storage.
+- **iOS 16 and 17 can start again:** the new native build includes the startup dependency fix.
+- **Useful session diagnostics:** copied session debug information now includes the session name as well as its ID.
+
+### CLI and self-hosting
+
+- **Start-only titles stay start-only:** when an Agent may set only the initial session title, later title writes are refused. Manual renaming remains available, and ambiguous session-title requests retain their candidate session IDs in the error.
+- **Share selected machine environment variables:** set `HAPPIER_SESSION_FORWARD_ENV` to a comma-separated list of names in the daemon's environment. New sessions inherit those values; explicit Profile and session values take precedence. Restart the daemon after changing its environment.
+- **Reuse the machine's tool caches:** sessions inherit a configured Playwright browser cache, and tmux launches use the current cache environment. Claude also keeps the Linux user-session D-Bus address when supplied.
+- **Linux sessions use systemd-owned scopes** when the user service manager is available, rather than moving themselves between control groups.
+- **Herdr control works with Windows named pipes,** including case variations. Recorded Herdr panes can be stopped without first locating the Herdr executable. Windows CLI updates still require the manual update path.
+- **Managed CLI installs are recognized through their home-bin shortcuts,** so update diagnostics report the installation that owns the running CLI.
+- **Remote MCP connections can go direct:** ACP Agents that advertise HTTP or SSE support can connect directly to eligible managed endpoints. Endpoints with authentication, configured headers or environment, or credential/query/fragment-bearing URLs keep the stdio bridge; unsupported transports do too.
+- **Temporary MCP configuration is removed on normal process exit.**
+- **Clearer self-hosted diagnostics:** the server's version response includes its package version. Failed Account Settings refreshes back off instead of starting another refresh for every CLI operation, and session runners request updates for their own session to reduce unrelated event traffic.
+- **Current OpenCode install instructions:** the website uses the `@opencode/cli` package name.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.23; CLI, server and Stack 0.2.22.
+- **Install the new native app on iOS and Android.** The runtime changes from `0.2.12-native` to `0.2.13-native`; an OTA update for the new runtime does not update older native builds. The Android notification actions and iOS startup fix require the new native build.
+- **Update the CLI and daemon on your machines** for the Agent, recovery, environment and runner fixes. Windows users must use the manual CLI update instructions.
+- **Self-hosters must apply the server migration before running the new server.** It adds a push-token capability column with a default of false for existing devices. Android's updated action delivery needs the new native app, server and CLI together; an older participant uses the existing notification path. Keep the added column if rolling the server back.
+
+### App contributors
+
+Thanks to silas for filing new sessions into their folder; Dax Liniere for session dragging, account-aware usage display, imported session dates, connected-account error messages and OpenCode thought grouping; and Serge De Coster for starting read-aloud after the first sentence.
+
+### CLI contributors
+
+Thanks to Dax Liniere for Claude usage-window evidence, start-only title enforcement and staggering native-provider recovery checks; Denis Joubert for Windows Herdr named-pipe support; and sergedc for Claude model selection fixes.
+
+## Release 2026-11-16.1 - 2026-11-16
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Start several sessions back to back without leaving New Session, keep typing after you send, and get browser notifications when an Agent finishes or needs you. Claude and Codex accounts can keep going on credits and extra usage, Claude history retention is now a setting, Markdown tables are readable on every screen, and long sessions load and update faster. Plus many fixes for Claude, Codex, OpenCode, session cleanup, the keyboard and self-hosting. Install the new app from the store to get this release." },
+  "appStore": { "whatsNew": "Start several sessions back to back: send, stay on New Session and start the next one while the first spins up. Keep typing after you send, and swipe the composer to reuse earlier messages. Read Markdown tables comfortably, open them full screen and copy them as CSV. Claude and Codex accounts can keep going on credits and extra usage once included quota runs out, and Claude history retention is now a setting. Long sessions load and update faster. Plus fixes for Claude questions, Codex history and reviews, the keyboard, session deletion and Back." },
+  "playStore": { "whatsNew": "Start sessions back to back, keep typing after you send and swipe through earlier messages. Swipe wide code, diffs and tables sideways, read tables full screen, and connect to self-hosted servers that use your own certificate authority. Accounts can keep going on credits, and long sessions are faster. Plus fixes for Back, the keyboard and session deletion." },
+  "storyDeck": { "summary": "Start sessions back to back, type anywhere to write, browser and Windows notifications, readable tables, credits after included quota, and Claude history retention." }
+}
+-->
+
+Start sessions back to back, type anywhere to write, and hear from your Agents in the browser and on Windows. Accounts keep going on credits once included quota runs out, long conversations are easier to read, and a long list of Claude, Codex and self-hosting fixes makes everyday work more dependable.
+
+### Starting and sending
+
+- **Start sessions back to back:** send from New Session and stay there to start the next one while the first spins up in the background. A "Session started · Open" notice takes you to it. Prefer to jump straight in? Pick that in Settings, or flip it for one message by holding Send, using the send menu or pressing Mod+Shift+Enter.
+- **Keep typing after you send:** the composer can stay focused after sending, so you can follow up right away. Turn it on from the composer or your device settings; it is on by default with a hardware keyboard.
+- **Reuse earlier messages:** on iOS and Android, swipe the composer to step through what you sent before.
+- **No more empty drafts:** opening New Session and leaving without typing no longer saves a draft.
+- **Type anywhere to write:** on web and desktop, start typing outside a text field and your keystrokes go straight into the session's composer, first character included. Shortcuts, editors and dialogs keep their keys, and you can turn it off in device settings.
+
+### Notifications
+
+- **Notifications in the browser:** get a system notification when a turn finishes or an Agent needs a permission or an answer. Turn on Device notifications to allow them; clicking one opens the session. Notifications keep working while Happier is visible in its own window, but hidden tabs pause.
+- **Quieter when you are already looking:** web and desktop stay silent for the session you are viewing, and Silent and Off apply to your other sessions.
+- **Click a Windows notification to open its session:** Happier comes to the front and opens the session the notification was about.
+
+### Reading conversations
+
+- **Readable Markdown tables:** tables wrap to fit the screen, open in a full-screen viewer with pinned headers, and copy as Markdown or CSV.
+- **Open linked files anywhere:** files an Agent links to outside the workspace now open, including links to a specific line. Editing and Git actions still stay inside the workspace.
+- **Smoother switching between long conversations:** revisiting a long session loads faster, and transcript navigation and message actions do less work up front.
+- **Lighter tool groups and clearer themes:** tool groups use a lighter look by default (the card style is still in Settings), and prompts and secondary text stand out better in every theme.
+- **Worktrees grouped by repository:** sessions in linked Git worktrees now sit under their repository in the session list.
+- **Faster long sessions:** live updates are applied once per frame and long transcripts no longer slow down as they grow, especially on web.
+- **Read replies aloud:** with Voice set up, any message has a Read aloud button. Speaking to your Agent takes over from a readout, and Stop stays reachable while you move around the app.
+- **Subagents stay visible:** subagent progress and their nested tool updates keep showing through to the end.
+
+### Sessions
+
+- **Deleted sessions stay gone:** sessions that were deleted or that you can no longer access disappear from the app and no longer come back after a refresh.
+- **Honest stop results:** stopping a session whose process is already gone only says "already stopped" once the server confirms it.
+- **Right sender on every message:** messages sent by another Agent keep their sender through approvals, steering and edits to queued messages.
+- **Steering wakes stopped sessions:** steering a stopped session starts it again, and queued work resumes on a machine that replaced the original one.
+- **Clean account switches:** signing into another account on the same server clears the previous account's sessions, machines and organization data.
+- **Long turns survive daemon updates:** a turn that is still running is no longer treated as idle when the daemon refreshes.
+- **Permission answers are not lost:** if an answer can't be delivered, it is kept so you can retry instead of disappearing.
+- **Session modes carry over:** continuing a session with another Agent no longer invents a mode you didn't choose.
+
+### Phone and desktop
+
+- **Swipe sideways on Android:** scroll wide code blocks, diffs and tables horizontally without the page scrolling instead.
+- **Back closes dialogs first on Android,** and closing a dialog puts the composer back above the keyboard.
+- **Steadier keyboard:** scrolling a multiline input no longer pops the keyboard back up, profile environment fields stay visible above it, and typing with a Japanese or Chinese keyboard on the web no longer makes the composer jump.
+- **Menus and hints that fit:** long dropdowns use the full window height, keyboard hints only appear with a hardware keyboard, and question actions fit on narrow screens.
+- **Clean desktop uninstall:** uninstalling the desktop app removes the CLI, background service and PATH entries it installed, and leaves anything you installed yourself. It warns you first, since stopping the service can interrupt running sessions.
+- **Your own certificate authority on Android:** connect to self-hosted servers that use a certificate authority installed on your device, with full certificate and hostname checks.
+- **Desktop pet stays out of the way:** it no longer keeps stealing focus, and Windows no longer tries unsupported taskbar badge commands.
+- **The desktop app remembers where you left it:** window size and position are kept between launches on Windows and Linux.
+- **Clearer usage rings:** choose which number sits in the centre of the usage ring, and selected options now show a visible dot in every theme.
+- **Steadier session reordering:** dragging sessions to reorder them lands where the indicator shows.
+
+### Claude
+
+- **Choose how long Claude keeps local history:** set it once in Claude settings and every connected machine applies it, with a status for each machine. Your Happier transcripts are not affected.
+- **API key helpers work for model discovery:** Claude models load when you use an `apiKeyHelper`, including gateway setups.
+- **Answers that stick:** your answers to Claude's questions survive screen redraws and slow confirmations, and Japanese text, emoji and pasted tabs are read correctly in the terminal.
+- **`/clear` no longer blocks the queue:** local Claude commands finish their turn so your queued messages go out, and prompts stay visible after you take over a session.
+
+### Accounts and usage limits
+
+- **Keep going on credits:** when included quota runs out, accounts can continue on Codex credits or Claude extra usage. Balances show on accounts and pools, and accounts with included quota or a free reset are still used first.
+- **See your Claude plan:** Claude accounts show their subscription plan and whether it is active.
+- **Account switching that recovers:** after a usage limit, switching to another account carries on through server hiccups and retries, and the Agent gets the "continue" prompt instead of sitting stuck. If the recovery stops, you get a Retry button.
+- **Pick who handles Claude's usage-limit wait:** Claude account pools can use Claude's built-in wait or let Happier switch accounts, which is the default.
+- **Quota stays visible:** the last known usage stays on screen when a background refresh fails.
+- **Better accounts come back first:** when a higher-priority account in a pool has quota again, Happier switches back to it.
+- **One subscription status everywhere:** the composer's usage badge and the account screen now show the same subscription status.
+
+### Codex, OpenCode and other Agents
+
+- **Codex history that holds up:** resume compressed Codex sessions, and keep text, images, audio, file references and tool records when history is reloaded.
+- **Cleaner Codex reviews:** review findings come through intact and are no longer confused with quoted examples. Answered questions offer Dismiss instead of a Submit button that does nothing.
+- **OpenCode installs and reconnects:** the current OpenCode CLI is installed and detected correctly, and a managed server is reused with its saved credentials and stays attached after a reset.
+- **ACP Agents can work outside the repo:** Agents connected over ACP can read files outside the workspace as you, and write there after the usual permission prompt. They could already reach those files through their shell, so blocking them only caused failed tool calls.
+
+### Reliability
+
+- **No more forever-busy sessions:** an Agent that exits while its terminal stays open now shows as failed instead of looking busy forever.
+- **Smoother daemon restarts:** the daemon stays ready while it restarts, waits properly between retries instead of waking constantly, and skips unchanged updates.
+- **Your files are safe across updates:** settings, profiles and queued messages that an update cannot read are kept instead of discarded, and one rejected message no longer stops an offline replay.
+- **Windows launches that just work:** tools such as Docker get the system variables they need, the runtime starts directly, and tmux commands no longer flash console windows.
+- **Huge repositories no longer drop the connection:** Git status for a working tree with very large untracked output is trimmed instead of disconnecting the machine.
+- **Logs stay small:** log files are capped by size, with an overall budget of 1 GiB per install, instead of growing for as long as the daemon runs.
+- **Safer Windows updates:** updating the CLI from inside a Happier session on Windows is refused before anything is changed, so it can't stop the session running it. Process detection on Windows is faster and more reliable, and managed Agent installs keep working after they move into place.
+
+### Self-hosting
+
+- **Healthy servers stay healthy:** a slow database read no longer fails the server's health check, and PostgreSQL write conflicts retry with staggered delays (tune with `HAPPIER_DB_TX_MAX_RETRIES`).
+- **Machines stay online:** machines no longer blink offline while their connection is replaced.
+- **Dev-box image fix:** Pi and other managed Agent runtimes start correctly in the dev-box image.
+- **Update your server first:** the new Claude usage-limit setting needs this server version, and downgrading the server afterwards resets that pool's settings to their defaults.
+- **Retention cleanup that actually runs:** the 14-day subagent history cleanup now finds expired data without scanning every message.
+- **Ready-made web app image:** `ghcr.io/happier-dev/webapp` serves the web app. Set `HAPPIER_WEBAPP_SERVER_URL` to point it at your server; no rebuild needed. API and worker can both run from the `relay-server` image.
+
+### Smaller fixes
+
+- **What's New shows every release,** including releases with the current heading format.
+- **Unread stays visible** on sessions whose machine is offline, and the session navigator follows your theme.
+- **File tabs load in full-screen sessions,** and shared-control notices name the right Agent.
+- **Stable server web app:** the web app bundled with a stable self-hosted server uses the stable name and CLI instructions.
+
+### Updating
+
+- **Update your machines:** update the Happier CLI and daemon on each machine to get Claude retention, account recovery and the Agent fixes.
+- **Get the new app from the store:** this release uses a new native app build on iOS and Android. Older app builds keep working but stay on the previous release.
+
+### App contributors
+
+Thanks to Interfish for browser notifications; Dax Liniere for dropdown menus; Wang Dong for input-method handling and session recovery; john-sickmeyer for Android profile editing; Hao for transcript file access; Zac Fias for What’s New; Lukiya for session deletion; Yash for Agent message attribution; Deff for Android certificate support; Dax Liniere for Windows notification clicks, type-anywhere, usage ring centres, window position memory, radio dots and session reordering; Hao for faster subagent updates; Serge De Coster for reading messages aloud; and saviour2048 for session modes on continuation.
+
+### CLI and self-hosting contributors
+
+Thanks to Anton Ermak for Claude model discovery with API key helpers; Takashi Saito for Unicode terminal input; OutmanSay for Claude prompts after takeover; bnschz for native Codex review findings; kairan for Codex history; RogueKostas for compressed Codex sessions; Denis Usanov and Jacob Lasky for OpenCode and service fixes; Søren Guldmund for daemon retry scheduling; Lukiya for Windows environment handling; Winter Snow for settings preservation and offline replay; Andrew for Claude command completion; Wang Dong for terminal Agent exit handling; no-hup for metadata traffic reductions; Aron Gates for PostgreSQL transaction retries; hubikj for stable server web builds; Vitaly Polonetsky for dev-box runtime support; Raazi Faisal for Windows process discovery and provider version caching; Shawn for relocatable Windows managed installs; Wang Dong for keeping active turns across daemon refreshes; and Dax Liniere for session idle detection.
+
+## Release 2026-11-02.1 - 2026-11-02
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Answer Agent questions and permission requests from notifications, quote selected chat text, choose how to send your next message, and organize sessions with synced colors. Custom themes sync across devices. Session reconnects, queued messages, updates and voice handoffs are more dependable. Install the new native app for this release." },
+  "appStore": { "whatsNew": "Answer Agent questions and permission requests from notifications. Quote selected chat text and choose whether to queue, steer or interrupt when the Agent supports it. Give sessions colors that sync across devices, and sync your custom theme library while keeping each device's appearance choice. Optional system navigation on iOS and better foldable layouts make more room for your sessions. Fixes improve reconnects, older transcript loading, session deletion, update progress and voice handoffs. Install this native update to receive the refreshed runtime." },
+  "playStore": { "whatsNew": "Answer Agent questions and permission requests from notifications, including while the app is in the background. Quote selected chat text, choose how to send a message, and sync session colors and custom themes. Better foldable layouts, reconnects, transcript scrolling and update progress. Install this native update for the refreshed runtime." }
+}
+-->
+
+This release ships everything listed under release 2026-11-01.1 below, which had not reached production yet, plus these fixes:
+
+- CLI 0.2.20 ships the corrected Linux terminal support: the packaged CLI now includes the terminal (PTY) module that matches each Linux platform (x64 and arm64).
+- Server and stack 0.2.20 ship together with CLI 0.2.20.
+- The app ships as 0.2.21.
+
+## Release 2026-11-01.1 - 2026-11-01
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Answer Agent questions and permission requests from notifications, quote selected chat text, choose how to send your next message, and organize sessions with synced colors. Custom themes sync across devices. Session reconnects, queued messages, updates and voice handoffs are more dependable. Install the new native app for this release." },
+  "appStore": { "whatsNew": "Answer Agent questions and permission requests from notifications. Quote selected chat text and choose whether to queue, steer or interrupt when the Agent supports it. Give sessions colors that sync across devices, and sync your custom theme library while keeping each device's appearance choice. Optional system navigation on iOS and better foldable layouts make more room for your sessions. Fixes improve reconnects, older transcript loading, session deletion, update progress and voice handoffs. Install this native update to receive the refreshed runtime." },
+  "playStore": { "whatsNew": "Answer Agent questions and permission requests from notifications, including while the app is in the background. Quote selected chat text, choose how to send a message, and sync session colors and custom themes. Better foldable layouts, reconnects, transcript scrolling and update progress. Install this native update for the refreshed runtime." }
+}
+-->
+
+This release makes it easier to keep work moving from your phone, browser or desktop: answer requests from notifications, quote part of a conversation, choose how your next message reaches the Agent, and recognize sessions by color. It also adds more control over Claude sessions, improves recovery when accounts hit usage limits, and makes Windows background services easier to install and update.
+
+### Chat and session organization
+
+- **Answer questions and permission requests from notifications** on iOS and Android, including supported background actions. Requests that need more detail take you into the app to review them.
+- **Quote selected text from a conversation** into your next message on web and native apps.
+- **Choose how to send your next message:** queue it, steer the current turn or interrupt, according to the Agent's supported modes. Open the send menu with a long press or right click.
+- **Give sessions a color** from the session menu, including a custom color. Colors sync across your devices when the relay supports session appearances.
+- **Sync your custom theme library across devices.** Each device keeps its own choice of light and dark theme.
+- Pin sessions and copy their session id from the session actions. Deleting an archived session uses a clearer confirmation; deleting a running session offers an explicit stop-and-delete action.
+- Once a new session has been accepted, its composer and attachments stop accepting edits while it starts. You can still choose to start another session.
+- Keep your model choice when switching Agents. Profiles respect the Agents they allow and apply their default Agent when starting a session.
+- Automations, delegated subagent runs, connected services and quotas, attachment uploads, and the embedded terminal no longer require the Experiments switch. Availability still follows your server's enabled features and the Agent's capabilities.
+
+### Staying connected and reading conversations
+
+- Session lists catch up after a reconnect or return to the foreground. An explicit retry can resume a connection that was waiting to retry automatically.
+- Reconnecting keeps a useful failure state visible until recovery succeeds.
+- **Recover a stalled embedded terminal with Retry** without restarting the terminal session. Hidden terminal panels pause output reads and reconnect to the existing terminal when reopened.
+- Older conversations fill the initial web transcript more reliably, and loading earlier messages preserves the scroll position.
+- Tool-result previews load when opened; images keep their surrounding tool context.
+- Native subagent handback messages appear with the Agent's activity instead of looking like messages you sent.
+- Activity acknowledgements survive navigation, and failed dismiss actions remain visible for retry.
+- New-session guidance on native devices covers the composer correctly and dismisses reliably. Profile environment editors avoid repeated update loops.
+
+### Phone, desktop and voice
+
+- iOS can use optional system tab navigation. Layouts account for foldable window divisions and safe areas.
+- The desktop app remembers its macOS window frame. Windows users can choose a native title bar, with compact window controls available in the app chrome.
+- Update progress survives refreshing the page. A cached release no longer makes an older running version look current, and manual update instructions are available when remote updating is unavailable.
+- Choose which session's diagnostics to include in a bug report, with machine and CLI details. Crash diagnostics can be retained and exported, and notification delivery can be tested from troubleshooting settings.
+- Browser voice recording handles supported recorder formats more reliably. Voice handoffs clear their pending state when acknowledged, and messages from another participant are kept out of spoken replies.
+- Local voice model-pack verification can use native file hashing outside the JavaScript thread, with a fallback for older native builds.
+
+### App compatibility
+
+- **Install the new native app.** The native runtime changes from `0.2.9-native` to `0.2.11-native`; an OTA update for the new runtime does not update older native builds. This release includes native notification work, iOS scene support and updated native dependencies.
+- **Self-hosted session colors require the updated relay.** Older relays keep existing session behavior but cannot save the new colors.
+- Custom theme libraries sync with updated clients; older clients keep their previous local theme behavior. Preserve local theme backups when downgrading.
+
+### App contributors
+
+Thanks to Zac Fias for Android notification actions; Dan Ljungström for native file hashing, attachment handling and subagent handback display; Wang Dong for session deletion and transcript scrolling; kunde21 for profile Agent choices; Dax Liniere for new-session composer fixes; kaestnerheisser207-web for native getting-started guidance; and xx-Sk8-xx for documentation updates.
+### CLI and Agents
+
+#### Claude sessions
+
+- **Choose where to answer Claude questions and permission requests:** in Happier, in the terminal, or in either place. Terminal questions support choosing and editing answers, and permission prompts show the command or read scope being requested.
+- Confirm the Claude model and effort used by the session. An explicit default-effort choice takes precedence over a previously saved native choice.
+- Optionally release an idle remote Claude process and resume it on the next prompt. Sessions using checkpointing keep the process alive.
+- Queued messages track when Claude actually consumes them, and pending messages are republished after the connection returns.
+- Claude stays busy while its reply or queued input is still in progress, including turns started from the native terminal.
+
+#### Accounts and recovery
+
+- Connected-service recovery can switch to a healthier account as quota changes during a session, preserving the selected account context and respecting provider retry delays.
+- Account recovery waits for evidence from the Agent before reporting success. Native usage-limit waits and transient failures in delegated runs can recover within the run's existing lifetime.
+- Starting a new session with a disabled Agent gives a clear refusal; existing live sessions can still be adopted.
+- A missing Codex installation or an exhausted context window produces a failed turn instead of leaving the session apparently idle.
+- Codex reviews preserve their read-only and workspace permission restrictions when using native configuration profiles.
+
+#### Agent history and controls
+
+- Codex reasoning summaries are readable in the transcript, with a preference to enable, disable or follow the default behavior across its supported connections.
+- Codex's app-server connection recovers through its WebSocket proxy. Direct history includes web searches and omits internal review sessions.
+- Claude Direct session listings reuse known titles while loading more history. Codex listings continue beyond the native response's first result budget.
+- FX follows its current automatic-mode and model choices, without counting managed connection metadata as extra usage.
+- OpenCode's managed server exits after its last tracked client closes.
+- Session titles survive switching Agents. Automatic title generation starts with the session rather than being repeated on later turns.
+- Direct-session workspace recovery uses the receiving machine's paths. Reusing a tmux window targets the correct isolated tmux server and session.
+
+#### Commands, startup and background services
+
+- Send display-only messages with `happier session send --kind notice` or `--no-deliver`, with an optional `--from` label. Text after `--` is treated as message text, even when it resembles a CLI flag.
+- Live session configuration changes update the session's published configuration, so other clients can see the selected value.
+- MCP selection accepts its supported optional fields and reports unsupported ones clearly.
+- Cancelling startup stops unfinished background initialization. A failed SDK import can be retried, and unused schema and Agent modules load when needed.
+- **Windows background services use the bundled native launcher.** Installation checks that it is available before stopping or replacing an existing service; legacy scheduled tasks can be discovered and reinstalled. Background commands avoid opening extra console windows.
+- Service definitions preserve their environment and paths on Windows, macOS and Linux. A stale inherited systemd path no longer triggers a false service-drift report.
+
+#### CLI compatibility
+
+Update the machine's CLI and daemon to use the new Claude response-location controls, account recovery and Windows service behavior. Existing sessions on older daemons keep their previous behavior. Keep the previous CLI and service definition available when testing an upgrade or rollback, and verify resume and queued-message continuity before replacing a long-running installation.
+
+#### CLI contributors
+
+Thanks to Zac Fias for the Windows native service launcher; Dan Ljungström for idle Claude process control and startup fixes; Wang Dong for disabled-Agent handling, missing-Codex failures and session recovery; KolorYan for Direct session listings; Interfish for Codex web-search history; Jacob Lasky for acknowledgement timeout handling; and Mani Japra for session stall detection and tmux recovery.
+### Self-hosting and relay
+
+- **Session colors sync through the relay** while keeping their contents in the account's existing plain or encrypted format. Each account has its own appearance for a session.
+- API responses can use the client's negotiated Brotli or gzip compression. Live update streams remain uncompressed by this API middleware.
+- Session heartbeats waiting for a database write retain their observed time. Loading the tail of a turn uses indexed pages instead of scanning its full history.
+- Switching Agents clears a stale failed status from the current session view while keeping historical turn records.
+- Requests that delete a resource can omit a JSON body. Removing a push token no longer repeats the unregister operation indefinitely.
+- Container images move from Node.js 22 to Node.js 24. Published server binaries and the server runner remain available for their supported deployment paths.
+
+### Relay migration and rollback
+
+- **Apply the new `20261026150000_add_session_appearance` migration when upgrading the relay.** PostgreSQL, MySQL and SQLite each gain an additive `SessionAppearance` table, its indexes and account/session foreign keys. Back up the retained database before upgrading; do not recreate it.
+- Older clients continue using their existing organization snapshot fields. New clients on older relays keep existing session behavior, but saving a session color requires the new relay and reports a failure on an older one.
+- Keep the added table if rolling the executable back. This migration does not rewrite session content or provide a destructive down migration; older executables do not use the new appearance records.
+- The migration and negotiated API additions do not call for upgrading all clients together. Verify the relay upgrade, database contract and old/new client combinations before promoting the release.
+
+Thanks to Dan Ljungström for accepting bodiless JSON delete requests.
+### Stack tools
+
+- Self-hosted relay services check their runtime and launcher before replacing a running service. Restarting a service keeps the selected service-definition path and home directory.
+- Windows stack and service commands avoid opening extra console windows, including when starting the self-hosted relay.
+- Dependency refreshes recognize patch-only changes. When a dependency patch cannot be reapplied, the refresh path can restore pristine dependencies and reapply the patch instead of repeatedly failing against a partially patched tree.
+
+Thanks to Zac Fias for the Windows service-launcher work shared by the CLI and stack tools.
+
 ## Release 2026-10-22.1 - 2026-10-22
 
 <!-- happier-release-note-projections:v1

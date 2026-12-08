@@ -11,7 +11,7 @@ import {
 
 import { codexConnectedServiceStateSharingDescriptor } from '@/backends/codex/connectedServices/codexConnectedServiceStateSharingDescriptor';
 import { resolveConfiguredCodexHome } from '@/backends/codex/utils/resolveConfiguredCodexHome';
-import { isMatchingCodexRolloutFileName, normalizeCodexVendorResumeId } from '@/backends/codex/utils/codexSessionFiles';
+import { isCodexRolloutFilePath, isMatchingCodexRolloutFileName, normalizeCodexVendorResumeId, parseCodexRolloutFilename } from '@/backends/codex/utils/codexSessionFiles';
 import { resolveConnectedServiceHomesDir } from '@/daemon/connectedServices/homes/resolveConnectedServiceHomeDir';
 import { isConnectedServiceStateRootWithin } from '@/daemon/connectedServices/materialize/resolveConnectedServicePreviousStateRoot';
 import { ConnectedServiceSharedStateLinkUnavailableError } from '@/daemon/connectedServices/stateSharing/createSharedStateLink';
@@ -28,7 +28,8 @@ import {
 } from '@/daemon/connectedServices/stateSharing/importConnectedServiceSessionFiles';
 import { logger } from '@/ui/logger';
 
-import { resolveConfiguredCodexSqliteHome } from './codexStateFileNames';
+import { withCodexAppServerClient } from '../appServer/client/withCodexAppServerClient';
+import { resolveCodexSqliteLaunch } from './codexStateFileNames';
 import { isCodexFixedJsonlStateFile, reconcileCodexSharedJsonlState } from './reconcileCodexSharedJsonlState';
 
 const CODEX_IMPORTABLE_SESSION_HOME_ENTRIES = Object.freeze([
@@ -67,7 +68,7 @@ export type SyncCodexConnectedServiceHomeResult = Readonly<{
   requestedStateMode: CodexStateMode;
   effectiveStateMode: CodexStateMode;
   diagnostics: readonly CodexConnectedServiceStateSharingDiagnostic[];
-  targetSqliteHome: string;
+  targetSqliteHome: string | null;
 }>;
 
 function resolveCodexHomeSharingSettings(
@@ -195,8 +196,8 @@ function resolveVendorResumeIdFromImportedRollout(
 ): string | null {
   const candidates = [basename(detail.sourcePath), basename(detail.destinationPath), detail.relativePath];
   for (const candidate of candidates) {
-    const match = /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(candidate);
-    if (match) return match[1];
+    const threadId = parseCodexRolloutFilename(candidate)?.threadId;
+    if (threadId) return threadId;
   }
   return null;
 }
@@ -286,7 +287,17 @@ export async function syncCodexConnectedServiceHome(params: Readonly<{
     ? [params.destinationCodexHome, sourceCodexHome]
     : [params.destinationCodexHome];
   return await withConnectedServiceStateSharingLocks(lockRoots, async () => {
-    const sourceSqliteHome = resolve(resolveConfiguredCodexSqliteHome(processEnv));
+    let sourceSqliteHome: string | null = null;
+    if (settings.stateMode === 'shared') {
+      const sourceEnv = configuredSourceCodexHome ? { ...processEnv, CODEX_HOME: configuredSourceCodexHome } : processEnv;
+      const cwd = process.cwd();
+      const store = await resolveCodexSqliteLaunch({ env: sourceEnv, cwd });
+      sourceSqliteHome = store.sqliteHome ?? await withCodexAppServerClient({
+        processEnv: sourceEnv, cwd,
+        run: async client => await client.readRuntimeSqliteHome?.() ?? null,
+      });
+      if (!sourceSqliteHome) throw new Error('Codex shared state requires a resolved source SQLite home');
+    }
     if (!configuredSourceCodexHome && settings.stateMode === 'shared') {
       return {
         providerId: 'codex',
@@ -351,7 +362,7 @@ export async function syncCodexConnectedServiceHome(params: Readonly<{
           ]).flatMap((sessionSourceHome) => CODEX_IMPORTABLE_SESSION_HOME_ENTRIES.map((entryName) => ({
             sourceRoot: join(sessionSourceHome, entryName),
             destinationRoot: join(sourceCodexHome, entryName),
-            includeFile: (relativePath: string) => relativePath.toLowerCase().endsWith('.jsonl'),
+            includeFile: isCodexRolloutFilePath,
           })))
           : [],
         resolveVendorResumeIdFromImportedFile: resolveVendorResumeIdFromImportedRollout,

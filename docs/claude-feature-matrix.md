@@ -9,6 +9,49 @@ This document captures the current low-level Claude implementation across the CL
 - `legacy`: still wired, but no longer the preferred path
 - `unsupported`: intentionally absent today
 
+## Local retention (development source)
+
+`claudeSessionRetentionV1` in the account settings is the desired user-level
+policy. Missing/null is unmanaged and performs no writes; `providerDefault`
+removes only `cleanupPeriodDays`; `days` sets a positive safe integer. The Claude
+settings plugin owns the UI, including finite 36,500-day copy, shortening/reset
+confirmation and per-machine details. There is no billing gate.
+
+The generic provider-account-settings controller consumes the canonical account
+snapshot and calls the optional catalog hook on startup, snapshot changes,
+reconnect, completed Connected Services projection and successful materialization.
+Claude's hook enumerates
+native and existing canonical profile/group homes. The existing profile
+materializer reapplies the same editor after configuration copying, linking or
+isolation, so new and refreshed homes consume the same policy.
+
+`backends/claude/settings/claudeSessionRetentionSettings.ts` is the persistent
+editor. It rejects malformed settings, preserves unrelated keys and permissions,
+and resolves symlink targets through the settings guard. Intentional writes and
+terminal snapshot/restore share that guard's lock; the writer never restores its
+own write. Known profile-local legacy journals are recovered through the same
+owner. An already-running older guard or an external Claude/editor process does
+not participate in the new shared lock; restarting the older daemon/session is
+required to use the corrected ownership.
+
+Reports travel in encrypted/plain machine daemon state through the existing
+machine-state transport. `providerSettingsV1` reports configured user-level
+values, not effective running-process policy. Its source uses the current PID,
+CLI version and existing running-state timestamp, checked against the daemon
+and machine metadata, so retained state from an older daemon is not accepted as
+current support. Policy
+mismatch is pending; offline matching results are last confirmed. Missing or
+malformed reports never imply success. Local administrative file declarations
+produce a may-override warning; remote/MDM source selection remains vendor-owned.
+
+When separate settings files point to the same physical `projects` store, the
+launch `--settings` merger raises shorter launch periods to the longest period
+configured in either file. The configuration materializer passes the native
+configuration marker in the child environment. Launches using the native
+settings file or a separate transcript store retain their explicit launch
+settings precedence. Local, unified-terminal, Agent SDK, legacy SDK and catalog
+probes use this same merger and their effective child environment.
+
 ## Runtime surfaces
 
 | Feature | Status | Exact source files | Current behavior / special cases | Unified architecture migration notes |
@@ -16,9 +59,9 @@ This document captures the current low-level Claude implementation across the CL
 | Remote Agent SDK path (default remote runtime) | `supported` | `apps/cli/src/backends/claude/remote/claudeRemoteDispatch.ts`, `apps/cli/src/backends/claude/remote/claudeRemoteAgentSdk.ts`, `apps/cli/src/backends/claude/claudeRemoteLauncher.ts`, `apps/cli/src/backends/claude/remote/sessionStartPlan.ts`, `packages/agents/src/providerSettings/definitions/claudeRemote.ts` | Preferred remote path when `claudeRemoteAgentSdkEnabled === true`; supports setting-sources v2, partial streaming, slash-command capability publication, optional checkpoint capture, and advanced option allowlisting. | Make this the single remote runtime surface and remove the auth-error-only fallback contract from `claudeRemoteDispatch.ts`. |
 | Legacy remote shim | `legacy` | `apps/cli/src/backends/claude/claudeRemote.ts`, `apps/cli/src/backends/claude/sdk/query.ts`, `apps/cli/src/backends/claude/sdk/index.ts`, `apps/cli/src/backends/claude/sdk/stream.ts`, `apps/cli/src/backends/claude/remote/claudeRemoteDispatch.ts` | Older stream-json runner still works and is the remote fallback when Agent SDK startup fails with a Claude auth error before additional prompts are consumed. | Retire after Agent SDK reaches full parity for all remaining startup/session-info edge cases. |
 | Local interactive / attach path | `supported` | `apps/cli/src/backends/claude/runClaude.ts`, `apps/cli/src/backends/claude/claudeLocalLauncher.ts`, `apps/cli/src/backends/claude/claudeLocal.ts`, `apps/cli/src/backends/claude/session.ts`, `packages/agents/src/manifest.ts` | Canonical local path is Claude's own TUI; attach is tmux-oriented and exclusive-topology in metadata/UI contracts; `runClaude.ts` also has a fast-start attach path for terminal-local resumes. | Collapse local launch, attach, and fast-start attach behind one provider local-control descriptor instead of branching in `runClaude.ts`. |
-| Execution runs | `supported` | `apps/cli/src/backends/claude/executionRuns/executionRunBackendFactory.ts`, `apps/cli/src/backends/claude/sdkAgentBackend/ClaudeSdkAgentBackend.ts`, `apps/cli/src/backends/claude/executionRuns/resolveClaudeExecutionRunPermissionPolicy.ts`, `apps/cli/src/agent/executionRuns/registry/executionRunBackendRegistry.ts`, `apps/cli/src/capabilities/registry/toolExecutionRuns.ts` | Claude execution runs use a separate SDK-backed class and a temporary `settings.json`. Development source preserves the user's normal cache/data/state environment instead of allocating per-run XDG roots. | Converge user sessions and execution runs on one Claude runtime adapter so steering, capabilities, and checkpoint/sidechain behavior share the same plumbing. |
+| Execution runs | `supported` | `apps/cli/src/backends/claude/executionRuns/executionRunBackendFactory.ts`, `apps/cli/src/backends/claude/sdkAgentBackend/ClaudeSdkAgentBackend.ts`, `apps/cli/src/agent/executionRuns/policy/executionRunPermissionDecision.ts`, `apps/cli/src/agent/executionRuns/registry/executionRunBackendRegistry.ts`, `apps/cli/src/capabilities/registry/toolExecutionRuns.ts` | Claude execution runs use a separate SDK-backed class and a temporary `settings.json`. Development source preserves the user's normal cache/data/state environment instead of allocating per-run XDG roots. In 0.2 development, a policy denial refuses the tool and lets Claude continue the turn. An explicit abort interrupts it. Each prompt carries a uuid and settles only on the `result` whose `user_message_uuids` names it (`num_turns` counts model round trips per prompt and is not an ordinal). A settled answer stays open while background Agent tasks it launched are active or Claude has queued its own report turn; headless shells do not hold it. | Converge user sessions and execution runs on one Claude runtime adapter so steering, capabilities, and checkpoint/sidechain behavior share the same plumbing. |
 | Persisted Happier transcript ingestion | `supported` | `apps/cli/src/backends/claude/session.ts`, `apps/cli/src/backends/claude/claudeLocalLauncher.ts`, `apps/cli/src/backends/claude/claudeRemoteLauncher.ts`, `apps/cli/src/backends/claude/utils/sessionScanner.ts`, `apps/cli/src/backends/claude/utils/readClaudeSessionJsonlMessages.ts` | Local mode tails Claude JSONL files through `createSessionScanner`; remote mode forwards streamed SDK messages and still updates `claudeSessionId` / `claudeTranscriptPath` metadata when hooks reveal exact session info. | Normalize transcript provenance so local-scanned, remote-streamed, and imported history use one transcript-source envelope. |
-| Linked direct transcript source (`.claude/projects/...jsonl`) | `supported` | `apps/cli/src/backends/claude/session.ts`, `apps/cli/src/backends/claude/directSessions/listClaudeSessionCandidates.ts`, `apps/cli/src/backends/claude/directSessions/pageClaudeTranscript.ts`, `apps/cli/src/backends/claude/directSessions/readAfterClaudeTranscript.ts`, `apps/cli/src/backends/claude/directSessions/resolveClaudeDirectSessionFile.ts` | When transcript storage is `direct`, `session.ts` writes `directSessionV1`; browse/tail reads provider-owned JSONL directly and supports backward paging plus forward tail-follow. | Replace `directSessionV1` and Claude-specific file cursors with a shared transcript-source contract used by browse, takeover, and handoff. |
+| Linked direct transcript source (`.claude/projects/...jsonl`) | `supported` | `apps/cli/src/backends/claude/session.ts`, `apps/cli/src/backends/claude/directSessions/listClaudeSessionCandidates.ts`, `apps/cli/src/backends/claude/directSessions/pageClaudeTranscript.ts`, `apps/cli/src/backends/claude/directSessions/readAfterClaudeTranscript.ts`, `apps/cli/src/backends/claude/directSessions/resolveClaudeDirectSessionFile.ts` | In 0.2 development, a fresh Direct launch publishes `directTranscriptPendingV1` so the session starts in the Direct tab. After transcript proof, the CLI replaces it with `directSessionV1` and publishes the Claude resume ID. Browse/tail reads provider-owned JSONL and supports backward paging plus forward tail-follow. | Replace `directSessionV1` and Claude-specific file cursors with a shared transcript-source contract used by browse, takeover, and handoff. |
 | Sidechains, subagents, and team inbox | `partial` | `apps/cli/src/backends/claude/remote/sidechains/claudeTaskOutputSidechainImporter.ts`, `apps/cli/src/backends/claude/remote/sidechains/claudeRemoteSubagentFileCollector.ts`, `apps/cli/src/backends/claude/remote/teamInbox/claudeRemoteTeamInboxBridge.ts`, `apps/cli/src/backends/claude/utils/teamInbox/claudeTeamInboxCollector.ts`, `apps/ui/sources/sync/domains/session/participants/providers/claude/deriveClaudeTeamParticipants.ts`, `apps/ui/sources/components/tools/renderers/workflow/SubAgentRunView.tsx` | Remote mode has dedicated collectors for `Task` / `Agent` JSONL sidechains and team-inbox messages; UI then reconstructs team state, shutdown pruning, and run previews from normalized tool calls plus imported sidechain messages. | Centralize Claude sidechain/team normalization so CLI collectors and UI participant derivation stop re-encoding the same lifecycle rules. |
 
 In development source, Direct takeover preserves the current native config
@@ -72,6 +115,12 @@ Raw runtime observers receive these records before transcript filtering; filteri
 does not establish message acceptance or foreground activity. UI normalization also
 filters already-persisted internal records, while genuinely unknown output retains
 the unsupported-output diagnostic.
+
+The Claude transcript filter withholds text-only user rows marked as provider
+context. Claude marks these rows `isSynthetic` in the SDK stream and `isMeta`
+in JSONL. SDK conversion checks the flags before mapping the row, and native
+history applies the same rule. Structured tool results and projected task or peer
+deliveries retain their existing transcript paths.
 
 In development source, native peer deliveries (cross-session messages, teammate
 messages and subagent hand-backs) use the shared
@@ -245,6 +294,11 @@ The development-source Agent SDK and legacy remote runners also require exact
 native input acknowledgment before reporting acceptance. Their shared settlement
 owner and failed-startup replay retention are described in
 [Pending delivery](pending-delivery.md#ui-settlement-convergence-development).
+Before either remote runner sends an app prompt, the launcher records the
+submitted Claude UUID through the existing transcript consumption marker. A
+switch to local mode uses that identity to skip the prompt's native JSONL echo,
+including while the marker write is pending. A terminal prompt with the same
+text has its own UUID and remains eligible for import.
 
 In development source, Unified Terminal publishes its exact-host stop capability
 as soon as the attachment is persisted, before metadata publication or provider
@@ -266,15 +320,60 @@ runners retain foreground ownership and continue consuming provider output until
 the terminal result; they preserve intermediate output and error diagnostics.
 Results from older providers without this field retain their existing behavior.
 
-Development-source SDK and local permission hooks share
-`utils/buildClaudePermissionHookResponse.ts` for response serialization.
-`PermissionRequest` approvals include `updatedInput` only when the arguments
-actually change: Claude rechecks supplied replacement arguments against ask and
-deny rules before applying `updatedPermissions`. Echoing the original arguments
-can therefore refuse an approved operation and skip its saved allow rule.
-Genuine rewrites remain subject to Claude's checks; `PreToolUse` still carries
-the input needed for `AskUserQuestion` answers. Claude's Auto classifier remains
-the permission authority before a request reaches these hooks.
+In development source, the remote SDK and legacy stream-json runners use Claude's
+native permission callback for app approvals. Lifecycle hooks continue observing
+the session. Claude evaluates native modes, rules, and the Auto classifier before
+requesting host input. The remote permission handler can reuse an existing session
+grant only when Claude offers a matching reusable rule for the call. A request
+without that offer waits for its own answer.
+
+The local permission bridge uses `utils/buildClaudePermissionHookResponse.ts`.
+Its `PermissionRequest` approvals include `updatedInput` only for changed
+arguments, because Claude rechecks replacements before applying
+`updatedPermissions`. Its `PreToolUse` response can carry structured
+`AskUserQuestion` answers.
+
+In development source, `normalizeClaudeAskUserQuestionInputForPublication` owns
+Claude's implicit freeform answer across the SDK, hook bridge and native broker.
+Native single-select questions with nonempty option previews publish only their
+choices (`freeform: false`); checkbox questions retain the ordinary freeform row.
+The native screen parser separates the preview column from option labels and
+records the actual freeform row. The existing answer driver refuses terminal
+notes or an active notes editor before navigation or submission; notes are
+annotations on a choice and are never converted into freeform answers.
+Failed native answers record their specific conflict or verification reason and
+the existing capture's structural state in the CLI file log: page, focus, answered
+tabs, notes state, text lengths and line counts, and last input action. Question,
+choice, answer and terminal text are excluded; no additional capture is taken.
+When the viewport clips a question's tabs and beginning, one shared resolver
+identifies its page from the complete visible question suffix and choice labels
+against the pending hook input. Publication and answer navigation use that same
+identity; missing choices or an ambiguous match remain unrecognized.
+If typing Happier's freeform answer scrolls the entire heading above the viewport,
+the same resolver retains the already identified page only while its complete
+choices and Happier-owned draft still match. A headingless preexisting draft
+does not establish a new question identity.
+The pending hook-correlated question retains Happier's own draft and identified
+page across an interrupted answer attempt. Publication and answer navigation
+consume that same context; a changed terminal draft still belongs to the terminal
+user. The driver waits within the existing terminal verification window for each
+rendered transition instead of treating the first stale capture as a failed write.
+After final Submit, it retains the submitted answers and waits for the exact
+provider result. A retry checks confirmation without typing or submitting again;
+delayed confirmation remains pending and the app offers terminal recovery.
+The session permission router also reports a live receiver's answer-delivery
+failure as unconfirmed, preserving retry. Reconnect guidance is reserved for a
+missing or expired receiver; unconfirmed guidance does not claim final Submit
+was sent.
+Long reviews may clip earlier questions above the viewport. The same parser
+recognizes complete visible entries as a suffix of the hook-owned questions;
+the answer driver submits only after visiting every question page and matching
+the visible answers. Complete reviews still require every answer. A confirmation
+with no complete question visible remains unrecognized.
+The native answer projection preserves Claude's checkbox option order and JSON
+quoting of values containing `, ` or `"`, for both review matching and submitted
+result acknowledgement. Single-select values remain literal. Hook-injected
+answers retain their separate scalar wire projection.
 
 | Feature | Status | Exact source files | Current behavior / special cases | Unified architecture migration notes |
 | --- | --- | --- | --- | --- |
@@ -325,8 +424,16 @@ title content; failed writes remain pending for a later flush.
 
 ## Claude Code history attribution (development source)
 
-`claudeCodeIncludeInNativeHistory` is an additive, account-scoped boolean, default false, owned by `packages/agents/src/providerSettings/definitions/claudeRemote.ts`. The existing outgoing-message metadata owner carries it to the CLI; absent or malformed input cannot enable it. Existing clients and CLIs ignore the additive key.
+`claudeCodeIncludeInNativeHistory` is an account-scoped boolean owned by `packages/agents/src/providerSettings/definitions/claudeRemote.ts`. The outgoing-message metadata writer and the CLI launch path use the same resolver. Missing or malformed account settings use the default of true. A saved false overrides that default. Incoming messages with an omitted or malformed field preserve the session’s effective setting.
 
 `resolveClaudeSessionEnvOverlay` extends the existing Claude launch overlay with explicit `CLAUDE_CODE_ENTRYPOINT=happier` when enabled. Local, legacy remote, Agent SDK, unified terminal, execution runs, cached startup metadata probes, and non-persisted preflight probes consume that owner. Metadata probe cache fingerprints include explicit attribution; off preserves existing cache keys. `prepareClaudeSubprocessEnv` in `spawn/buildClaudeSubprocessEnv.ts` removes inherited nested-session markers and restores only an explicit child entrypoint overlay. Generic daemon-runner sanitation remains unchanged. Queue mode hashes include this launch-time choice; already-running Claude processes and existing JSONL are not rewritten.
 
 Evidence basis: official Agent SDK 0.2.123 defaults a missing entrypoint to `sdk-ts` and honors `options.env`; official VS Code extension 2.1.296 excludes `sdk-cli`, `sdk-ts`, and `sdk-py` by default and independently excludes daemon session kinds. Official native binaries 2.1.283 and 2.1.296 were executed against a local API fixture with isolated homes: `cli` became `sdk-cli` in JSONL, while `happier` was preserved. The custom value avoids the SDK history exclusion but also changes client-platform attribution, question-preview defaults and built-in agent availability; it is not a documented billing or quota control. Same configuration directory/project and other native history filters still apply. Full validation requires a newly launched authenticated daemon session followed by listing from the matching VS Code workspace; launch-boundary tests do not prove that live composed flow.
+
+In development source, Agent SDK and Unified Terminal pre-enable live bypass
+switching only where Claude Code permits it. On POSIX uid 0 without an existing
+`IS_SANDBOX=1` or `CLAUDE_CODE_BUBBLEWRAP=1` in the effective child environment,
+they omit the capability flag while preserving the requested permission mode.
+This allows ordinary root launches; explicitly requested bypass still receives
+Claude's native refusal. Happier does not assert sandbox isolation on the user's
+behalf. Non-root and explicitly declared sandbox launches retain live switching.

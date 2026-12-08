@@ -1,7 +1,10 @@
 import { basename } from 'node:path';
+import { doesVersionMatchReleaseRing } from '../update/index.js';
+import { describeHappierCliOrigin } from './happierCliOrigin.js';
 
 import {
   getReleaseRingCatalogEntry,
+  PUBLIC_RELEASE_RING_IDS,
   normalizePublicReleaseRingId,
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
@@ -28,6 +31,7 @@ export type ManagedCliReleaseChannelSource =
   | 'env'
   | 'path-hint'
   | 'shim-name'
+  | 'package-version'
   | 'default-marker'
   | 'default';
 
@@ -44,6 +48,8 @@ export interface ResolvedManagedCliReleaseChannel {
 
 interface ManagedCliReleaseChannelResolverParams {
   args?: readonly string[];
+  /** The installed npm package identity; managed binaries retain their path/shim identity. */
+  packageVersion?: string;
   argv?: readonly string[];
   argv0?: string | null;
   execPath?: string | null;
@@ -195,7 +201,14 @@ function resolveManagedCliReleaseChannelWithoutMarker(
     return { ringId: envChannel, source: 'env', invokedToolName: null };
   }
 
-  return resolveCandidateChannel(collectCandidateInputs(params));
+  const candidates = collectCandidateInputs(params);
+  const candidateChannel = resolveCandidateChannel(candidates);
+  if (candidateChannel) return candidateChannel;
+  if (params.packageVersion && describeHappierCliOrigin(params.invokedPath || params.argv?.[1] || params.execPath || '').kind === 'npm') {
+    const ringId = PUBLIC_RELEASE_RING_IDS.find((ring) => doesVersionMatchReleaseRing(params.packageVersion, ring));
+    if (ringId) return { ringId, source: 'package-version', invokedToolName: resolveInvokedToolName(candidates) };
+  }
+  return null;
 }
 
 export function resolveManagedCliReleaseChannelSync(

@@ -9,7 +9,7 @@ import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './rel
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
-test('release dev to preview dry-run reports CLI and stack facts without predicting binary publisher jobs', async () => {
+test('release dev to main dry-run reports CLI and stack facts without predicting binary publisher jobs', async () => {
   const stub = createReleaseCliDryRunEnv();
   try {
     const out = execFileSync(
@@ -18,11 +18,11 @@ test('release dev to preview dry-run reports CLI and stack facts without predict
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--repository',
         'happier-dev/happier',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'cli,stack',
         '--release-notes-id',
@@ -42,7 +42,7 @@ test('release dev to preview dry-run reports CLI and stack facts without predict
       },
     );
 
-    assert.match(out, /\[pipeline\] rolling version suffix: preview\./);
+    assert.doesNotMatch(out, /\[pipeline\] rolling version suffix:/);
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- deploy_targets: cli,stack/);
     assert.match(out, /- publish_cli=true publish_stack=true/);

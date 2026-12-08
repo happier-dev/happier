@@ -25,6 +25,8 @@ export interface UserScopedConnection {
     connectionType: 'user-scoped';
     socket: Socket;
     userId: string;
+    sessionUpdateInterest?: string;
+    liveTranscriptDisabled?: true;
 }
 
 export interface MachineScopedConnection {

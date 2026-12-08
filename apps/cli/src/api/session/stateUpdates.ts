@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { logger } from '@/ui/logger'
+import { configuration } from '@/configuration';
 import { normalizeSessionMetadataForRead, projectSessionMetadataForWire } from '@happier-dev/protocol';
 import { backoff } from '@/utils/time';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
@@ -22,6 +25,32 @@ function createSessionStateUpdateError(message: string, code: string, retryable:
     error.code = code;
     error.retryable = retryable;
     return error;
+}
+
+/**
+ * The relay drops the whole socket for a packet it cannot accept within its packet/heartbeat
+ * budget, so an oversized state write would disconnect, reconnect and replay forever. Refuse
+ * it here with a visible, non-retryable error instead.
+ */
+function assertStatePacketFits(params: Readonly<{
+    payload: unknown;
+    operation: 'update-state';
+    sessionId: string;
+    maxPacketBytes: number;
+}>): void {
+    const bytes = Buffer.byteLength(JSON.stringify(params.payload), 'utf8');
+    if (bytes <= params.maxPacketBytes) return;
+    logger.infoFile('[API] session_state_packet_too_large', {
+        operation: params.operation,
+        sessionId: params.sessionId,
+        bytes,
+        maxPacketBytes: params.maxPacketBytes,
+    });
+    throw createSessionStateUpdateError(
+        `agent state packet of ${bytes} bytes exceeds the ${params.maxPacketBytes}-byte relay packet budget`,
+        'agent_state_too_large',
+        false,
+    );
 }
 
 function describeAckFailure(answer: any): string {
@@ -99,6 +128,12 @@ export async function updateSessionMetadataWithAckResult<TResult>(opts: {
         const current = opts.getMetadata() ?? ({} as Metadata);
         const update = opts.handler(current);
         const updated = update.metadata;
+        const wireMetadata = projectSessionMetadataForWire(updated);
+        // Producers publish only real changes. An E2EE ciphertext differs on every encrypt, so the
+        // server cannot detect an equal re-publish (#832); the writer skips it: no emit, no version.
+        if (isDeepStrictEqual(wireMetadata, projectSessionMetadataForWire(current))) {
+            return update.result;
+        }
         logger.debug('[API] updateMetadata attempting', {
             expectedVersion: opts.getMetadataVersion(),
             hasModeOverride: Boolean((updated as Record<string, unknown> | null)?.acpSessionModeOverrideV1),
@@ -108,8 +143,8 @@ export async function updateSessionMetadataWithAckResult<TResult>(opts: {
         });
         const metadataPayload =
             opts.sessionEncryptionMode === 'plain'
-                ? JSON.stringify(projectSessionMetadataForWire(updated))
-                : encodeBase64(encrypt(opts.encryptionKey, opts.encryptionVariant, projectSessionMetadataForWire(updated)));
+                ? JSON.stringify(wireMetadata)
+                : encodeBase64(encrypt(opts.encryptionKey, opts.encryptionVariant, wireMetadata));
         const answer = await emitSocketWithAck<any>({
             socket: opts.getSocket?.() ?? opts.socket,
             event: 'update-metadata',
@@ -185,6 +220,8 @@ export async function updateSessionAgentStateWithAck(opts: {
     setAgentStateVersion: (version: number) => void;
     syncSessionSnapshotFromServer: () => Promise<void>;
     handler: (agentState: AgentState) => AgentState;
+    /** Defaults to the relay packet budget the CLI already honors for RPC replies. */
+    maxPacketBytes?: number;
 }): Promise<void> {
     await backoff(async () => {
         if (opts.getAgentStateVersion() < 0) {
@@ -203,16 +240,22 @@ export async function updateSessionAgentStateWithAck(opts: {
             opts.sessionEncryptionMode === 'plain'
                 ? JSON.stringify(updated)
                 : (updated ? encodeBase64(encrypt(opts.encryptionKey, opts.encryptionVariant, updated)) : null);
-        const activitySummaryV1 = deriveActivitySummaryFromAgentState(updated);
+        const payload = {
+            sid: opts.sessionId,
+            expectedVersion: opts.getAgentStateVersion(),
+            agentState: agentStatePayload,
+            activitySummaryV1: deriveActivitySummaryFromAgentState(updated),
+        };
+        assertStatePacketFits({
+            payload,
+            operation: 'update-state',
+            sessionId: opts.sessionId,
+            maxPacketBytes: opts.maxPacketBytes ?? configuration.rpcResponseMaxBytes,
+        });
         const answer = await emitSocketWithAck<any>({
             socket: opts.getSocket?.() ?? opts.socket,
             event: 'update-state',
-            payload: {
-                sid: opts.sessionId,
-                expectedVersion: opts.getAgentStateVersion(),
-                agentState: agentStatePayload,
-                activitySummaryV1,
-            },
+            payload,
         });
 
         if (answer.result === 'success') {

@@ -244,6 +244,7 @@ export async function resolveClaudeEndpointRecoverySpawnOptions(params: Readonly
       happyHomeDir,
       sessionId: params.sessionId,
       expectedAttachmentInfo: attachmentInfo,
+      adapter,
       ...(params.readTerminalAttachmentInfo ? { readAttachmentInfo: params.readTerminalAttachmentInfo } : {}),
       removeAttachmentInfo: params.removeTerminalAttachmentInfo ?? removeDefaultTerminalAttachmentInfo,
       ...(attachmentInfo.version === 2 && beforeDescriptorRetirement

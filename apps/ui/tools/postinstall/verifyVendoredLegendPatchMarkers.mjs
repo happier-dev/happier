@@ -87,10 +87,11 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
     },
     {
         id: 'maintained-end-commit-anchor',
-        marker: 'HAPPIER-MVCP-END-ANCHOR',
+        marker: 'if (shouldAdjustMaintainedEnd && !(positionDiff > MVCP_POSITION_EPSILON)) {',
         minOccurrences: 1,
-        defect: 'Suppressing MVCP while following the tail exposed prepended geometry before the deferred end-maintenance scroll. Nonanimated maintenance now anchors the end through the same commit, without taking over an explicit command.',
-        evidence: 'sources/components/sessions/transcript/viewport/shell/renderer/legendListRenderer.real.integration.test.tsx, sources/components/sessions/transcript/viewport/shell/renderer/legendListRenderer.native.real.integration.test.tsx',
+        defect: 'Suppressing MVCP while following the tail exposed prepended geometry before the deferred end-maintenance scroll. Nonanimated maintenance now anchors the end through the same commit, without taking over an explicit command. '
+            + 'Content the same commit inserted above the reader\'s anchor keeps the anchor-preserving correction, so stale end ownership cannot throw a parked reader to the tail.',
+        evidence: 'sources/components/sessions/transcript/viewport/shell/renderer/legendListRenderer.real.integration.test.tsx, sources/components/sessions/transcript/viewport/shell/renderer/legendListRenderer.native.real.integration.test.tsx, sources/components/sessions/transcript/viewport/shell/renderer/legendEndAnchorPrependWhileParked.real.integration.test.tsx',
         removeWhen: 'upstream preserves nonanimated held-end geometry through MVCP commits and respects explicit scrolling authority',
     },
     {
@@ -100,6 +101,16 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
         defect: 'A delayed one-pixel footer measurement reset initial-scroll readiness after onLoad, hiding the same painted rows until bootstrap settled again.',
         evidence: 'sources/components/sessions/transcript/paint/legendWebRowVisibility.real.integration.test.tsx',
         removeWhen: 'upstream preserves painted dataset readiness during geometry retargeting while concealing genuine dataset replacements',
+    },
+    {
+        id: 'hidden-web-row-measurement',
+        marker: '!hasMeasuredLayout(',
+        minOccurrences: 3,
+        builds: ['react-native.web.mjs', 'react-native.web.js', 'react.mjs', 'react.js'],
+        defect: 'Hidden rows return a 0 by 0 box. Treating that as a measured size in the layout effect or deferred shrink '
+            + 'can expand the virtualized window until React aborts the nested updates.',
+        evidence: 'sources/components/sessions/transcript/paint/legendWebRowVisibility.real.integration.test.tsx',
+        removeWhen: 'upstream rejects missing layout boxes in the observer, synchronous measurement and deferred shrink paths',
     },
     {
         id: 'native-initial-retry-takeover-cancellation',

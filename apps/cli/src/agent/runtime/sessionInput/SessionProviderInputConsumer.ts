@@ -17,7 +17,6 @@ import type {
   PendingMaterializationResult,
   SessionProviderInputConsumer,
 } from './types';
-import { PENDING_QUEUE_ONE_AT_A_TIME_MAX_POP_PER_WAKE } from './pendingQueueDrainPolicy';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import type { RuntimeActivitySnapshotTail } from '@/api/session/mutations/createSessionMutationOutbox';
 import type {
@@ -47,7 +46,7 @@ export interface SessionProviderInputConsumerSession {
   }>) => Promise<boolean>) | undefined;
   waitForPendingEligibilityUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
   waitForMetadataUpdate?: ((abortSignal?: AbortSignal) => Promise<boolean>) | undefined;
-  readRuntimeActivitySnapshotTail?: (() => RuntimeActivitySnapshotTail) | undefined;
+  readRuntimeActivitySnapshotTail?: (() => RuntimeActivitySnapshotTail | undefined) | undefined;
   waitForRuntimeActivitySnapshotTailChange?: ((sequence: number, signal?: AbortSignal) => Promise<boolean>) | undefined;
 }
 
@@ -61,7 +60,6 @@ export interface SessionProviderInputConsumerOptions<Mode, Message> {
   pendingQueueDeliveryTiming?: PendingQueueDeliveryTiming | undefined;
   resolvePendingQueueDeliveryTiming?: (() => PendingQueueDeliveryTiming | undefined) | undefined;
   metadataWaitRetryBackoffMs?: number | undefined;
-  pendingDrainMaxPopPerWake?: number | undefined;
 }
 
 type WakeWinner =
@@ -116,11 +114,7 @@ async function materializeWithRuntimeActivityTail(
       onDiagnosticPhase,
     }),
   );
-  if (
-    options.pendingQueueDeliveryTiming !== 'after_runtime_idle'
-    || first.type !== 'deferred'
-    || first.reason !== 'runtime_activity_unknown'
-  ) return first;
+  if (first.type !== 'deferred' || first.reason !== 'runtime_activity_unknown') return first;
 
   while (!abortSignal.aborted) {
     const tail = session.readRuntimeActivitySnapshotTail?.();
@@ -369,7 +363,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       const callerShouldContinue = drainOpts?.shouldContinue;
       return await drainPendingMessages(withDefaultDrainOptions(
         admissionTrackedSession,
-        opts.pendingDrainMaxPopPerWake,
         opts.activeTurnSteerability,
         opts.resolveActiveTurnSteerability,
         opts.pendingQueueDeliveryTiming,
@@ -714,7 +707,6 @@ async function materializePendingMessage<Mode, Message>(
 
 function withDefaultDrainOptions(
   session: SessionProviderInputConsumerSession,
-  defaultMaxPopPerWake: number | undefined,
   defaultActiveTurnSteerability: PendingForegroundSteerability | undefined,
   defaultResolveActiveTurnSteerability: (() => PendingForegroundSteerability) | undefined,
   defaultPendingQueueDeliveryTiming: PendingQueueDeliveryTiming | undefined,
@@ -727,7 +719,6 @@ function withDefaultDrainOptions(
   return {
     ...(drainOpts ?? {}),
     session,
-    maxPopPerWake: drainOpts?.maxPopPerWake ?? defaultMaxPopPerWake,
     activeTurnSteerability: drainOpts?.activeTurnSteerability ?? defaultActiveTurnSteerability,
     resolveActiveTurnSteerability: drainOpts?.resolveActiveTurnSteerability
       ?? (steerabilityOverride ? undefined : defaultResolveActiveTurnSteerability),
@@ -741,49 +732,40 @@ async function drainPendingMessages(
   opts: DrainPendingOptions & { session: SessionProviderInputConsumerSession },
 ): Promise<DrainPendingResult> {
   // A materialized row has already left durable server custody and may be replaced locally by a
-  // later isolate/control prompt. Keep the claim boundary one row wide regardless of legacy
-  // drain-all configuration; the provider loop must consume this invocation before another claim.
-  const maxPopPerWake = PENDING_QUEUE_ONE_AT_A_TIME_MAX_POP_PER_WAKE;
-  let materialized = 0;
-
-  for (let i = 0; i < maxPopPerWake; i += 1) {
-    try {
-      if (opts.abortSignal?.aborted) {
-        return { materialized, stoppedReason: 'aborted' };
-      }
-      if (opts.shouldContinue && !opts.shouldContinue()) {
-        return { materialized, stoppedReason: 'drain_disallowed' };
-      }
-
-      const activeTurnSteerability = readActiveTurnSteerability(opts);
-      const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
-      const attemptOpts = buildAttemptOptions(activeTurnSteerability, pendingQueueDeliveryTiming);
-      const canMaterialize = opts.session.shouldAttemptPendingMaterialization?.(attemptOpts) ?? true;
-      if (!canMaterialize) {
-        await opts.session.reconcilePendingQueueState?.({ force: true });
-        if (opts.abortSignal?.aborted) {
-          return { materialized, stoppedReason: 'aborted' };
-        }
-        if (!(opts.session.shouldAttemptPendingMaterialization?.(attemptOpts) ?? true)) {
-          return { materialized, stoppedReason: 'materialization_blocked' };
-        }
-      }
-
-      const result = await materializeNextPendingForDrain(
-        opts.session,
-        opts,
-      );
-      if (result === 'materialized') {
-        materialized += 1;
-        continue;
-      }
-      return { materialized, stoppedReason: result };
-    } catch (error) {
-      return { materialized, stoppedReason: readDrainErrorStoppedReason(error, opts) };
+  // later isolate/control prompt, so one drain claims at most one row; the provider loop consumes
+  // that invocation before the next drain. The server claim rule decides which row comes next.
+  try {
+    if (opts.abortSignal?.aborted) {
+      return { materialized: 0, stoppedReason: 'aborted' };
     }
-  }
+    if (opts.shouldContinue && !opts.shouldContinue()) {
+      return { materialized: 0, stoppedReason: 'drain_disallowed' };
+    }
 
-  return { materialized, stoppedReason: 'max_pop_per_wake' };
+    const activeTurnSteerability = readActiveTurnSteerability(opts);
+    const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
+    const attemptOpts = buildAttemptOptions(activeTurnSteerability, pendingQueueDeliveryTiming);
+    const canMaterialize = opts.session.shouldAttemptPendingMaterialization?.(attemptOpts) ?? true;
+    if (!canMaterialize) {
+      await opts.session.reconcilePendingQueueState?.({ force: true });
+      if (opts.abortSignal?.aborted) {
+        return { materialized: 0, stoppedReason: 'aborted' };
+      }
+      if (!(opts.session.shouldAttemptPendingMaterialization?.(attemptOpts) ?? true)) {
+        return { materialized: 0, stoppedReason: 'materialization_blocked' };
+      }
+    }
+
+    const result = await materializeNextPendingForDrain(
+      opts.session,
+      opts,
+    );
+    return result === 'materialized'
+      ? { materialized: 1, stoppedReason: 'max_pop_per_wake' }
+      : { materialized: 0, stoppedReason: result };
+  } catch (error) {
+    return { materialized: 0, stoppedReason: readDrainErrorStoppedReason(error, opts) };
+  }
 }
 
 async function materializeNextPendingForDrain(

@@ -1,26 +1,22 @@
 import * as React from 'react';
 import {
     getDesktopWindowChromePolicy,
+    getDesktopWindowChromePolicySnapshot,
     subscribeDesktopWindowChromePolicy,
-    type DesktopWindowChromePolicy,
 } from '@/utils/platform/desktopWindowBridge';
 
+const getDisabledPolicy = () => getDesktopWindowChromePolicySnapshot(false);
+const subscribeDisabled = () => () => {};
+
 /** Observes the native owner; this is a projection, never a persisted UI preference. */
-export function useDesktopWindowChromePolicy(enabled = true): DesktopWindowChromePolicy {
-    const [policy, setPolicy] = React.useState<DesktopWindowChromePolicy>({ strategy: 'none' });
+export function useDesktopWindowChromePolicy(enabled = true): ReturnType<typeof getDesktopWindowChromePolicySnapshot> {
+    const policy = React.useSyncExternalStore(
+        enabled ? subscribeDesktopWindowChromePolicy : subscribeDisabled,
+        enabled ? getDesktopWindowChromePolicySnapshot : getDisabledPolicy,
+        getDisabledPolicy,
+    );
     React.useEffect(() => {
-        if (!enabled) return;
-        let active = true;
-        let changed = false;
-        const unsubscribe = subscribeDesktopWindowChromePolicy((next) => {
-            changed = true;
-            setPolicy(next);
-        });
-        void getDesktopWindowChromePolicy().then((initial) => {
-            // A slow initial read cannot replace a newer user-initiated change.
-            if (active && !changed) setPolicy(initial);
-        });
-        return () => { active = false; unsubscribe(); };
+        if (enabled) void getDesktopWindowChromePolicy();
     }, [enabled]);
     return policy;
 }

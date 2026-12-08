@@ -13,16 +13,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Hosts that released UIs reject in `terminal.mode` and `terminal.requested` (Herdr through
+ * ui-web-v0.2.12, herdr-core and agent-manager through every release before them). The wire
+ * carries them as `plain` plus an additive `hostKind`/`requestedHostKind`; see
+ * projectSessionMetadataForWire.
+ */
+const WIRE_PROJECTED_TERMINAL_HOSTS: ReadonlySet<unknown> = new Set(['herdr', 'herdr_core', 'agent_manager']);
+
 function normalizeTerminalWireSelectors(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const { hostKind, requestedHostKind, ...terminal } = value;
   return {
     ...terminal,
-    ...(hostKind === 'herdr'
-      ? (terminal.mode === 'plain' ? { mode: 'herdr' } : {})
+    ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(hostKind)
+      ? (terminal.mode === 'plain' ? { mode: hostKind } : {})
       : (hostKind === undefined ? {} : { hostKind })),
-    ...(requestedHostKind === 'herdr'
-      ? (terminal.requested === 'plain' ? { requested: 'herdr' } : {})
+    ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(requestedHostKind)
+      ? (terminal.requested === 'plain' ? { requested: requestedHostKind } : {})
       : (requestedHostKind === undefined ? {} : { requestedHostKind })),
   };
 }
@@ -36,9 +44,31 @@ export function createHerdrTerminalMetadataSchema(zod: typeof z) {
   });
 }
 
+/** A herdr-core terminal: `terminalId` is its address (`t7`), stable for the life of that core. */
+export function createHerdrCoreTerminalMetadataSchema(zod: typeof z) {
+  return zod.object({
+    sessionName: zod.string(),
+    socketPath: zod.string(),
+    terminalId: zod.string(),
+  });
+}
+
+type HerdrCoreTerminalIdentity = z.infer<ReturnType<typeof createHerdrCoreTerminalMetadataSchema>>;
+
+/** Resolve the usable attachment identity while leaving the stored metadata shape unchanged. */
+export function normalizeHerdrCoreTerminalIdentity(
+  identity: Partial<HerdrCoreTerminalIdentity> | null | undefined,
+): HerdrCoreTerminalIdentity | null {
+  const sessionName = identity?.sessionName?.trim();
+  const socketPath = identity?.socketPath?.trim();
+  const terminalId = identity?.terminalId?.trim();
+  if (!sessionName || !socketPath || !terminalId) return null;
+  return { sessionName, socketPath, terminalId };
+}
+
 export function createSessionTerminalMetadataSchema(zod: typeof z) {
-  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console']);
-  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
+  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']);
+  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
   const schema = zod
     .object({
       // Optional only for compatibility with retirement tombstones written by the
@@ -69,6 +99,16 @@ export function createSessionTerminalMetadataSchema(zod: typeof z) {
         })
         .optional(),
       herdr: createHerdrTerminalMetadataSchema(zod).optional(),
+      herdrCore: createHerdrCoreTerminalMetadataSchema(zod).optional(),
+      agentManager: zod
+        .object({
+          /** agent-manager's tmux session for the row (`am_<terminalId>`) on its private server. */
+          sessionName: zod.string(),
+          socketPath: zod.string(),
+          terminalId: zod.string(),
+          paneId: zod.string().optional(),
+        })
+        .optional(),
       windows: zod
         .object({
           host: zod.enum(['windows_terminal', 'console']),
@@ -97,8 +137,9 @@ export type SessionTerminalMetadata = z.infer<typeof SessionTerminalMetadataSche
 /**
  * Released UIs through ui-web-v0.2.12 reject unknown values in both terminal
  * enums, rejecting the entire Session metadata. Keep those enum fields readable
- * and carry Herdr's actual host/request as additive passthrough properties.
- * Domain readers immediately normalize them; they are never a second selector.
+ * and carry the actual and requested Herdr, herdr-core or agent-manager host as additive
+ * passthrough properties. Domain readers immediately normalize them; they are never
+ * a second selector.
  */
 export function projectSessionMetadataForWire(metadata: unknown): unknown {
   if (!isRecord(metadata) || !isRecord(metadata.terminal)) return metadata;
@@ -108,8 +149,10 @@ export function projectSessionMetadataForWire(metadata: unknown): unknown {
     ...metadata,
     terminal: {
       ...terminal,
-      ...(terminal.mode === 'herdr' ? { mode: 'plain', hostKind: 'herdr' } : {}),
-      ...(terminal.requested === 'herdr' ? { requested: 'plain', requestedHostKind: 'herdr' } : {}),
+      ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(terminal.mode) ? { mode: 'plain', hostKind: terminal.mode } : {}),
+      ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(terminal.requested)
+        ? { requested: 'plain', requestedHostKind: terminal.requested }
+        : {}),
     },
   };
 }

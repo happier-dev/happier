@@ -23,7 +23,7 @@ type DeviceSttHandle = {
 export type DeviceSttController = Readonly<{
   clearHandsFreeSession: (sessionId?: string) => void;
   isHandsFreeSession: (sessionId: string) => boolean;
-  start: (sessionId: string) => Promise<void>;
+  start: (sessionId: string, signal?: AbortSignal) => Promise<void>;
   stop: (sessionId: string) => Promise<string>;
   setHandsFreeSession: (sessionId: string | null) => void;
 }>;
@@ -57,14 +57,16 @@ export function createDeviceSttController(deps: {
     handsFreeSessionId = null;
   };
 
-  const start = async (sessionId: string) => {
+  const start = async (sessionId: string, signal?: AbortSignal) => {
     const microphonePermission = await requestMicrophonePermission();
+    if (signal?.aborted) return;
     if (!microphonePermission.granted) {
       showMicrophonePermissionDeniedAlert(microphonePermission.canAskAgain);
       return;
     }
 
     const { ExpoSpeechRecognitionModule } = await import('expo-speech-recognition');
+    if (signal?.aborted) return;
 
     if (typeof ExpoSpeechRecognitionModule?.isRecognitionAvailable === 'function' && !ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
       deps.setState({ status: 'idle', sessionId: null, error: 'device_stt_unavailable' });
@@ -76,6 +78,7 @@ export function createDeviceSttController(deps: {
     if (Platform.OS !== 'web' && !isDomRuntime()) {
       try {
         const permissionsResponse = await ExpoSpeechRecognitionModule.requestPermissionsAsync?.();
+        if (signal?.aborted) return;
         if (permissionsResponse && permissionsResponse.granted === false) {
           deps.setState({ status: 'idle', sessionId: null, error: 'device_stt_permission_denied' });
           return;
@@ -84,6 +87,7 @@ export function createDeviceSttController(deps: {
         // Permission request best-effort.
       }
     }
+    if (signal?.aborted) return;
 
     handle?.endpointDetector.cancel();
     cleanupListeners();

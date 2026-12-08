@@ -62,6 +62,8 @@
  "pageProse.PAGE_PROSE.nav.p2": "Agents",
  "pageProse.PAGE_PROSE.nav.p3": "Empreses",
  "pageProse.PAGE_PROSE.nav.p4": "Documentació",
+ "pageProse.PAGE_PROSE.nav.p6": "Filosofia",
+ "pageProse.PAGE_PROSE.nav.p7": "Plans",
  "pageProse.PAGE_PROSE.securityPage.p3": "Seguretat",
  "pageProse.PAGE_PROSE.selfHost.p1": "Autoallotjament",
  "pageProse.PAGE_PROSE.terminalPage.p3": "Funció",
@@ -87,5 +89,14 @@
  "usageLimits.SERVICE_SUPPORT.claude-subscription.meter": "Sí",
  "usageLimits.SERVICE_SUPPORT.openai-codex.meter": "Sí",
  "usageLimits.SERVICE_SUPPORT.gemini.autoSwitch": "Cap",
- "usageLimits.SERVICE_SUPPORT.gemini.meter": "Sí"
+ "usageLimits.SERVICE_SUPPORT.gemini.meter": "Sí",
+ "navigation.FOOTER_COLUMNS.product.links.plans.label": "Plans",
+ "navigation.FOOTER_COLUMNS.open-source.links.how-happier-stays-free.label": "Com es manté gratuït Happier",
+ "navigation.FOOTER_COLUMNS.open-source.links.supporters.label": "Mecenes",
+ "navigation.FOOTER_COLUMNS.open-source.links.contributors.label": "Col·laboradors",
+ "navigation.FOOTER_LEGAL_LINKS.privacy.label": "Privadesa",
+ "navigation.FOOTER_LEGAL_LINKS.terms.label": "Condicions",
+ "navigation.FOOTER_LEGAL_LINKS.terms-of-sale.label": "Condicions de venda",
+ "navigation.FOOTER_LEGAL_LINKS.refunds.label": "Reemborsaments",
+ "navigation.FOOTER_LEGAL_LINKS.imprint.label": "Avís legal"
 }

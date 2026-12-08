@@ -3,8 +3,8 @@ import type { ConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol';
 import { parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 export type OpenCodeUsageLimitClassification = Readonly<{
-  kind: 'usage_limit' | 'rate_limit';
-  limitCategory: Extract<ConnectedServiceLimitCategoryV1, 'usage_limit' | 'rate_limit'>;
+  kind: 'usage_limit';
+  limitCategory: Extract<ConnectedServiceLimitCategoryV1, 'usage_limit'>;
   retryAfterMs: number | null;
   resetAtMs: number | null;
   quotaScope: 'account' | 'workspace' | 'unknown';
@@ -55,9 +55,11 @@ export function classifyOpenCodeUsageLimitError(params: Readonly<{
 
   const action = isRecord(record.action) ? record.action : {};
   const actionUrl = readString(action.url);
+  // Upstream OpenCode reports the Go allowance (5 hour / weekly / monthly) as QuotaExceeded
+  // (`provider.go-limit`, core `session/to-session-error.ts`): a capped allowance, not a throttle.
   return {
-    kind: 'rate_limit',
-    limitCategory: 'rate_limit',
+    kind: 'usage_limit',
+    limitCategory: 'usage_limit',
     retryAfterMs: retry.retryAfterMs,
     resetAtMs: retry.resetAtMs,
     quotaScope: readString(metadata.workspace) ? 'workspace' : 'account',

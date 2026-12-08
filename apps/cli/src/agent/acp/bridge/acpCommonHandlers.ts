@@ -128,6 +128,9 @@ export function normalizePermissionRequestOptionsForAcp(payload: unknown): unkno
     if (Array.isArray(container)) return container;
 
     const record = container as Record<string, unknown>;
+    const input = asRecord(record.input);
+    // The backend owns permission input. Older envelopes can still supply only a file target.
+    if (input && Object.keys(input).length > 0) return container;
     const toolCall = record.toolCall;
     if (!toolCall || typeof toolCall !== 'object' || Array.isArray(toolCall)) return container;
 

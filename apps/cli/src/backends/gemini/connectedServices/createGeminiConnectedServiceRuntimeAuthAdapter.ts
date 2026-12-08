@@ -1,3 +1,4 @@
+import { isConnectedServiceAccountReadConsented } from '@/daemon/connectedServices/consent/isConnectedServiceAccountReadConsented';
 import {
   ConnectedServiceCredentialRevisionV1Schema,
   type ConnectedServiceCredentialRecordV1,
@@ -113,13 +114,11 @@ function classifyGeminiRuntimeQuotaFailure(
     failingAccessTokenFingerprint: readString(selection?.credentialFingerprint),
     resetsAtMs: timing.resetAtMs,
     retryAfterMs: timing.retryAfterMs,
-    quotaScope: 'account' as const,
     planType: null,
     rateLimits: {
       limitCategory: category,
       retryAfterMs: timing.retryAfterMs,
       resetAtMs: timing.resetAtMs,
-      quotaScope: 'account',
     },
     // Honest provenance: Gemini classifications are derived from text evidence heuristics over
     // stderr/ACP error payloads, not a structured provider error contract.
@@ -164,6 +163,9 @@ export function createGeminiConnectedServiceRuntimeAuthAdapter(
       const record = readCredentialRecord(input);
       if (!record || record.serviceId !== 'gemini' || record.kind !== 'oauth' || !record.oauth?.accessToken) {
         return { status: 'unsupported', reason: 'missing_gemini_oauth_record' };
+      }
+      if (!isConnectedServiceAccountReadConsented({ serviceId: 'gemini', poolMember: Boolean(readString(readRecord(input.selection)?.groupId)) })) {
+        return { status: 'unsupported', reason: 'pool_consent_required' };
       }
 
       let quotaSnapshot: ConnectedServiceQuotaSnapshotV1;

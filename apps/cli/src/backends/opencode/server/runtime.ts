@@ -57,7 +57,7 @@ import {
   resolveOpenCodeDefaultProviderIdFromModelId,
 } from './openCodeModelParsing';
 import { parsePermissionRequest } from './openCodePermissionParsing';
-import { readOpenCodeUsageTelemetryFromMessageInfo } from './openCodeUsageTelemetry';
+import { readOpenCodeUsageModelId, readOpenCodeUsageTelemetryFromMessageInfo } from './openCodeUsageTelemetry';
 import { mapOpenCodeCompactionEventToAgentMessage, type OpenCodeCompactionAgentMessage } from './openCodeCompactionEvents';
 import {
   buildQuestionAnswersArray,
@@ -132,7 +132,7 @@ type RequiredMcpServerReadinessOutcome = Readonly<
 >;
 
 type OpenCodeToolObservationProvenance = Readonly<
-  | { source: 'provider-live-subscription' }
+  | { source: 'provider-live-subscription'; inputComplete?: boolean }
   | { source: 'control-plane-history' }
 >;
 
@@ -160,25 +160,30 @@ function normalizeNonNegativeInteger(value: unknown): number | null {
   return normalized >= 0 ? normalized : null;
 }
 
-function openCodeRetryStatusLooksLikeRateLimit(message: string): boolean {
-  return /\brate\s+limit\b/iu.test(message);
-}
-
 function openCodeRetryStatusLooksLikeUsageLimit(message: string): boolean {
   return /\b(usage\s+limit|quota|limit\s+reached|insufficient\s+credits|billing)\b/iu.test(message);
 }
 
-function buildOpenCodeRetryStatusError(status: Record<string, unknown>): Error {
+/**
+ * OpenCode v1.19.6 `session/retry.ts:99-144` marks native allowance retries with a structured
+ * `action.reason`: `account_rate_limit` for the Go allowance and `free_tier_limit` for the Zen free
+ * tier. A retry whose text only says "rate limit" is a throttle OpenCode is already waiting out.
+ */
+function readOpenCodeRetryAllowanceErrorName(status: Record<string, unknown>, message: string): string {
+  const action = status.action && typeof status.action === 'object' ? status.action as Record<string, unknown> : null;
+  const reason = normalizeString(action?.reason);
+  if (reason === 'account_rate_limit') return 'GoUsageLimitError';
+  if (reason === 'free_tier_limit') return 'FreeUsageLimitError';
+  return openCodeRetryStatusLooksLikeUsageLimit(message) ? 'FreeUsageLimitError' : 'OpenCodeRetryStatusError';
+}
+
+export function buildOpenCodeRetryStatusError(status: Record<string, unknown>): Error {
   const message = normalizeString(status.message) || 'OpenCode session is waiting before retrying';
   const retryNextAt = normalizeNonNegativeInteger(status.next);
   const retryAfterMs = retryNextAt === null ? null : Math.max(0, retryNextAt - Date.now());
   const attempt = normalizeNonNegativeInteger(status.attempt);
   const error = new Error(message);
-  error.name = openCodeRetryStatusLooksLikeRateLimit(message)
-    ? 'GoUsageLimitError'
-    : openCodeRetryStatusLooksLikeUsageLimit(message)
-    ? 'FreeUsageLimitError'
-    : 'OpenCodeRetryStatusError';
+  error.name = readOpenCodeRetryAllowanceErrorName(status, message);
   return Object.assign(error, {
     code: 'opencode_session_retry',
     type: 'opencode_session_retry',
@@ -247,7 +252,6 @@ export function createOpenCodeServerRuntime(params: {
   pendingQueue?: Readonly<{
     drainPending: (opts?: DrainPendingOptions) => Promise<DrainPendingResult>;
     shouldDrainPendingMessages?: () => boolean;
-    maxPopPerWake?: number;
     drainAfterStartOrLoad?: boolean;
   }>;
 }, deps: OpenCodeServerRuntimeDeps = {}) {
@@ -334,7 +338,10 @@ export function createOpenCodeServerRuntime(params: {
   let subscriptionAbort: AbortController | null = null;
   let serverConnectedDeferred = createDeferred<void>();
   let serverConnectedGenerationKey: string | null = null;
-  let currentContextWindowTokens: number | null = null;
+  let currentContextModelId: string | null = null;
+  const contextWindowTokensByModelId = new Map<string, number>();
+  let currentStep: { assistantMessageId: string; model: Record<string, unknown> } | null = null;
+  let pendingStepUsageRecovery: AbortController | null = null;
   const observedCompactionLifecycleIds = new Set<string>();
   let manualCompactionSequence = 0;
   let activeManualCompaction: { lifecycleId: string; terminalObserved: boolean } | null = null;
@@ -471,7 +478,7 @@ export function createOpenCodeServerRuntime(params: {
   const partTypeByPartKey = new Map<string, string>();
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
-  const toolCallSentByCallId = new Set<string>();
+  const toolCallForwardingByCallKey = new Map<string, Promise<void>>();
   const toolResultSentByCallId = new Set<string>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
@@ -838,13 +845,19 @@ export function createOpenCodeServerRuntime(params: {
       if (!sessionId) return;
       const c = await ensureClient();
 
-      const [config, agents, providers, commands] = await Promise.all([
+      const discoverySessionId = sessionId;
+      const isCurrentDiscovery = () => !resetInFlight && client === c && sessionId === discoverySessionId;
+      if (!isCurrentDiscovery()) return;
+
+      const [config, agents, discoveredModels, commands] = await Promise.all([
         c.globalConfigGet().catch(() => ({})),
         c.agentsList().catch(() => {
           logger.infoFile('[OpenCodeServer] Mode discovery failed; retaining the last available mode list');
           return null;
         }),
-        c.providersList().catch(() => {
+        c.providersList().then((providers) => (
+          isCurrentDiscovery() ? observeAvailableModels(c, providers) : null
+        )).catch(() => {
           logger.infoFile('[OpenCodeServer] Model discovery failed; retaining the last available model list');
           return null;
         }),
@@ -854,45 +867,25 @@ export function createOpenCodeServerRuntime(params: {
         }),
       ]);
 
+      if (!isCurrentDiscovery()) return;
       if (commands !== null) publishSlashCommandsToMetadata({ session: params.session, details: normalizeAvailableCommands(commands) });
 
       const defaultModelId = typeof (config as any)?.model === 'string' ? String((config as any).model).trim() : '';
-      const includedProviders = (Array.isArray(providers) ? providers : []).filter((p) => {
-        const id = normalizeString((p as any)?.id);
-        if (!id) return false;
-        return asRecord((p as any)?.models) !== null;
+      const variantCandidate = typeof configOverrides.variant === 'string' ? configOverrides.variant.trim() : null;
+      const availableModels: SessionModelEntry[] = (discoveredModels ?? []).map(({ id, modelID, model }) => {
+        const description = normalizeString(model?.family);
+        const contextWindowTokens = contextWindowTokensByModelId.get(id);
+        const modelOptions = modelSupportsReasoningVariants(model)
+          ? buildOpenCodeThinkingModelOptionsFromVariants(model?.variants, variantCandidate)
+          : null;
+        return {
+          id,
+          name: normalizeString(model?.name) || modelID,
+          ...(description ? { description } : {}),
+          ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+          ...(modelOptions ? { modelOptions } : {}),
+        };
       });
-
-      type SessionModelEntry = NonNullable<NonNullable<Metadata['sessionModelsV1']>['availableModels']>[number];
-      const variantCandidate = typeof configOverrides.variant === 'string' ? String(configOverrides.variant).trim() : null;
-      const availableModels: SessionModelEntry[] = [];
-      for (const p of includedProviders) {
-        const providerId = normalizeString((p as any)?.id);
-        if (!providerId) continue;
-        const modelsRec = asRecord((p as any)?.models);
-        if (!modelsRec) continue;
-        const keys = Object.keys(modelsRec).sort();
-        for (const key of keys) {
-          const modelRec = modelsRec[key];
-          const modelId = normalizeString(asRecord(modelRec)?.id) || key;
-          if (!isOpenCodeModelSelectable({ providerID: providerId, modelID: modelId, modelRecord: modelRec })) continue;
-          const fullId = `${providerId}/${modelId}`;
-          const name = normalizeString(asRecord(modelRec)?.name) || modelId;
-          const description = normalizeString(asRecord(modelRec)?.family) || '';
-          const supportsReasoning = modelSupportsReasoningVariants(modelRec);
-          const contextWindowTokens = readContextWindowTokensFromModelRecord(asRecord(modelRec) ?? {});
-          const modelOptions: SessionModelEntry['modelOptions'] | null = supportsReasoning
-            ? (buildOpenCodeThinkingModelOptionsFromVariants((asRecord(modelRec) as any)?.variants, variantCandidate) as SessionModelEntry['modelOptions'])
-            : null;
-          availableModels.push({
-            id: fullId,
-            name,
-            ...(description ? { description } : {}),
-            ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
-            ...(modelOptions ? { modelOptions } : {}),
-          });
-        }
-      }
 
       // Released `Agent.Info` separates the switchable `id` from the display `name`; V1 published
       // only `name`, so it remains the fallback identity.
@@ -914,12 +907,9 @@ export function createOpenCodeServerRuntime(params: {
         || (defaultModelId && availableModelIds.has(defaultModelId) ? defaultModelId : '')
         || availableModels[0]?.id
         || selectedModelId || defaultModelId || 'default';
-      if (providers !== null) {
-        currentContextWindowTokens =
-          availableModels.find((model) => model.id === currentModelId)?.contextWindowTokens ?? null;
-      }
+      if (discoveredModels !== null) currentContextModelId = currentModelId;
       const snapshot = await params.session.ensureMetadataSnapshot({ timeoutMs: 60_000 }).catch(() => null);
-      if (!snapshot) return;
+      if (!snapshot || !isCurrentDiscovery()) return;
 
       const updatedAt = Date.now();
       await params.session.updateMetadata((prev) => ({
@@ -940,7 +930,7 @@ export function createOpenCodeServerRuntime(params: {
             availableModes,
           },
         } : {}),
-        ...(providers !== null ? {
+        ...(discoveredModels !== null ? {
           sessionModelsV1: {
             v: 1 as const,
             provider,
@@ -1011,8 +1001,48 @@ export function createOpenCodeServerRuntime(params: {
     throw new Error('OpenCode server compactContext requires an active model');
   };
 
+  type OpenCodeProviderInventory = Awaited<ReturnType<OpenCodeServerRuntimeClient['providersList']>>;
+  type SessionModelEntry = NonNullable<NonNullable<Metadata['sessionModelsV1']>['availableModels']>[number];
+
+  const observeModel = (
+    inventoryClient: OpenCodeServerRuntimeClient,
+    providerID: string,
+    modelKey: string,
+    rawModel: unknown,
+  ) => {
+    const model = asRecord(rawModel);
+    const modelID = normalizeString(model?.id) || modelKey;
+    if (!isOpenCodeModelSelectable({ providerID, modelID, modelRecord: model })) return null;
+    const id = `${providerID}/${modelID}`;
+    const contextWindowTokens = readContextWindowTokensFromModelRecord(model ?? {});
+    // A missing limit does not supersede a concrete observation for the same model.
+    if (contextWindowTokens !== undefined && !resetInFlight && client === inventoryClient) {
+      contextWindowTokensByModelId.set(id, contextWindowTokens);
+    }
+    return { id, modelID, model };
+  };
+
+  const observeAvailableModels = (
+    inventoryClient: OpenCodeServerRuntimeClient,
+    providers: OpenCodeProviderInventory,
+  ) => {
+    const availableModels: NonNullable<ReturnType<typeof observeModel>>[] = [];
+    // Observe the inventory before unrelated discovery waits.
+    for (const providerInfo of providers) {
+      const providerID = normalizeString(providerInfo.id);
+      const models = asRecord(providerInfo.models);
+      if (!providerID || !models) continue;
+      for (const key of Object.keys(models).sort()) {
+        const observed = observeModel(inventoryClient, providerID, key, models[key]);
+        if (observed) availableModels.push(observed);
+      }
+    }
+    return availableModels;
+  };
+
   const findModelForProvider = (
-    providers: ReadonlyArray<{ id: string; models?: Record<string, unknown> }>,
+    inventoryClient: OpenCodeServerRuntimeClient,
+    providers: OpenCodeProviderInventory,
     providerID: string,
     modelID: string,
   ): OpenCodeModelRef | null => {
@@ -1031,17 +1061,15 @@ export function createOpenCodeServerRuntime(params: {
     const modelRecord = models[normalizedModelId]
       ?? Object.values(models).find((candidate) => normalizeString(asRecord(candidate)?.id) === normalizedModelId);
     if (!modelRecord) return null;
-    const resolvedModelId = normalizeString(asRecord(modelRecord)?.id) || normalizedModelId;
-    return isOpenCodeModelSelectable({ providerID: normalizedProviderId, modelID: resolvedModelId, modelRecord })
-      ? { providerID: normalizedProviderId, modelID: resolvedModelId }
-      : null;
+    const observed = observeModel(inventoryClient, normalizedProviderId, normalizedModelId, modelRecord);
+    return observed ? { providerID: normalizedProviderId, modelID: observed.modelID } : null;
   };
 
   const validateQualifiedModelAgainstProviderInventory = async (
     model: OpenCodeModelRef,
   ): Promise<OpenCodeModelRef> => {
     const c = await ensureClient();
-    let providers: Awaited<ReturnType<OpenCodeServerRuntimeClient['providersList']>>;
+    let providers: OpenCodeProviderInventory;
     try {
       providers = await c.providersList();
     } catch {
@@ -1055,6 +1083,7 @@ export function createOpenCodeServerRuntime(params: {
     );
     if (asRecord(providerInfo?.models)) {
       const inventoryMatch = findModelForProvider(
+        c,
         providers,
         model.providerID,
         model.modelID,
@@ -1093,12 +1122,12 @@ export function createOpenCodeServerRuntime(params: {
       normalizeString((config as Record<string, unknown>).model),
     );
     const defaultProviderMatch = defaultProviderId
-      ? findModelForProvider(providers, defaultProviderId, trimmed)
+      ? findModelForProvider(c, providers, defaultProviderId, trimmed)
       : null;
     if (defaultProviderMatch) return defaultProviderMatch;
 
     const matches = providers
-      .map((providerInfo) => findModelForProvider(providers, providerInfo.id, trimmed))
+      .map((providerInfo) => findModelForProvider(c, providers, providerInfo.id, trimmed))
       .filter((candidate): candidate is OpenCodeModelRef => candidate !== null);
     if (matches.length === 1) return matches[0];
 
@@ -1360,7 +1389,7 @@ export function createOpenCodeServerRuntime(params: {
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallSentByCallId);
+    clearForegroundEntries(toolCallForwardingByCallKey);
     clearForegroundEntries(toolResultSentByCallId);
     if (turnControlAbort) {
       try {
@@ -2470,6 +2499,7 @@ export function createOpenCodeServerRuntime(params: {
       providerError: unknown | null;
       providerErrorFingerprint: string | null;
       text: string;
+      createdAtMs: number;
     }>>();
     for (const rawMessage of rawMessages) {
       const message = asRecord(rawMessage);
@@ -2521,11 +2551,35 @@ export function createOpenCodeServerRuntime(params: {
         providerError,
         providerErrorFingerprint,
         text,
+        createdAtMs: projection.createdAtMs,
       });
     }
-    if (candidatesByMessageId.size !== 1) return false;
+    if (candidatesByMessageId.size === 0) return false;
 
-    const [messageId, candidate] = candidatesByMessageId.entries().next().value ?? [];
+    // A recovered provider attempt records a completed assistant message carrying `error` before the
+    // retry produces the terminal completion. Order the candidates by provider creation time (the sort
+    // is stable, so equal timestamps keep authoritative inventory order) and decide from the last
+    // completed attempt: a terminal completion after recovered errors is a success, while an error
+    // after the only terminal completion means the turn did not actually finish.
+    const orderedCandidates = [...candidatesByMessageId.entries()]
+      .sort((left, right) => left[1].createdAtMs - right[1].createdAtMs);
+    const terminalCandidates = orderedCandidates.filter(([, candidate]) => candidate.providerError === null);
+    if (terminalCandidates.length > 1) return false;
+    let chosenCandidate: (typeof orderedCandidates)[number] | null = null;
+    if (terminalCandidates.length === 0) {
+      // Ambiguous provider-error history is not a completion; keep failing closed through the
+      // stuck-idle fallback instead of picking one error.
+      const onlyCandidate = orderedCandidates.length === 1 ? orderedCandidates[0] : undefined;
+      if (onlyCandidate) chosenCandidate = onlyCandidate;
+    } else {
+      // The last qualifying attempt decides between success and fail-closed: with exactly one
+      // terminal completion, a newer provider error means the turn did not actually finish.
+      const latest = orderedCandidates[orderedCandidates.length - 1];
+      if (latest) chosenCandidate = latest;
+    }
+    if (!chosenCandidate) return false;
+
+    const [messageId, candidate] = chosenCandidate;
     if (!messageId || !candidate) return false;
     if (candidate.providerError !== null) {
       const failureText = extractOpenCodeErrorText(candidate.providerError);
@@ -3035,28 +3089,29 @@ export function createOpenCodeServerRuntime(params: {
     const hasMeaningfulInput = hasAnyMeaningfulInputFields(rawInput);
     const isBashLike = part.tool === 'bash' || part.tool === 'Bash' || part.tool === 'execute' || part.tool === 'Terminal';
     const commandHint = isBashLike ? extractBashCommandHint(rawInput) : '';
-    const shouldEmitToolCallNow =
-      !toolCallSentByCallId.has(callKey) &&
-      (hasMeaningfulInput || Boolean(commandHint) || isTerminalStatus);
-
-    if (shouldEmitToolCallNow) {
-      try {
-        await flushStreamWritersForSidechainBoundary(sidechainId);
-      } catch (error) {
-        logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
-          error,
-          sessionId: part.sessionID,
-          messageId: messageID,
-          callId,
+    let callForwarding = toolCallForwardingByCallKey.get(callKey);
+    if (!callForwarding && (provenance.inputComplete || hasMeaningfulInput || commandHint || isTerminalStatus)) {
+      // SSE handlers can overlap. Register the call before awaiting the stream flush so
+      // further observations share its publication and a terminal result follows it.
+      callForwarding = flushStreamWritersForSidechainBoundary(sidechainId)
+        .catch((error) => {
+          logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
+            error,
+            sessionId: part.sessionID,
+            messageId: messageID,
+            callId,
+          });
+        })
+        .then(() => {
+          params.session.sendAgentMessage(
+            provider,
+            { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
+            { meta },
+          );
         });
-      }
-      toolCallSentByCallId.add(callKey);
-      params.session.sendAgentMessage(
-        provider,
-        { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
-        { meta },
-      );
+      toolCallForwardingByCallKey.set(callKey, callForwarding);
     }
+    if (callForwarding) await callForwarding;
 
     const isBackgroundLaunch = (toolLower === 'task' || toolLower === 'subagent') && status === 'completed'
       && (asRecord(part.state.metadata)?.background === true || asRecord(part.state.metadata)?.status === 'running')
@@ -3151,6 +3206,25 @@ export function createOpenCodeServerRuntime(params: {
     return work.finally(() => {
       pendingWorkForObservedTurn.delete(work);
     });
+  };
+
+  const forwardLiveToolPart = (
+    part: NonNullable<ReturnType<typeof parseOpenCodeToolPart>>,
+    sidechainId: string | null,
+    inputComplete = false,
+  ): Promise<void> => {
+    const observedEpoch = turnChangeCollectorEpoch;
+    const work = sendToolFromPart(part, sidechainId, observedEpoch, { source: 'provider-live-subscription', inputComplete })
+      .catch((error) => {
+        logger.infoFile('[OpenCodeServer] opencode_live_tool_forwarding_failed');
+        logger.debug('[OpenCodeServer] live tool forwarding failed', error);
+      });
+    void trackPendingTurnToolForwardingWork(work).finally(() => {
+      if (observedEpoch === turnChangeCollectorEpoch && idleSignalSeen && turnPromptActive) {
+        void maybeResolveTurnOnIdleSignal();
+      }
+    });
+    return work;
   };
 
   const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
@@ -3493,7 +3567,67 @@ export function createOpenCodeServerRuntime(params: {
       });
   };
 
-  const handleSessionNextGuardEvent = (type: string, identity: OpenCodeEventIdentity | null): boolean => {
+  const publishUsageTelemetry = (info: unknown, remoteSessionId: string): void => {
+    const modelId = readOpenCodeUsageModelId(info);
+    const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
+      info,
+      fallbackContextWindowTokens: contextWindowTokensByModelId.get(modelId ?? currentContextModelId ?? '') ?? null,
+    });
+    if (!usageTelemetry) return;
+
+    params.session.sendAgentMessage(provider, {
+      type: 'token_count',
+      id: randomUUID(),
+      key: `opencode-session:${remoteSessionId}`,
+      used: usageTelemetry.used,
+      size: usageTelemetry.size,
+      ...(usageTelemetry.model ? { model: usageTelemetry.model } : {}),
+      ...(usageTelemetry.cost ? { cost: usageTelemetry.cost } : {}),
+    });
+  };
+
+  const publishNativeStepUsage = (
+    record: Record<string, unknown>,
+    remoteSessionId: string,
+    assistantMessageId: string,
+  ): void => {
+    const step = currentStep?.assistantMessageId === assistantMessageId ? currentStep : null;
+    if (step) currentStep = null;
+    if (!assistantMessageId || !asRecord(record.tokens)) return;
+
+    pendingStepUsageRecovery?.abort();
+    pendingStepUsageRecovery = null;
+    const publish = (model: unknown): boolean => {
+      const info = { ...record, role: 'assistant', model };
+      if (!readOpenCodeUsageModelId(info)) return false;
+      publishUsageTelemetry(info, remoteSessionId);
+      return true;
+    };
+    if (step && publish(step.model)) return;
+
+    // V2 does not replay a missed start. Recover its model without delaying turn events.
+    const c = client;
+    if (!c) return;
+    const generation = readCurrentServerConnectedGenerationKey();
+    const recovery = new AbortController();
+    pendingStepUsageRecovery = recovery;
+    const signal = subscriptionAbort ? AbortSignal.any([recovery.signal, subscriptionAbort.signal]) : recovery.signal;
+    void c.sessionMessageGet({ sessionId: remoteSessionId, messageId: assistantMessageId, signal }).then((message) => {
+      if (resetInFlight || signal.aborted || c !== client || remoteSessionId !== sessionId
+        || generation !== readCurrentServerConnectedGenerationKey()) return;
+      const info = asRecord(asRecord(message)?.info);
+      if (info?.role === 'assistant' && info.id === assistantMessageId) publish(info.model);
+    }).catch((error: unknown) => {
+      if (!signal.aborted) logger.infoFile('[OpenCodeServer] Could not recover the model for native step usage', error);
+    }).finally(() => {
+      if (pendingStepUsageRecovery === recovery) pendingStepUsageRecovery = null;
+    });
+  };
+
+  const handleSessionNextGuardEvent = (
+    type: string,
+    identity: OpenCodeEventIdentity | null,
+  ): boolean => {
     if (!type.startsWith('session.next.')) return false;
     if (!identity) return false;
     const rec = identity.record;
@@ -3518,31 +3652,31 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (type.startsWith('session.next.tool.')) {
-      // Released V2 subagent calls use native tool frames, not V1 message.part frames.
-      // Feed their state into the same ToolPart owner before the foreground-only guard.
+      const phase = type.slice('session.next.tool.'.length);
+      const terminalStatus = phase === 'success' ? 'completed' : phase === 'failed' ? 'error' : phase;
+      const terminal = isTerminalOpenCodeToolPartStatus(terminalStatus);
+      // Released V2 sends the name on input.started. Later frames carry only the call ID.
       const nativeCallId = normalizeString(rec.id);
       const existing = nativeCallId ? observedToolPartByCallKey.get(buildOpenCodeToolCallKey(eventSessionId, nativeCallId)) : null;
       const nativeToolName = normalizeString(rec.name) || existing?.tool || '';
-      if (nativeCallId && nativeToolName && (nativeChildSidechainId || nativeToolName === 'subagent' || nativeToolName === 'task')) {
-        const status = type.endsWith('.success') ? 'completed' : type.endsWith('.failed') ? 'error' : 'running';
+      if (nativeCallId && nativeToolName) {
         const content = Array.isArray(rec.content) ? rec.content : [];
         const output = content.map((entry) => asRecord(entry)).filter((entry) => entry?.type === 'text')
           .map((entry) => typeof entry?.text === 'string' ? entry.text : '').join('\n');
         const part = parseOpenCodeToolPart({
           type: 'tool', sessionID: eventSessionId, messageID: rec.assistantMessageID,
           callID: nativeCallId, tool: nativeToolName,
-          state: { status, input: rec.input ?? existing?.state.input ?? {},
+          state: { status: terminal ? terminalStatus : 'running', input: rec.input ?? existing?.state.input ?? {},
             metadata: rec.metadata ?? existing?.state.metadata,
             output, ...(rec.error ? { error: extractOpenCodeErrorText(rec.error) } : {}) },
         });
         if (part) {
-          const work = sendToolFromPart(part, nativeChildSidechainId ?? null, turnChangeCollectorEpoch, { source: 'provider-live-subscription' });
-          void trackPendingTurnToolForwardingWork(work).catch((error) => {
-            logger.infoFile('[OpenCodeServer] opencode_native_subagent_tool_forwarding_failed');
-            logger.debug('[OpenCodeServer] native subagent tool forwarding failed', error);
-          });
+          void forwardLiveToolPart(part, nativeChildSidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          return true;
         }
       }
+      // Older or incomplete frames can still establish foreground activity by call ID.
+      // Their missing tool identity prevents transcript publication.
       if (nativeChildSidechainId || !turnPromptActive) return true;
       const callId = normalizeString(rec.callID)
         || normalizeString(rec.callId)
@@ -3550,14 +3684,6 @@ export function createOpenCodeServerRuntime(params: {
         || normalizeString(rec.toolCallId)
         || normalizeString(rec.id);
       if (callId) {
-        const terminal = (
-          type === 'session.next.tool.success'
-          || type === 'session.next.tool.completed'
-          || type === 'session.next.tool.failed'
-          || type === 'session.next.tool.cancelled'
-          || type === 'session.next.tool.canceled'
-          || type === 'session.next.tool.aborted'
-        );
         foregroundToolTracker.observeSessionNextTool({
           sessionId: eventSessionId,
           callId,
@@ -3599,6 +3725,13 @@ export function createOpenCodeServerRuntime(params: {
         );
       }
       markTurnActivity();
+      if (type === 'session.next.step.started') {
+        const model = asRecord(rec.model);
+        currentStep = assistantMessageId && model ? { assistantMessageId, model } : null;
+      }
+      if (type === 'session.next.step.ended' || type === 'session.next.step.failed') {
+        publishNativeStepUsage(rec, eventSessionId, assistantMessageId);
+      }
       return true;
     }
 
@@ -3746,21 +3879,7 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
-        info,
-        fallbackContextWindowTokens: currentContextWindowTokens,
-      });
-      if (!usageTelemetry) return;
-
-      params.session.sendAgentMessage(provider, {
-        type: 'token_count',
-        id: randomUUID(),
-        key: `opencode-session:${infoSessionId}`,
-        used: usageTelemetry.used,
-        size: usageTelemetry.size,
-        ...(usageTelemetry.model ? { model: usageTelemetry.model } : {}),
-        ...(usageTelemetry.cost ? { cost: usageTelemetry.cost } : {}),
-      });
+      publishUsageTelemetry(info, infoSessionId);
       return;
     }
 
@@ -3781,21 +3900,7 @@ export function createOpenCodeServerRuntime(params: {
           idleSignalSeen = false;
           idleSignalSeenViaControlPlane = false;
         }
-        const observedTurnChangeCollectorEpoch = turnChangeCollectorEpoch;
-        const toolWork = sendToolFromPart(
-          maybeTool,
-          sidechainId,
-          observedTurnChangeCollectorEpoch,
-          { source: 'provider-live-subscription' },
-        ).catch((error) => {
-          logger.debug('[OpenCodeServer] tool handler failed (non-fatal)', error);
-        });
-        void trackPendingTurnToolForwardingWork(toolWork).finally(() => {
-          if (observedTurnChangeCollectorEpoch === turnChangeCollectorEpoch && idleSignalSeen && turnPromptActive) {
-            void maybeResolveTurnOnIdleSignal();
-          }
-        });
-        return toolWork;
+        return forwardLiveToolPart(maybeTool, sidechainId);
       }
       const messageID = normalizeString(part.messageID);
       if (projection.kind === 'ignored_internal' || (sessionID === sessionId && compactionInProgress && !sidechainId)) {
@@ -4225,9 +4330,6 @@ export function createOpenCodeServerRuntime(params: {
       logPrefix: '[OpenCodeServer]',
       reason: 'opencode_server_start_or_load',
     };
-    if (pendingQueue.maxPopPerWake !== undefined) {
-      drainOptions.maxPopPerWake = pendingQueue.maxPopPerWake;
-    }
     if (pendingQueue.shouldDrainPendingMessages) {
       drainOptions.shouldContinue = pendingQueue.shouldDrainPendingMessages;
     }
@@ -4270,7 +4372,7 @@ export function createOpenCodeServerRuntime(params: {
       };
     },
 
-    async startOrLoad(opts: { resumeId?: string | null } = {}): Promise<string> {
+    async startOrLoad(opts: { resumeId?: string | null; importHistory?: boolean } = {}): Promise<string> {
       invalidateMcpServersForCurrentDirectory();
       const c = await ensureClient();
       const assertCurrentClient = (): void => {
@@ -4310,6 +4412,9 @@ export function createOpenCodeServerRuntime(params: {
         const existingVendorSessionId = readOpenCodeSessionRuntimeHandleFromMetadata(snapshot).vendorSessionId ?? '';
         const marker = snapshot && typeof snapshot === 'object' ? (snapshot as any).opencodeResumeHistoryImportV1 : null;
         const shouldSkipHistoryImport =
+          // Normal resume already has a canonical Happier transcript. Honor the
+          // prompt loop's policy even when old runtime identity hints are absent.
+          opts.importHistory === false ||
           (existingVendorSessionId && existingVendorSessionId === resumeId) ||
           Boolean(marker && typeof marker === 'object' && (marker as any).v === 1 && String((marker as any).remoteSessionId ?? '') === resumeId);
         if (shouldSkipHistoryImport) {
@@ -4891,7 +4996,11 @@ export function createOpenCodeServerRuntime(params: {
         selectedAgent = null;
         selectedModel = null;
         selectedModelWasQualifiedOverride = false;
-        currentContextWindowTokens = null;
+        currentContextModelId = null;
+        contextWindowTokensByModelId.clear();
+        currentStep = null;
+        pendingStepUsageRecovery?.abort();
+        pendingStepUsageRecovery = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;
         for (const key of Object.keys(configOverrides)) delete configOverrides[key];

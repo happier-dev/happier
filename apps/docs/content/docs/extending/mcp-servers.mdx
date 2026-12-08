@@ -88,6 +88,10 @@ Today, Happier can detect provider-native MCP servers for:
 
 Detected servers are shown as **read-only**. You can use this view to understand what the selected backend already has configured, or import those definitions into Happier-managed MCP settings.
 
+In unreleased development builds, Claude Code detection reads your user configuration and can also find shared and private project definitions. Choose a directory on the selected machine. Happier looks for shared `.mcp.json` files in that directory and its parents. It looks up private definitions for the current Git workspace, or for the selected directory outside Git. A linked Git worktree reads the main checkout’s private definitions and imports them into the selected worktree.
+
+When a project import creates a binding, it binds the server to the source workspace on that machine. Claude Code’s disabled status for the selected directory affects preview and stays in Claude Code’s settings. Update both the app and daemon to use the full set of project results.
+
 ### Preview
 
 Shows the effective tool picture for a specific combination of:
@@ -95,6 +99,8 @@ Shows the effective tool picture for a specific combination of:
 - backend/provider
 - machine
 - workspace or directory
+
+When starting a session in the selected directory, MCP preview and launch use the same path, including any trailing spaces in its name.
 
 Use this tab when you want to answer:
 
@@ -134,6 +140,33 @@ For remote servers, you provide:
 - the URL
 - optional headers
 - optional environment variables
+
+Starting with CLI 0.2.22, ACP agents can connect directly to managed
+HTTP or SSE endpoints when they advertise support for that transport during
+session setup. Use a credential-free URL and leave the headers and environment
+empty for direct delivery. Happier uses its stdio bridge when the agent lacks
+support or when the server has configured headers, environment values, or a URL
+with credentials, a query string, or a fragment.
+
+In unreleased development builds, Claude Code can use the same direct
+delivery; released CLIs ignore this setting. Set
+`HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` in the environment of the Happier CLI or
+daemon that starts the session. Claude Code then receives eligible managed
+servers, and Happier's own tools server, as URLs instead of stdio bridge
+commands. Happier's tools server listens on `http://127.0.0.1:<port>`, with a
+port chosen per session. This is off by default.
+
+If your organization restricts Claude Code's MCP servers, ask your administrator
+to approve the HTTP endpoint. Claude Code matches `serverCommand` entries against
+the entire stdio command, including the port that changes between Happier
+sessions. A `serverUrl` pattern such as `http://127.0.0.1:*` admits the changing
+port and also matches other HTTP MCP endpoints on that loopback address. Review
+that scope before adding the rule. Claude Code still applies its managed policy
+to direct connections. [Claude Code's MCP policy reference](https://code.claude.com/docs/en/managed-mcp#match-servers-by-url-command-or-name)
+
+Before the agent starts, the spawn preview can show whether an ACP connection
+is eligible for direct delivery. The running agent confirms transport support
+when the session opens.
 
 ### Import JSON
 
@@ -362,6 +395,38 @@ Use strict mode when you want the startup behavior to be fail-closed instead of 
 3. Deselect a default Happier-managed server you do not want
 4. Select an additional Happier-managed server you want for this session only
 5. Start the session
+
+### Select tools when creating a session from the CLI
+
+`happier session create --mcp-selection-json <json>` accepts a selection object.
+For example, start with saved MCP defaults disabled and include one saved server:
+
+```bash
+happier session create --mcp-selection-json '{"v":1,"managedServersEnabled":false,"forceIncludeServerIds":["repo-tools"],"forceExcludeServerIds":[]}'
+```
+
+Use saved server IDs in the include and exclude arrays. Exclusion wins when an ID
+appears in both. All fields are optional: the version defaults to `1`, managed
+servers default to enabled, and the arrays default to empty. Disabling managed
+defaults still allows explicitly included servers. It also leaves the built-in
+Happier tools enabled and leaves agent-native MCP configuration unchanged.
+
+In **unreleased development source**, set `happierToolsEnabled` to `false` to omit
+the built-in Happier server and Pi tools extension, along with their tool guidance:
+
+```bash
+happier session create --mcp-selection-json '{"v":1,"managedServersEnabled":false,"happierToolsEnabled":false}'
+```
+
+Omitting `happierToolsEnabled` preserves enabled built-in tools. The opt-out needs
+an updated CLI **and the updated daemon on the target machine**; older runners
+ignore this field and still expose built-in tools. It controls tool delivery for
+the session, rather than restricting the agent's native tools, filesystem,
+network, or ability to invoke an installed CLI.
+
+The development CLI rejects unknown fields such as `{"servers":[]}` and values
+that are not objects, instead of silently selecting defaults. Run
+`happier session create --help` to see the accepted fields in your installed CLI.
 
 ## Troubleshooting
 

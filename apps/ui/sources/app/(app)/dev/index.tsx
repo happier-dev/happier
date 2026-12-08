@@ -13,9 +13,10 @@ import { sync } from '@/sync/sync';
 import { getServerUrl, setServerUrl, validateServerUrl } from '@/sync/domains/server/serverConfig';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useUnistyles } from 'react-native-unistyles';
-import { setLastViewedVersion, getLatestVersion } from '@/changelog';
+import { setLastViewedReleaseId, getChangelogEntries } from '@/changelog';
 import { t } from '@/text';
 import { MotionPreviewDevSection } from '@/components/devSettings/MotionPreviewDevSection';
+import { PlansPromptsPreviewDevSection } from '@/components/devSettings/PlansPromptsPreviewDevSection';
 import { StoryDeckPreviewDevSection } from '@/components/devSettings/StoryDeckPreviewDevSection';
 import { WebHmrDevSettingsSection } from '@/components/devSettings/WebHmrDevSettingsSection';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -276,6 +277,8 @@ export default function DevScreen() {
 
             <MotionPreviewDevSection />
 
+            <PlansPromptsPreviewDevSection />
+
             {/* Test Features */}
             <ItemGroup title="Test Features" footer="These actions may affect app stability">
                 <Item
@@ -311,10 +314,8 @@ export default function DevScreen() {
                     subtitle="Show 'What's New' banner again"
                     icon={<Icon name="sparkle" size={29} color="#007AFF" />}
                     onPress={() => {
-                        // Set to latest - 1 so it shows as unread
-                        // (setting to 0 triggers first-install logic that auto-marks as read)
-                        const latest = getLatestVersion();
-                        setLastViewedVersion(Math.max(0, latest - 1));
+                        // Use an older identity so the current release becomes unread.
+                        setLastViewedReleaseId(getChangelogEntries()[1]?.id ?? '0');
                         Modal.alert('Done', 'Changelog reset. Restart app to see the banner.');
                     }}
                 />
@@ -338,12 +339,6 @@ export default function DevScreen() {
 
             {/* System */}
             <ItemGroup title="System">
-                <Item
-                    title="Purchases"
-                    subtitle="View subscriptions and entitlements"
-                    icon={<Icon name="credit-card" size={29} color="#007AFF" />}
-                    onPress={() => router.push('/dev/purchases')}
-                />
                 <Item
                     title="Expo Constants"
                     subtitle="View expoConfig, manifests, and system constants"

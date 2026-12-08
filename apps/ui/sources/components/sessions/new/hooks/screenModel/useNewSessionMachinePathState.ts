@@ -3,6 +3,7 @@ import * as React from 'react';
 import { resolvePreferredMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { normalizeOptionalParam } from '@/profileRouteParams';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useStableRecentPathsResolver } from '@/utils/sessions/useStableRecentPathsForMachine';
 
@@ -19,7 +20,7 @@ function normalizePathParam(raw: unknown): string {
     const normalized = normalizeOptionalParam(
         typeof raw === 'string' || Array.isArray(raw) ? raw : undefined,
     );
-    return typeof normalized === 'string' ? normalized.trim() : '';
+    return readNonBlankPath(normalized) ?? '';
 }
 
 export function useNewSessionMachinePathState(params: Readonly<{
@@ -107,8 +108,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
     }, []);
 
     const [selectedPath, setSelectedPathState] = React.useState<string>(() => {
-        const trimmedPath = normalizePathParam(params.pathParam);
-        if (trimmedPath) return trimmedPath;
+        const routePath = normalizePathParam(params.pathParam);
+        if (routePath) return routePath;
         const persistedPath = getPersistedPathForMachine(selectedMachineId);
         if (persistedPath) return persistedPath;
         return getBestPathForMachine(selectedMachineId);
@@ -164,8 +165,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
         hasUserSelectedMachineRef.current = true;
         setSelectedMachineIdState(machineId);
         hasUserEditedPathRef.current = false;
-        const trimmedPath = normalizePathParam(params.pathParam);
-        applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineId) || getBestPathForMachine(machineId));
+        const routePath = normalizePathParam(params.pathParam);
+        applyCommittedSelectedPath(routePath || getPersistedPathForMachine(machineId) || getBestPathForMachine(machineId));
     }, [applyCommittedSelectedPath, getBestPathForMachine, getPersistedPathForMachine, hasMachine, params.machineIdParam, params.pathParam, selectedMachineId]);
 
     React.useEffect(() => {
@@ -214,12 +215,12 @@ export function useNewSessionMachinePathState(params: Readonly<{
         // causing the persisted effect to run again against a stale selectedMachineId.
         if (resolvePersistedMachineId() !== null) return;
         const machineIdToUse = resolveMachineId(null);
-        const trimmedPath = normalizePathParam(params.pathParam);
+        const routePath = normalizePathParam(params.pathParam);
 
         hasUserSelectedMachineRef.current = false;
         setSelectedMachineIdState(machineIdToUse);
         hasUserEditedPathRef.current = false;
-        applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
+        applyCommittedSelectedPath(routePath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
     }, [applyCommittedSelectedPath, getBestPathForMachine, getPersistedPathForMachine, params.machines, params.pathParam, resolveMachineId, selectedMachineId]);
 
     // Keep selection valid when machine snapshots change (server/account switch, revoke, reconnect).
@@ -259,28 +260,28 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setSelectedMachineIdState(machineIdToUse);
 
         if (hasUserEditedPathRef.current) return;
-        const trimmedPath = normalizePathParam(params.pathParam);
+        const routePath = normalizePathParam(params.pathParam);
         hasUserEditedPathRef.current = false;
-        applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
+        applyCommittedSelectedPath(routePath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
     }, [applyCommittedSelectedPath, getBestPathForMachine, getPersistedPathForMachine, params.machineIdParam, params.pathParam, resolveMachineId, selectedMachineId]);
 
     // Handle path route param from picker screens (main's navigation pattern)
     React.useEffect(() => {
-        const trimmedPath = normalizePathParam(params.pathParam);
+        const routePath = normalizePathParam(params.pathParam);
         const routeMachineId = normalizeMachineIdParam(params.machineIdParam);
 
         if (routeMachineId && !hasMachine(routeMachineId)) {
             return;
         }
 
-        if (trimmedPath === lastAppliedPathParamRef.current) {
+        if (routePath === lastAppliedPathParamRef.current) {
             return;
         }
 
-        lastAppliedPathParamRef.current = trimmedPath;
-        if (trimmedPath && trimmedPath !== selectedPath) {
+        lastAppliedPathParamRef.current = routePath;
+        if (routePath && routePath !== selectedPath) {
             hasUserEditedPathRef.current = false;
-            applyCommittedSelectedPath(trimmedPath);
+            applyCommittedSelectedPath(routePath);
         }
     }, [applyCommittedSelectedPath, hasMachine, params.machineIdParam, params.pathParam, selectedPath]);
 

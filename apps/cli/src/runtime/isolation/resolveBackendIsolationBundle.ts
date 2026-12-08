@@ -11,8 +11,14 @@ function readDefinedProcessEnv(): Record<string, string> {
   return env;
 }
 
-export function resolveBackendIsolationBundle(_request: BackendIsolationRequest): BackendIsolationBundle {
+/**
+ * The generic base of every isolated run; a backend's `resolveIsolation` contribution builds on it.
+ * Execution runs get their connected accounts from the daemon materializer, so inherited ones are
+ * scrubbed. An ephemeral task runs on its session's behalf and keeps that session's account.
+ */
+export function resolveBackendIsolationBundle(request: BackendIsolationRequest): BackendIsolationBundle {
+  const env = readDefinedProcessEnv();
   return {
-    env: stripInheritedConnectedServiceEnvironment(readDefinedProcessEnv()),
+    env: request.scope === 'ephemeral_task' ? env : stripInheritedConnectedServiceEnvironment(env),
   };
 }

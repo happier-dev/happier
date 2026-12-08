@@ -6,7 +6,7 @@ export type CliCommandSurfaceEntry = Readonly<{
   allowTmux: boolean;
 }>;
 
-export const RESUME_COMMAND_USAGE = 'happier resume [<session-id-or-prefix>]';
+export const RESUME_COMMAND_USAGE = 'happier resume [<session-id-or-prefix> [--background]]';
 
 const COMMAND_SURFACE_MANIFEST: readonly CliCommandSurfaceEntry[] = [
   {

@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+import * as resume from './resolve-release-resume.mjs';
+import { projectReleaseStatus } from './project-release-status.mjs';
+
+const repository = 'happier-dev/happier';
+
+function origin(id, platforms, { sourceSha = 'a'.repeat(40), jobSourceSha = 'c'.repeat(40), expoAction = 'full', corruptDigest = false, corruptStatusSource = false, failedPlatform = '' } = {}) {
+  const run = { id, run_number: id, path: '.github/workflows/release.yml', event: 'workflow_dispatch', status: 'completed',
+    conclusion: 'success', head_branch: 'dev', head_sha: jobSourceSha,
+    html_url: `https://github.com/${repository}/actions/runs/${id}`, repository: { full_name: repository }, head_repository: { full_name: repository } };
+  const status = projectReleaseStatus('standard', { RELEASE_RUN: String(id), RELEASE_RUN_URL: run.html_url,
+    RELEASE_RUN_NAME: `RELEASE (rel_native_source_${id})`, RELEASE_CHANNEL: 'production', SOURCE_SHA: sourceSha, HMAINT_OPERATION_ID: `rel_native_source_${id}`,
+    REQUEST_DEPLOY_UI: 'true', DEPLOY_UI_EXPO_ACTION: expoAction, DEPLOY_UI_WEB: 'true', DEPLOY_UI_DESKTOP_MODE: 'none' });
+  if (corruptStatusSource) status.surfaces.find(s => s.id === 'deploy_ui').identity.sourceSha = 'e'.repeat(40);
+  const archive = Buffer.from(JSON.stringify(status));
+  const digest = `sha256:${createHash('sha256').update(archive).digest('hex')}`;
+  const artifacts = [{ id: id * 10, name: 'happier-release-status-production', expired: false,
+    digest: corruptDigest ? `sha256:${'0'.repeat(64)}` : digest, workflow_run: { id, head_sha: jobSourceSha } },
+    ...platforms.map((platform, index) => ({ id: id * 10 + index + 1, name: `ui-mobile-production-${platform}-production`,
+      expired: false, digest, workflow_run: { id, head_sha: jobSourceSha } }))];
+  const jobs = platforms.map((platform, index) => ({ id: id * 100 + index, run_id: id, head_sha: jobSourceSha,
+    name: `Release production channel / deploy_ui / Mobile native (local runner) / Build (${platform})`, status: 'completed', conclusion: failedPlatform === platform ? 'failure' : 'success',
+    steps: [{ name: 'EAS build (pipeline)', status: 'completed', conclusion: 'success' }] }));
+  return { run, artifacts, jobs, archive, sourceSha };
+}
+
+// Only the OS subprocess boundary is substituted: real status projection, origin/digest admission,
+// resume resolution, native-job matching, pagination and platform selection execute unchanged.
+function github(pages) {
+  const requests = [];
+  const all = pages.flat();
+  const capture = (command, args, options) => {
+    requests.push([command, ...args]);
+    if (command === 'unzip') return all.find(entry => entry.archive.equals(lastArchive)).archive.toString();
+    assert.equal(command, 'gh');
+    assert.equal(args[0], 'api');
+    const endpoint = args[1];
+    if (endpoint.includes('/actions/workflows/release.yml/runs?')) {
+      const page = Number(new URL(`https://api.github.com/${endpoint}`).searchParams.get('page'));
+      return JSON.stringify({ workflow_runs: (pages[page - 1] ?? []).map(entry => entry.run) });
+    }
+    const match = endpoint.match(/\/actions\/runs\/(\d+)\/(artifacts|jobs)/);
+    if (match) {
+      const entry = all.find(entry => entry.run.id === Number(match[1]));
+      return JSON.stringify([{ [match[2]]: entry[match[2]] }]);
+    }
+    const zip = endpoint.match(/\/actions\/artifacts\/(\d+)\/zip$/);
+    assert.ok(zip, endpoint);
+    const entry = all.find(entry => entry.artifacts[0].id === Number(zip[1]));
+    lastArchive = entry.archive;
+    writeFileSync(options.stdio[1], lastArchive);
+    return '';
+  };
+  let lastArchive;
+  return { capture, requests };
+}
+
+test('latest production native sources paginate past OTA/APK-only runs and retain each platform latest source', async () => {
+  const ota = origin(40, [], { expoAction: 'ota' });
+  ota.artifacts.push({ ...ota.artifacts[0], id: 401, name: 'ui-mobile-production-android-production-apk' });
+  const android = origin(30, ['android'], { sourceSha: 'b'.repeat(40) });
+  const ios = origin(20, ['ios']);
+  const boundary = github([[ota, android], [ios]]);
+  assert.deepEqual(await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }), {
+    android: { sourceSha: android.sourceSha, runId: 30 }, ios: { sourceSha: ios.sourceSha, runId: 20 },
+  });
+  assert.equal(boundary.requests.filter(args => args[2]?.endsWith('/zip')).length, 2);
+  assert.ok(boundary.requests.some(args => args[2]?.includes('page=2')));
+  assert.ok(!boundary.requests.some(args => args[2]?.includes('page=3')));
+});
+
+test('successful run and native artifact cannot replace failed native job proof', async () => {
+  const boundary = github([[origin(30, ['android', 'ios'], { failedPlatform: 'ios' })]]);
+  await assert.rejects(() => resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }),
+    error => error.code === 'HOTFIX_NATIVE_BASELINE_UNAVAILABLE' && /ios/.test(error.message));
+});
+
+for (const corrupt of ['corruptDigest', 'corruptStatusSource']) test(`native source discovery refuses ${corrupt} at exact-origin admission`, async () => {
+  const boundary = github([[origin(30, ['android', 'ios'], { [corrupt]: true })]]);
+  await assert.rejects(() => resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }),
+    error => error.code === 'HOTFIX_NATIVE_BASELINE_UNAVAILABLE');
+});

@@ -1,13 +1,67 @@
-import { describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonMcpServersDetectResponseSchema } from '@happier-dev/protocol';
 
+import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 
 describe('rpcHandlers.mcpServers (detect)', () => {
+  it('only exposes project definitions with representable scopes to clients that infer the root', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'happier-mcp-scoped-detect-')));
+    try {
+      const workspaceRoot = join(dir, 'workspace');
+      const configDir = join(dir, 'claude-config');
+      await mkdir(workspaceRoot);
+      await mkdir(configDir);
+      vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+      const server = { type: 'stdio', command: 'sample-mcp', args: [] };
+      const claudeJson = join(configDir, '.claude.json');
+      const projectJson = join(workspaceRoot, '.mcp.json');
+      await writeFile(claudeJson, JSON.stringify({
+        mcpServers: { 'user-server': server },
+        projects: { [workspaceRoot]: { disabledMcpServers: ['user-server'], mcpServers: { 'local-server': server } } },
+      }));
+      await writeFile(projectJson, JSON.stringify({ mcpServers: { 'project-server': server } }));
+
+      const rpcHandlerManager = new RpcHandlerManager({
+        scopePrefix: 'machine-1',
+        encryptionKey: null,
+        encryptionVariant: 'plain',
+      });
+      registerMachineMcpServersRpcHandlers({ rpcHandlerManager });
+      const request = { machineId: 'machine-1', providers: ['claude'], directory: workspaceRoot };
+      const detect = async (payload: unknown) => DaemonMcpServersDetectResponseSchema.parse(
+        await rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT, payload),
+      );
+
+      const legacy = await detect(request);
+      expect(legacy.ok).toBe(true);
+      if (!legacy.ok) return;
+      expect(legacy.servers.map(({ name }) => name).sort()).toEqual(['project-server', 'user-server']);
+      expect(legacy.servers.find(({ name }) => name === 'user-server')?.enabled).toBeNull();
+      expect(legacy.warnings).toContainEqual(expect.objectContaining({ provider: 'claude', code: 'unsupported' }));
+
+      const current = await detect({ ...request, supportsExplicitWorkspaceRoot: true });
+      expect(current.ok).toBe(true);
+      if (!current.ok) return;
+      expect(current.servers.map(({ name }) => name).sort()).toEqual(['local-server', 'project-server', 'user-server']);
+      expect(current.servers.find(({ name }) => name === 'local-server')?.source).toEqual({
+        kind: 'project', path: claudeJson, workspaceRoot,
+      });
+      expect(current.servers.find(({ name }) => name === 'user-server')).toMatchObject({
+        enabled: null, disabledInSelectedDirectory: true,
+      });
+      expect(current.warnings).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('detects Codex MCP servers from CODEX_HOME config.toml without returning secrets', async () => {
     const prevCodexHome = process.env.CODEX_HOME;
     const dir = await mkdtemp(join(tmpdir(), 'happier-mcp-detect-'));

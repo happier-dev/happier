@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 
@@ -13,6 +15,11 @@ export function resolveInheritedTerminalHostLifecycle(metadata: Readonly<{
 export function buildTerminalAttachmentMetadataFromHostHandle(
   handle: TerminalHostHandle,
 ): NonNullable<Metadata['terminal']> | null {
+  if (handle.kind === 'herdr_core') {
+    const herdrCore = normalizeHerdrCoreTerminalIdentity(handle);
+    return herdrCore ? { mode: 'herdr_core', herdrCore } : null;
+  }
+
   const sessionName = handle.sessionName.trim();
   if (!sessionName) return null;
 
@@ -37,6 +44,22 @@ export function buildTerminalAttachmentMetadataFromHostHandle(
     return {
       mode: 'herdr',
       herdr: {
+        sessionName,
+        socketPath,
+        terminalId,
+        ...(paneId ? { paneId } : {}),
+      },
+    };
+  }
+
+  if (handle.kind === 'agent_manager') {
+    const socketPath = handle.socketPath?.trim();
+    const terminalId = handle.terminalId?.trim();
+    if (!socketPath || !terminalId) return null;
+    const paneId = handle.paneId?.trim();
+    return {
+      mode: 'agent_manager',
+      agentManager: {
         sessionName,
         socketPath,
         terminalId,
@@ -87,6 +110,46 @@ export function buildTerminalHostHandleFromAttachmentMetadata(
       socketPath,
       terminalId,
       ...(paneId ? { paneId } : {}),
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+  }
+  if (terminal.mode === 'agent_manager') {
+    const sessionName = terminal.agentManager?.sessionName?.trim();
+    const socketPath = terminal.agentManager?.socketPath?.trim();
+    const terminalId = terminal.agentManager?.terminalId?.trim();
+    if (!sessionName || !socketPath || !terminalId) return null;
+    const paneId = terminal.agentManager?.paneId?.trim();
+    return {
+      kind: 'agent_manager',
+      sessionName,
+      socketPath,
+      terminalId,
+      ...(paneId ? { paneId } : {}),
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        // Happier created the row, so it owns the row's whole tmux session.
+        topology: 'exclusive',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+  }
+  if (terminal.mode === 'herdr_core') {
+    const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+    if (!identity) return null;
+    return {
+      kind: 'herdr_core',
+      ...identity,
+      paneId: identity.terminalId,
       attachMetadata: {
         attachStrategy: 'terminal_host',
         topology: 'shared',

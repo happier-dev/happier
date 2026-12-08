@@ -1,5 +1,18 @@
 # Pending delivery architecture
 
+## Idleness evidence (development)
+
+The single-session `GET /v2/sessions/:sessionId` response includes optional
+`pendingBlockedNoEffectCount`: queued blocked inputs whose protocol delivery
+status proves that no provider effect is possible. The database reads this count
+with the session's existing Pending counters in one snapshot. Uncertain delivery,
+unknown reasons, and missing reasons do not contribute to this proof.
+
+The CLI subtracts only this proven subset when checking for an in-flight turn.
+An older server's missing proof preserves conservative treatment of all Pending
+input. `pendingCount` and `pendingBlockedCount` keep their existing meanings;
+list and socket payloads do not carry the additional detail-only count.
+
 ## Explicit non-interrupting delivery (development)
 
 **Steer now** requests immediate delivery of the exact Pending row without
@@ -17,6 +30,18 @@ the canonical Pending owner returns it to ordinary delivery admission, including
 `after_runtime_idle`. Explicit steering does not require the foreground or
 background activity summary to become idle first.
 
+Claims are otherwise one provider invocation at a time: the server rejoins an
+unresolved `delivering` claim before claiming another row. Steers are the
+exception. While every unresolved claim is a `steer` and the runner reports the
+turn as `active_steerable`, the server may claim a further steer row
+(`steer_if_active` or `steer_now`) without waiting for the earlier steer's
+acceptance. The provider queues each steer natively and injects all of them, in
+order, at its next input boundary, with per-steer acceptance evidence (Claude
+Code replays each queued message and records one `queued_command` attachment per
+prompt). Any other candidate, an unresolved non-steer claim, or a turn that is no
+longer steerable rejoins the unresolved claim first. The runner's claim gate
+likewise ignores held steer claims and leaves the decision to the server rule.
+
 Claude terminal readiness uses positive native generation evidence even when a
 turn-start lifecycle signal is missing or delayed. Input safety and provider
 acceptance remain owned by the existing terminal readiness and custody paths.
@@ -32,11 +57,18 @@ itself does not establish provider acceptance of that follow-up.
 ## Composer busy-steer policy (development)
 
 `decideSessionMessageDelivery` owns the requested action for ordinary composer
-sends. Both configured delivery modes, **Queue in agent** and **Pending until
-ready**, honor **Steer immediately** by durably enqueuing `steer_if_active` when
-the session supports steering. An explicit per-send Pending intent or the
-**Server pending** busy policy keeps `enqueue`. Runtime readiness and payload
-steerability still gate delivery through the existing Pending owner.
+sends. With a Pending-capable CLI, the `agent_queue` and `server_pending`
+values of `sessionMessageSendMode` take the same durable Pending path, so the
+settings screen exposes one choice (**Steer into the current turn**, **Queue
+until the turn ends**, **Interrupt and send**) through
+`resolveSessionBusySendBehavior` / `getSessionBusySendBehaviorSettings` in
+`submitMode.ts`. It writes the two existing keys, so older clients keep reading
+them. A `steer_immediately` busy policy durably enqueues `steer_if_active` when
+the session supports steering; an explicit per-send Pending intent or the
+`server_pending` busy policy keeps `enqueue`. Runtime readiness and payload
+steerability still gate delivery through the existing Pending owner, and a
+`steer_if_active` row that cannot steer the active turn shows the
+`steer_unavailable_waiting_for_turn` wait reason.
 
 The existing-session composer's send button offers per-message choices on long
 press (or right-click on web): **Steer now** when steering is supported, **Queue**,
@@ -79,6 +111,25 @@ requests server settlement. The server transaction commits or updates the
 transcript message and removes that Pending row before publishing the message
 event and the separate Pending count/version event.
 
+In development source, native Codex app-server acceptance explicitly identifies
+primary-turn delivery. `SessionClient` retains the exact Pending row until its
+bound canonical turn's begin has been acknowledged through the existing durable
+mutation outbox. Local journal admission alone does not establish publication.
+The target may already be terminal; delayed acceptance still belongs to the
+captured input and turn. Native steering binds to the existing turn before
+provider dispatch, and retries before acceptance can bind the same input to a
+new turn. Locally handled clear and compact commands explicitly require no turn.
+Provider dispatch does not wait for network publication, and transcript anchors
+still wait for accepted input commitment.
+
+Other accepted-input producers retain their released opaque delivery contract
+and emit a default-level file diagnostic when using it. Their exact Pending
+acceptance does not yet establish a canonical primary-turn publication barrier.
+In particular, Claude terminal queued steering may be consumed by a later turn;
+its submission or acceptance callback cannot safely bind to whichever turn is
+currently active. Missing delivery classification is never interpreted as a
+no-turn command.
+
 In development source, Claude's Agent SDK and legacy remote runtimes share
 `createClaudeRemotePromptSettlementTracker`. They request the documented
 [`--replay-user-messages`](https://code.claude.com/docs/en/cli-reference) acknowledgment and correlate its main-chain user UUID
@@ -111,11 +162,22 @@ surfaces a runtime issue; it does not make an already accepted prompt undelivere
 or eligible for replay. The arbiter owns this ordering even when the transcript
 evidence arrives while the terminal injection is still completing.
 
+Claude unified-terminal prompt identity uses one normalizer for submission hooks,
+transcript acceptance, and echo suppression. In development source it accounts
+for native paste wrappers, line endings, and Claude's expansion of each pasted
+tab to four spaces (observed in Claude Code 2.1.316). A replay seed containing
+tab-indented history must therefore correlate with the provider's space-expanded
+prompt; other indentation and content differences remain distinct.
+
 An in-flight Claude unified-terminal steer stays pending while Claude holds it in
 its native queue. `UserPromptSubmit` can fire at enqueue and does not prove that
 Claude has consumed the steer. The arbiter accepts a steer from its exact
 transcript consumption evidence; the existing queued-command matcher correlates
 the native enqueue/remove episode with its main-chain `queued_command` attachment.
+The attachment may precede native queue consumption, so the custody episode joins
+both facts in either order. Native cancellation and plugin-discard removals do
+not establish acceptance, and available native command and delivery identities
+keep a canceled episode separate from an identical replacement.
 The session scanner observes that evidence after awaiting earlier visible-message
 commits, including known resumes and rows appended while the replay baseline loads.
 There is no separate acceptance-only follower of the resume transcript.
@@ -164,6 +226,13 @@ acceptance or settlement; an absent server row with a stale mounted Pending row
 points to client convergence. Host contention can delay either path and is not
 itself evidence of a projection defect.
 
+In development source, a Pending claim that conflicts with the transcript at
+the same `localId` moves to blocked delivery. The server preserves both
+records and publishes the new Pending version and blocked count. The conflict
+cannot establish whether the provider previously saw the input. Dismiss the
+blocked item to resume queued delivery, or use Send as new after checking the
+transcript for prior delivery.
+
 Accepted settlement retries transient server `internal` errors, transaction
 unavailability, and lost socket acknowledgements through the same exact-`localId`
 operation while its session/runtime authority remains current. This retries only
@@ -177,6 +246,39 @@ diagnostic with the session and `localId`. This includes server no-ops or
 not-found responses without exact committed proof, and unexpected resolution
 crashes. The diagnostic is present at the default session file log level and
 does not write to the provider's interactive terminal.
+
+## Pi terminal handoff (development)
+
+The native Pi bridge confirms when it invokes the stock Pi submission API. Pi
+can still transform, consume or reject the input during preparation. Happier
+projects the actual user turn from Pi's events. An error after confirmed handoff
+is visible in the terminal. When the bridge reply is lost, the original Pending
+item follows the existing uncertain-delivery path. The existing turn lifecycle
+publishes readiness after the Pi transcript is committed and the turn settles.
+
+The exact settlement socket event `pending-delivery-accepted-v1` also accepts
+`{ v: 2, sessionId, localId, outcome: 'handed_off' }`. The current authenticated
+session publisher can retire an active provider claim for that exact `localId`.
+The server updates the existing Pending counts, version, activation and
+participant projections in one transaction. The successful response carries
+`didResolve`, `pendingCount`, `pendingBlockedCount` and `pendingVersion`.
+An already absent row returns current state with `didResolve: false`. Removing
+a row publishes the existing Pending update. Settlement retries contact the
+server only. V1 keeps its transcript-writing acceptance contract.
+
+Eligible CLI launches require `capabilities.session.pendingTerminalHandoff`
+to be `true` in `GET /v1/features`. Servers that omit it use the existing RPC
+launch path. The capability is separate from the Pending input protocol version,
+which describes the broader queue contract.
+
+When a Pending snapshot drops several locally admitted sends before their
+transcript rows arrive, the app checks their local IDs in one authenticated
+request to `POST /v2/sessions/:sessionId/messages/by-local-id`. The request
+carries `localIds` and the response lists only `absentLocalIds`. A confirmed
+absence clears that local Pending projection. A matching transcript row replaces
+it after the row reaches the app. An unavailable lookup preserves the projection
+and the app still applies the rest of the Pending snapshot. Older servers
+continue to materialize ordinary sends in the transcript.
 
 ## Live runner wake-up recovery (development)
 
@@ -204,6 +306,11 @@ the current Runtime Activity contract, waits for the publisher's snapshot
 settlement before claiming input.
 Authentication failures and unsupported contracts still fail closed; this
 recovery adds no polling or reconnect side effects.
+
+If a claim is deferred with `runtime_activity_unknown`, the runner retries with
+the exact committed idle revision when its runtime activity publisher can prove
+one. This also covers claims whose effective delivery timing is tightened by
+the session client while account settings are converging.
 
 In current development source, an admitted prompt does not wait for the daemon's
 `prompt_or_steer` lifecycle response. That notification informs recovery and
@@ -265,7 +372,8 @@ because the attached provider may already be working.
 
 Local fast-start retains a deferred session client across the switch to remote.
 That wrapper must forward provider input outcomes and delivery-state reads to the
-attached `SessionClient`, which owns acceptance and settlement. Buffering or
+attached `SessionClient`, which owns acceptance and settlement. It also forwards
+the activity revision read and wait used by the idle claim retry. Buffering or
 submitting a provider prompt alone does not settle its Pending row.
 The same forwarding preserves the all-blocked queue signal used by Claude's
 ready notification, so blocked messages do not suppress completion indefinitely.
@@ -281,8 +389,10 @@ turns unresolved delivery claims into `delivery_outcome_uncertain`.
 Pending Queue V2 remains the sole durable owner of message custody, ordering, and exact-row actions. An inactive-session start request is a small session-level authorization for one exact eligible queued row; it is not another message-delivery state machine and does not change that row's delivery priority.
 
 - The server transaction that mutates Pending rows is the only writer of the current activation authorization. Pending Input V2 accepts `resumeWhenAvailable` as a mutation command, applies it atomically to the existing Session authorization, and never persists it as a second row-level desired state.
+- In development, explicit `steer_now` requests authorize runtime activation just like `send_now`, unless the mutation explicitly sets `resumeWhenAvailable: false`. The row retains its non-interrupting steering action. Ordinary `enqueue` and conditional `steer_if_active` requests need an explicit resume authorization.
 - `Session.lastActiveAt` is the lifecycle fence. An authorization at or before that value is stale and is not projected. Publisher activity therefore invalidates an old start request without a second client-owned timestamp.
 - The Pending activation hint is lossy notification only. The authorization persisted on `Session` is authoritative.
+- A retained resume recipe may name a replaced Machine. Activation uses the existing authenticated Machine-locality resolver to recognize its successor and targets that daemon without rewriting historical Session metadata. An unrelated or unverified Machine remains ineligible to start the Session.
 - The daemon on the session's exact owning machine is the only unattended starter. It consumes live hints and one finite reconnect scan through the same activator, re-reads the session and exact Pending row, and then uses the existing inactive-session resume path.
 - Machine unreachability leaves the request in `waiting`. A genuine terminal inability to start records `failed`; it is not retried merely because a daemon reconnects. When the machine is reachable, explicit **Retry** uses the canonical manual resume action. While it is offline, **Process when online** re-arms the same exact Session authorization without changing the row's delivery action.
 - Current clients delegate unattended starts only when the server advertises Pending Input V2 and the exact target machine advertises daemon activation support. Otherwise they retain the released direct-resume compatibility path.

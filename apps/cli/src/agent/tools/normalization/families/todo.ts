@@ -57,11 +57,14 @@ function coerceTodosArray(rawInput: unknown): UnknownRecord[] | null {
             ? (record as any).todos
             : Array.isArray((record as any)?.items)
                 ? (record as any).items
-                : Array.isArray((record as any)?._acp?.rawInput)
-                    ? (record as any)._acp.rawInput
-                    : Array.isArray(rawInput)
-                        ? rawInput
-                        : null;
+                // agy `update_steps`: `{ steps: [{ title, status }] }`.
+                : Array.isArray((record as any)?.steps)
+                    ? (record as any).steps
+                    : Array.isArray((record as any)?._acp?.rawInput)
+                        ? (record as any)._acp.rawInput
+                        : Array.isArray(rawInput)
+                            ? rawInput
+                            : null;
 
     if (!direct) return null;
     const out: UnknownRecord[] = [];

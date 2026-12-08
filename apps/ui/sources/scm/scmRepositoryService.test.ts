@@ -184,6 +184,16 @@ describe('snapshotToScmStatus', () => {
         expect(status.behindCount).toBe(1);
         expect(status.stashCount).toBe(3);
     });
+
+    it('derives counters from the full-set totals when the entry list is a truncated prefix', () => {
+        const status = snapshotToScmStatus(makeSnapshot({
+            entriesPresentation: 'truncated',
+            totals: { changedFiles: 900, untrackedFiles: 400 } as UiScmWorkingSnapshot['totals'],
+        }));
+        expect(status.isDirty).toBe(true);
+        expect(status.modifiedCount).toBe(500);
+        expect(status.untrackedCount).toBe(400);
+    });
 });
 
 describe('ScmRepositoryService.fetchSnapshotForSession', () => {
@@ -481,6 +491,27 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         expect(result?.capabilities?.operationLabels?.commit).toBe('Commit changes');
     });
 
+    it('carries the entry truncation facts into the ui snapshot', async () => {
+        vi.spyOn(storage, 'getState').mockReturnValue({
+            sessions: {
+                session_1: { id: 'session_1', metadata: { machineId: 'machine-a', path: '/repo' } },
+            },
+        } as any);
+        vi.mocked(sessionScmStatusSnapshot).mockResolvedValue({
+            success: true,
+            snapshot: {
+                ...makeScmSnapshot(),
+                entriesPresentation: 'truncated',
+                totals: { ...makeScmSnapshot().totals, changedFiles: 9_000 },
+            },
+        } as any);
+
+        const result = await new ScmRepositoryService().fetchSnapshotForSession('session_1');
+
+        expect(result?.entriesPresentation).toBe('truncated');
+        expect(result?.totals.changedFiles).toBe(9_000);
+    });
+
     it('preserves protocol repo metadata in the ui snapshot shape', async () => {
         vi.spyOn(storage, 'getState').mockReturnValue({
             sessions: {
@@ -732,6 +763,25 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
             { path: '/Users/tester/repo', branch: 'main', isCurrent: true },
             { path: '/Users/tester/repo-feature-auth', branch: 'feature/auth', isCurrent: false },
         ]);
+    });
+
+    it('keeps snapshots for literal sibling repository paths separate', async () => {
+        const sibling = '/repo';
+        const selected = '/repo ';
+        vi.mocked(machineScmStatusSnapshot)
+            .mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: sibling } }) })
+            .mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: selected } }) });
+
+        const service = new ScmRepositoryService();
+        const fetch = (path: string) => service.fetchSnapshotForMachinePath({ machineId: 'machine-a', path });
+        const read = (path: string) => service.readCachedSnapshotForMachinePath({ machineId: 'machine-a', path });
+
+        await fetch(sibling);
+        expect.soft(read(selected)).toBeNull();
+
+        await fetch(`${selected}/src`);
+        expect(read(sibling)?.repo.rootPath).toBe(sibling);
+        expect(read(selected)?.repo.rootPath).toBe(selected);
     });
 
     it('normalizes projectKey to the repo root when the request path is a subdirectory and the backend omits projectKey', async () => {

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const architecturePlugin = require('../../apps/ui/plugins/withAndroidReactNativeArchitectures.js');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -28,12 +32,52 @@ test('EAS apk build profiles use assembleRelease (no interactive prompt in non-i
   }
 });
 
-test('EAS production APK build enables size reduction (minify, shrink resources, single arch)', async () => {
+test('production APK profiles keep arm64 and release shrinking enabled', () => {
   const eas = readEasJson();
-  const profile = eas?.build?.['production-apk'] ?? {};
-  const env = profile?.env ?? {};
+  for (const profileName of ['production-apk', 'production-preview-apk', 'preview-apk']) {
+    const env = eas.build[profileName].env;
+    assert.equal(env.HAPPIER_ANDROID_BUILD_ARCHS, 'arm64-v8a', profileName);
+    assert.equal(env.HAPPIER_ANDROID_ENABLE_MINIFY, '1', profileName);
+    assert.equal(env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES, '1', profileName);
+    assert.match(env.HAPPIER_ANDROID_GRADLE_JVMARGS, /-Xmx4096m/, profileName);
+  }
+});
 
-  assert.equal(env.HAPPIER_ANDROID_BUILD_ARCHS, 'arm64-v8a', 'production-apk should build a single ABI to keep the APK small');
-  assert.equal(env.HAPPIER_ANDROID_ENABLE_MINIFY, '1', 'production-apk should enable R8 minification');
-  assert.equal(env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES, '1', 'production-apk should enable resource shrinking');
+test('Android release native modules inherit the app NDK and profile architectures', () => {
+  for (const relativePath of [
+    'packages/sherpa-native/android/build.gradle',
+    'apps/ui/modules/happier-crypto-worker/android/build.gradle',
+  ]) {
+    const gradle = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+    assert.match(gradle, /ndkVersion rootProject\.ext\.ndkVersion/, relativePath);
+    assert.match(gradle, /project\.findProperty\("reactNativeArchitectures"\)\?\.split\(","\)/, relativePath);
+    assert.match(gradle, /abiFilters\(\*reactNativeArchitectures\)/, relativePath);
+  }
+});
+
+test('store Android profiles build an unminified ARM-only AAB', async (t) => {
+  const previous = process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = previous;
+  });
+  const eas = readEasJson();
+  const profileNames = ['production', 'preview', 'production-preview'];
+  if (eas.build.alpha) profileNames.push('alpha');
+  for (const profileName of profileNames) {
+    const profile = eas.build[profileName];
+    assert.doesNotMatch(profile.android?.gradleCommand ?? '', /assembleRelease/, profileName);
+    assert.equal(profile.env.HAPPIER_ANDROID_APK_ARCHS, undefined, profileName);
+    if (profile.env.HAPPIER_ANDROID_BUILD_ARCHS === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = profile.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    const config = architecturePlugin({ name: 'fixture', slug: 'fixture' });
+    const result = await config.mods.android.gradleProperties({
+      ...config,
+      modRequest: { introspect: false },
+      modResults: [{ type: 'property', key: 'reactNativeArchitectures', value: 'armeabi-v7a,arm64-v8a,x86,x86_64' }],
+    });
+    assert.equal(result.modResults.find(property => property.key === 'reactNativeArchitectures').value, 'armeabi-v7a,arm64-v8a', profileName);
+    assert.equal(profile.env.HAPPIER_ANDROID_ENABLE_MINIFY, undefined, profileName);
+    assert.equal(profile.env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES, undefined, profileName);
+  }
 });

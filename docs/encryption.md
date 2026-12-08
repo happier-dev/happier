@@ -255,6 +255,12 @@ encryption variant; it excludes payloads, ciphertext, keys, and Machine/Session
 identifiers. This is a diagnostic for rejected input, which can also be malformed,
 rather than proof of a key mismatch or a migration of existing device keys.
 
+Development clients interpret the canonical safe target-failure envelope after
+decoding Session and Machine RPC responses. A successful relay acknowledgment
+does not make a target failure successful. Encrypted target failures remain inside
+the encrypted response; the relay does not need access to their content. Ordinary
+business results, including `{ ok: false }`, retain their method-defined meaning.
+
 #### Plain Machines (development)
 
 Current 0.2 development source adds genuine plain Machine metadata, daemon state,
@@ -518,6 +524,14 @@ Messages are encrypted as `MessageContent` and then base64 encoded:
   }
 }
 ```
+
+Agent state is sent whole in every `update-state` packet, so `completedRequests` is not a log.
+The CLI write path (`ApiSessionClient.updateAgentState` through
+`retireCompletedRequestHistory`) drops a plain permission decision once it is already on the
+server and settled before the latest turn ended (or before this runner started). It keeps grants
+that later allowlists read, response claims, user-action entries such as questions, and any id
+that is outstanding again. A write whose packet would exceed the relay packet budget
+(`HAPPIER_RPC_RESPONSE_MAX_BYTES`) fails with `agent_state_too_large` instead of being sent.
 
 ### Machine metadata (encrypted)
 ```json

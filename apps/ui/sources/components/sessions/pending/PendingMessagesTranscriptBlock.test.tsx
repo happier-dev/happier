@@ -1,7 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import {
@@ -250,6 +250,11 @@ vi.mock('@/components/ui/scroll/useScrollEdgeFades', () => ({
         onContentSizeChange: () => {},
         onScroll: () => {},
     }),
+}));
+
+// Genuine boundary: thumbnails are read from the session machine over RPC.
+vi.mock('@/components/sessions/files/content/imagePreview/useSessionImagePreview', () => ({
+    useSessionImagePreview: () => ({ status: 'loaded', uri: 'blob:preview', svgXml: null, error: null }),
 }));
 
 vi.mock('@/components/ui/layout/layout', () => ({
@@ -524,6 +529,47 @@ describe('PendingMessagesTranscriptBlock', () => {
             text: 'hello\nworld',
         }));
         expect(modalPrompt).not.toHaveBeenCalled();
+    });
+
+    it('keeps the uploaded attachments of a queued message visible, as its committed row will paint them', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const attachmentsBlock = 'Attachments:\n[attachments]\n- .happier/uploads/u1/shot.png (image/png)\n[/attachments]';
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                id: 'p1',
+                // A server-replayed image-only send: no typed text, so no display form survives.
+                text: attachmentsBlock,
+                displayText: undefined,
+                createdAt: 0,
+                updatedAt: 0,
+                localId: 'p1',
+                source: 'server_pending',
+                rawRecord: {
+                    role: 'user',
+                    content: { type: 'text', text: attachmentsBlock },
+                    meta: {
+                        happier: {
+                            kind: 'attachments.v1',
+                            payload: {
+                                attachments: [
+                                    { name: 'shot.png', path: '.happier/uploads/u1/shot.png', mimeType: 'image/png', sizeBytes: 10 },
+                                    { name: 'notes.pdf', path: '.happier/uploads/u1/notes.pdf', mimeType: 'application/pdf', sizeBytes: 20 },
+                                ],
+                            },
+                        },
+                    },
+                },
+            }],
+            discardedMessages: [],
+            canOpenFiles: true,
+            canPreviewMedia: true,
+        }));
+
+        expect(screen.findByTestId('message-session-media-inline-image:.happier/uploads/u1/shot.png')).toBeTruthy();
+        expect(screen.findByTestId('message-attachments-row')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('notes.pdf');
+        expect(screen.getTextContent()).not.toContain('[attachments]');
     });
 
     it('renders a per-message pending affordance label', async () => {
@@ -1750,6 +1796,28 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.nonSteerableNotice')).toBeNull();
         expect(screen.findByTestId('pendingMessages.steerBlockedTerminalDraftNotice')).toBeNull();
         expect(screen.findByTestId('pendingMessages.clearTerminalComposer')).toBeNull();
+    });
+
+    it('keeps a draft-blocked message queued without offering to clear an inactive session', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = createSessionFixture({
+            id: 's1',
+            active: false,
+            presence: 0,
+            agentState: {
+                controlledByUser: false,
+                capabilities: { terminalComposerClearSupported: true, terminalComposerDraftPresent: true },
+            },
+        });
+        const pending = terminalDraftBlockedPendingMessage();
+        const screen = await renderScreen(<PendingMessagesTranscriptBlock
+            sessionId="s1"
+            pendingMessages={[pending]}
+            discardedMessages={[]}
+        />);
+
+        expect(screen.getTextContent()).toContain(`${t('session.pendingMessages.title')} (1)`);
+        expect(Boolean(screen.findByTestId('pendingMessages.clearTerminalComposer'))).toBe(false);
     });
 
     it('does not invoke clear-composer when confirmation is cancelled', async () => {

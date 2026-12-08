@@ -605,7 +605,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const mcp = await executor.execute('sessions.spawn.mcp_servers.preview' as any, {
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      path: '/repo ',
       mcpSelection: {
         v: 1,
         managedServersEnabled: true,
@@ -631,7 +631,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionsSpawnMcpServersPreview).toHaveBeenCalledWith({
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      path: '/repo ',
       mcpSelection: {
         v: 1,
         managedServersEnabled: true,
@@ -667,7 +667,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       optionsSourceId: 'sessions.spawn.mcp_servers.preview',
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      directory: '/repo ',
     });
 
     expect(deps.sessionsSpawnProfilesList).toHaveBeenCalledWith({
@@ -683,7 +683,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionsSpawnMcpServersPreview).toHaveBeenCalledWith({
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      directory: '/repo ',
     });
   });
 
@@ -1105,7 +1105,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
-    const res = await executor.execute('action.spec.search', { query: '', limit: 50 }, { surface: 'mcp' });
+    const res = await executor.execute('action.spec.search', { query: '', limit: 100 }, { surface: 'mcp' });
     expect(res.ok).toBe(true);
     expect((res as any).result.actionSpecs.some((spec: any) => spec.id === 'session.mode.set')).toBe(true);
     expect((res as any).result.actionSpecs.some((spec: any) => spec.id === 'ui.voice_global.reset')).toBe(false);

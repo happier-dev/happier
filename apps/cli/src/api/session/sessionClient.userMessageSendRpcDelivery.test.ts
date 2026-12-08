@@ -1,6 +1,8 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
+import { HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, createPendingFirstInputCommitter } from '@/daemon/spawn/pendingFirstInput';
 import {
   createMockSession as createMockSessionBase,
   createPlainSessionFixture as createPlainSessionFixtureBase,
@@ -83,7 +85,8 @@ vi.mock('./connection/createSessionSocketTransport', () => ({
   },
 }));
 
-vi.mock('@happier-dev/connection-supervisor', () => ({
+vi.mock('@happier-dev/connection-supervisor', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/connection-supervisor')>(),
   DEFAULT_MANAGED_CONNECTION_POLICY: {},
   createManagedConnectionSupervisor: (params: { createTransport: () => unknown; onConnected?: () => Promise<void> | void }) => ({
     start: async () => {
@@ -258,6 +261,104 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
         activeTurnId: null,
       },
     });
+  });
+
+  it.each([
+    ['plain', false], ['plain', true],
+    ['dataKey', false], ['dataKey', true],
+    ['legacy', false], ['legacy', true],
+  ] as const)('rejoins a lost first-input acknowledgement in %s mode (terminal: %s)', async (storage, terminal) => {
+    sessionSocketStub = createApiSessionSocketStub({ connected: true });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const session = storage === 'plain'
+      ? createPlainSessionFixture({ id: 'startup-session' })
+      : { ...createMockSession({ id: 'startup-session' }), encryptionVariant: storage, encryptionKey };
+    const client = new ApiSessionClient('synthetic-token', session);
+    const originalAdapter = axios.defaults.adapter;
+    const priorFirstInput = process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY];
+    const input = JSON.stringify({ text: 'Start with this prompt', localId: 'bootstrap-input', meta: { model: 'test-model' } });
+    const bodies: string[] = [];
+    const providerInputs: Array<string | null | undefined> = [];
+
+    try {
+      await waitForCurrentPendingInputContract(client);
+      // Only the server boundaries are replaced. The initializer, encryption, HTTP request
+      // serialization, acknowledgement validation and delivery to the input consumer are real.
+      const transport = await vi.importActual<typeof import('./pendingQueueV2Transport')>('./pendingQueueV2Transport');
+      enqueuePendingQueueV2MessageViaHttpMock.mockImplementation(transport.enqueuePendingQueueV2MessageViaHttp);
+      materializeNextPendingQueueV2MessageMock.mockImplementation(async () => {
+        if (terminal) return { didMaterialize: false, didWrite: false, localId: null };
+        const { content, ciphertext, localId, messageRole, requestedAction } = JSON.parse(bodies[0]!);
+        return {
+          didMaterialize: true, didWrite: false, localId,
+          message: {
+            id: 'pending-1', seq: null, localId, messageRole, requestedAction,
+            content: storage === 'plain' ? content : { t: 'encrypted', c: ciphertext },
+            deliveryState: { mode: 'provider', unresolved: true },
+          },
+        };
+      });
+      axios.defaults.adapter = async (config) => {
+        if (config.method !== 'post' || !config.url?.endsWith('/v2/sessions/startup-session/pending')) {
+          throw new Error('Unexpected HTTP request');
+        }
+        const bytes = String(config.data);
+        bodies.push(bytes);
+        const body = JSON.parse(bytes);
+        if (bodies.length === 1) throw new AxiosError('Lost acknowledgement', 'ECONNABORTED', config);
+        if (bytes !== bodies[0]) {
+          throw new AxiosError('Conflicting write', 'ERR_BAD_REQUEST', config, undefined, {
+            config, headers: {}, status: 409, statusText: 'Conflict', data: { error: 'requested-action-conflict' },
+          });
+        }
+        const data = terminal || bodies.length > 2
+          ? { didWrite: false, terminal: true, message: { id: 'message-1', seq: 1, localId: body.localId, requestedAction: body.requestedAction } }
+          : { didWrite: false, pending: { localId: body.localId } };
+        return { config, data, headers: {}, status: 200, statusText: 'OK' };
+      };
+
+      process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY] = input;
+      const startup = await initializeBackendRunSession({
+        api: { getOrCreateSession: async () => session, sessionSyncClient: () => client },
+        sessionTag: 'startup-tag', metadata: session.metadata, state: { controlledByUser: false },
+        uiLogPrefix: '[test]', terminalHostOwner: 'runtime',
+        startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+        deferPendingFirstInputCommitUntilRuntimeReady: true,
+      }, { reportSessionToDaemonIfRunningFn: async () => {} });
+
+      try {
+        client.onUserMessage((message) => providerInputs.push(message.localId));
+        const commit = startup.commitPendingFirstInputAfterRuntimeReady!;
+        vi.useFakeTimers();
+        const outcome = Promise.all([commit(), commit()]).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await outcome).toEqual([undefined, undefined]);
+        expect(bodies).toEqual([bodies[0], bodies[0]]);
+        expect(providerInputs).toEqual(terminal ? [] : ['bootstrap-input']);
+        expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined();
+        const body = JSON.parse(bodies[0]!);
+        const record = storage === 'plain' ? body.content.v : decrypt(encryptionKey, storage, decodeBase64(body.ciphertext));
+        expect(record).toMatchObject({ content: { text: 'Start with this prompt' }, meta: { model: 'test-model', source: 'ui', sentFrom: 'cli' } });
+        expect(body.requestedAction).toEqual({ v: 1, kind: 'send_now' });
+
+        // Prepare the same intent from scratch. Reposting the original in-memory body alone
+        // would not prove deterministic sealing on a later commit of the same handoff.
+        const again = createPendingFirstInputCommitter({ [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: input });
+        await again.commit(client);
+        expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
+        expect(providerInputs).toEqual(terminal ? [] : ['bootstrap-input']);
+        expect(materializeNextPendingQueueV2MessageMock).toHaveBeenCalledTimes(terminal ? 0 : 1);
+      } finally {
+        vi.useRealTimers();
+        await startup.disposeRuntimeActivity?.();
+      }
+    } finally {
+      axios.defaults.adapter = originalAdapter;
+      if (priorFirstInput === undefined) delete process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY];
+      else process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY] = priorFirstInput;
+      await client.close();
+    }
   });
 
   it.each(['before', 'after'] as const)('settles a claimed Claude prompt through a deferred client bound %s attach', async (bindingTime) => {

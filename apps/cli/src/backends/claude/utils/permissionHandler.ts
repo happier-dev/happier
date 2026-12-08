@@ -69,6 +69,21 @@ type PendingPermissionMetadata = {
     toolName: string;
     input: unknown;
     sourceLocalId: string | null;
+    approvalPolicy?: ClaudeApprovalPolicy;
+};
+
+type ClaudeApprovalPolicy = 'host' | 'session-grant' | 'explicit';
+
+export type ClaudeRemotePermissionOptions = {
+    signal: AbortSignal;
+    /** The canonical provider occurrence, supplied by the native prompt when available. */
+    toolUseId?: string | null;
+    agentId?: string | null;
+    suggestions?: unknown;
+    blockedPath?: string | null;
+    decisionReason?: string | null;
+    nativePrompt?: true;
+    requireExplicitApproval?: true;
 };
 
 function isRequestOwnedOutsideRemotePermissionHandler(request: unknown): boolean {
@@ -90,7 +105,8 @@ export class PermissionHandler {
     private exitedPlanModeLocalIds = new Map<string, number>();
     private exitedPlanModeFallbackUntilMs: number = 0;
     private metadataWatcherAbort: AbortController | null = null;
-    private permissionModeUpdatedAt = 0;
+    private permissionMetadataUpdatedAt = 0;
+    private permissionModeOverridesPrompt = false;
 
     constructor(session: Session) {
         this.session = session;
@@ -162,7 +178,7 @@ export class PermissionHandler {
                 continue;
             }
             if (context.status !== 'live') continue;
-            if (isInteractiveTool(pending.toolName)) continue;
+            if (pending.approvalPolicy === 'explicit' || isInteractiveTool(pending.toolName)) continue;
             if (this.isToolExplicitlyAllowed(pending.toolName, pending.input)) {
                 idsToApprove.push(id);
             }
@@ -391,7 +407,8 @@ export class PermissionHandler {
         const { response, toolName, sourceLocalId } = params;
         if (response.approved) {
             if (response.mode) {
-                this.handleModeChange(response.mode);
+                this.permissionModeOverridesPrompt = true;
+                this.applyPermissionMode(response.mode);
             }
             const updatedPermissions = response.updatedPermissions;
             this.applyUpdatedPermissionsAllowlist(updatedPermissions);
@@ -483,26 +500,34 @@ export class PermissionHandler {
         this.onPermissionRequestCallback = callback;
     }
 
-    handleModeChange(mode: PermissionMode, updatedAt?: number) {
-        const hasUpdatedAt = typeof updatedAt === 'number' && Number.isFinite(updatedAt);
-        if (hasUpdatedAt && updatedAt < this.permissionModeUpdatedAt) {
-            return;
+    admitPromptPermissionMode(mode: PermissionMode): void {
+        this.permissionModeOverridesPrompt = false;
+        // Compare client metadata revisions with the Session's accepted revision.
+        this.permissionMetadataUpdatedAt = Math.max(this.permissionMetadataUpdatedAt, this.session.lastPermissionModeUpdatedAt);
+        if (mode === 'default' && this.permissionMode !== 'default') return;
+        this.applyPermissionMode(mode);
+    }
+
+    applyMetadataPermissionMode(mode: PermissionMode, updatedAt: number): void {
+        // Both the watcher and launcher observe this metadata. A repeated snapshot
+        // must not undo a later reply or reapply an override after prompt admission.
+        if (!Number.isFinite(updatedAt) || updatedAt <= this.permissionMetadataUpdatedAt) return;
+        this.permissionMetadataUpdatedAt = updatedAt;
+        if (mode !== this.permissionMode) {
+            this.permissionModeOverridesPrompt = true;
         }
-        if (!hasUpdatedAt && mode === 'default' && this.permissionMode !== 'default' && this.permissionModeUpdatedAt > 0) {
-            return;
-        }
+        this.applyPermissionMode(mode);
+    }
+
+    private applyPermissionMode(mode: PermissionMode): void {
         this.permissionMode = mode;
-        if (hasUpdatedAt) {
-            this.permissionModeUpdatedAt = updatedAt;
-        } else if (mode !== 'default' && this.permissionModeUpdatedAt === 0) {
-            this.permissionModeUpdatedAt = Date.now();
-        }
         this.tryAutoApprovePendingRequestsForPermissionMode(mode);
     }
 
     private resolveEffectivePermissionModeForToolCall(mode: EnhancedMode): PermissionMode {
+        if (this.permissionModeOverridesPrompt) return this.permissionMode;
         const requestedMode = mode?.permissionMode ?? this.permissionMode;
-        if (requestedMode === 'default' && this.permissionMode !== 'default' && this.permissionModeUpdatedAt > 0) {
+        if (requestedMode === 'default' && this.permissionMode !== 'default') {
             return this.permissionMode;
         }
         return requestedMode;
@@ -523,7 +548,7 @@ export class PermissionHandler {
                 continue;
             }
             if (context.status !== 'live') continue;
-            if (isInteractiveTool(pending.toolName)) continue;
+            if ((pending.approvalPolicy && pending.approvalPolicy !== 'host') || isInteractiveTool(pending.toolName)) continue;
             if (effectiveMode === 'bypassPermissions') {
                 idsToApprove.push(id);
                 continue;
@@ -601,75 +626,27 @@ export class PermissionHandler {
         toolName: string,
         input: unknown,
         mode: EnhancedMode,
-        options: {
-            signal: AbortSignal;
-            /**
-             * Optional tool use id supplied by upstream runtimes (e.g. Agent SDK).
-             * When provided, we must use it directly instead of trying to infer it
-             * from transcript/tool_use events (which may not have been observed yet).
-             */
-            toolUseId?: string | null;
-            agentId?: string | null;
-            suggestions?: unknown;
-            blockedPath?: string | null;
-            decisionReason?: string | null;
-        },
+        options: ClaudeRemotePermissionOptions,
     ): Promise<PermissionResult> => {
         const rewrittenInput = this.rewriteToolInput(toolName, input);
         const providedToolUseId = readNonBlankOpaqueIdentifier(options?.toolUseId) ?? '';
+        const approvalPolicy = this.resolveApprovalPolicy(toolName, rewrittenInput, options);
+        const requestOptions = {
+            suggestions: options.suggestions,
+            sourceLocalId: mode?.localId ?? null,
+            approvalPolicy,
+        };
         const claimedToolUseId = providedToolUseId || this.findUnusedToolCallId(toolName, input);
         if (claimedToolUseId && this.agentStateRequestStore.isOutstandingRequestClaimed(claimedToolUseId)) {
-            return this.handlePermissionRequest(claimedToolUseId, toolName, rewrittenInput, options.signal, {
-                suggestions: options.suggestions,
-                sourceLocalId: mode?.localId ?? null,
-            });
-        }
-
-        // Check if tool is explicitly allowed
-        if (this.isToolExplicitlyAllowed(toolName, rewrittenInput)) {
-            return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
-        }
-
-        if (isChangeTitleToolLikeName(toolName)) {
-            return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
-        }
-
-        // Calculate descriptor
-        const descriptor = getToolDescriptor(toolName);
-
-        //
-        // Handle special cases
-        //
-
-        // Use the per-message mode to avoid races where the handler's instance mode
-        // hasn't been updated yet (e.g. metadata update arrives slightly later).
-        const agentModeId =
-            mode?.agentModeId === 'plan' && this.shouldIgnorePlanModeForCall(mode?.localId ?? null)
-                ? null
-                : mode?.agentModeId;
-        const effectiveMode = resolveClaudeSdkPermissionModeFromEnhancedMode({
-            permissionMode: this.resolveEffectivePermissionModeForToolCall(mode),
-            agentModeId,
-        });
-
-        if (effectiveMode === 'bypassPermissions' && !isInteractiveTool(toolName)) {
-            return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
-        }
-
-        if (effectiveMode === 'acceptEdits' && descriptor.edit) {
-            return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
+            return this.handlePermissionRequest(claimedToolUseId, toolName, rewrittenInput, options.signal, requestOptions);
         }
 
         if (
-            !isInteractiveTool(toolName)
-            && isSafeFirstPartyHappierActionToolCall({ toolName, input: rewrittenInput })
+            (approvalPolicy === 'host' && this.canAutoApproveToolCall(toolName, rewrittenInput, mode))
+            || (approvalPolicy === 'session-grant' && this.isToolExplicitlyAllowed(toolName, rewrittenInput))
         ) {
             return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
         }
-
-        //
-        // Approval flow
-        //
 
         let toolCallId = providedToolUseId.length > 0 ? providedToolUseId : this.resolveToolCallId(toolName, input);
         if (!toolCallId) { // What if we got permission before tool call
@@ -679,10 +656,40 @@ export class PermissionHandler {
                 throw new Error(`Could not resolve tool call ID for ${toolName}`);
             }
         }
-        return this.handlePermissionRequest(toolCallId, toolName, rewrittenInput, options.signal, {
-            suggestions: options.suggestions,
-            sourceLocalId: mode?.localId ?? null,
+        return this.handlePermissionRequest(toolCallId, toolName, rewrittenInput, options.signal, requestOptions);
+    }
+
+    private resolveApprovalPolicy(
+        toolName: string,
+        input: unknown,
+        options: ClaudeRemotePermissionOptions,
+    ): ClaudeApprovalPolicy {
+        if (options.requireExplicitApproval || isInteractiveTool(toolName)) return 'explicit';
+        if (!options.nativePrompt) return 'host';
+
+        // The pinned Agent SDK drops Claude's interaction marker. Only a native offer
+        // of a reusable allow rule for this call can make an existing grant eligible.
+        const suggestedRules = new Set<string>();
+        applyUpdatedPermissionsToAllowlist(suggestedRules, options.suggestions);
+        return isToolAllowedForSession(suggestedRules, toolName, input) ? 'session-grant' : 'explicit';
+    }
+
+    private canAutoApproveToolCall(toolName: string, input: unknown, mode: EnhancedMode): boolean {
+        if (this.isToolExplicitlyAllowed(toolName, input) || isChangeTitleToolLikeName(toolName)) return true;
+
+        // The per-message mode may precede the corresponding metadata update.
+        const agentModeId =
+            mode?.agentModeId === 'plan' && this.shouldIgnorePlanModeForCall(mode?.localId ?? null)
+                ? null
+                : mode?.agentModeId;
+        const effectiveMode = resolveClaudeSdkPermissionModeFromEnhancedMode({
+            permissionMode: this.resolveEffectivePermissionModeForToolCall(mode),
+            agentModeId,
         });
+        if (effectiveMode === 'acceptEdits' && getToolDescriptor(toolName).edit) return true;
+        if (isInteractiveTool(toolName)) return false;
+        return effectiveMode === 'bypassPermissions'
+            || isSafeFirstPartyHappierActionToolCall({ toolName, input });
     }
 
     private rewriteToolInput(toolName: string, input: unknown): unknown {
@@ -745,7 +752,7 @@ export class PermissionHandler {
         toolName: string,
         input: unknown,
         signal: AbortSignal,
-        opts?: { suggestions?: unknown; sourceLocalId?: string | null }
+        opts?: { suggestions?: unknown; sourceLocalId?: string | null; approvalPolicy?: ClaudeApprovalPolicy }
     ): Promise<PermissionResult> {
         const publicationInput = normalizeClaudeAskUserQuestionInputForPublication(toolName, input);
         if (signal.aborted) {
@@ -768,6 +775,7 @@ export class PermissionHandler {
                 toolName,
                 input,
                 sourceLocalId: typeof opts?.sourceLocalId === 'string' ? opts.sourceLocalId : null,
+                approvalPolicy: opts?.approvalPolicy,
             });
         }
 
@@ -912,6 +920,7 @@ export class PermissionHandler {
         this.allowedToolIdentifiers.clear();
         this.agentStateRequestStore.dispose();
         this.permissionMode = 'default';
+        this.permissionModeOverridesPrompt = false;
         this.exitedPlanModeLocalIds.clear();
         this.exitedPlanModeFallbackUntilMs = 0;
 

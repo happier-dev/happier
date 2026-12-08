@@ -33,15 +33,15 @@ test('resolve-public-release-channel-meta normalizes dev input to the publicdev 
 });
 
 test('resolve-public-release-channel-meta preserves explicit source refs', () => {
-  const raw = run(['--channel', 'preview', '--source-ref', 'feature/my-sha']);
+  const raw = run(['--channel', 'stable', '--source-ref', 'feature/my-sha']);
   const parsed = JSON.parse(raw);
 
-  assert.equal(parsed.channel_id, 'preview');
-  assert.equal(parsed.channel_label, 'preview');
+  assert.equal(parsed.channel_id, 'stable');
+  assert.equal(parsed.channel_label, 'stable');
   assert.equal(parsed.source_ref, 'feature/my-sha');
-  assert.equal(parsed.app_env, 'preview');
-  assert.equal(parsed.app_scheme, 'happier-preview');
-  assert.equal(parsed.embedded_policy_env, 'preview');
-  assert.equal(parsed.expo_updates_channel, 'preview');
-  assert.equal(parsed.rolling_release_suffix, 'preview');
+  assert.equal(parsed.app_env, 'production');
+  assert.equal(parsed.app_scheme, 'happier');
+  assert.equal(parsed.embedded_policy_env, 'production');
+  assert.equal(parsed.expo_updates_channel, 'production');
+  assert.equal(parsed.rolling_release_suffix, 'stable');
 });

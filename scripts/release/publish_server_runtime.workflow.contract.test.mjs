@@ -40,7 +40,7 @@ test('publish-server-runtime supports dev and resolves auto source_ref from the 
   assert.match(raw, /options:[\s\S]*?- preview[\s\S]*?- dev[\s\S]*?- stable/);
   assert.match(raw, /node scripts\/pipeline\/release\/resolve-public-release-channel-meta\.mjs/);
   assert.match(raw, /id:\s*channel_meta/);
-  assert.match(raw, /ref:\s*\$\{\{\s*needs\.release_actor_guard\.outputs\.authorized_sha\s*\}\}/);
+  assert.match(raw, /ref:\s*\$\{\{\s*needs\.prepare\.outputs\.authorized_sha\s*\}\}/);
   assert.doesNotMatch(
     raw,
     /if \[ "\$src" = "auto" \]; then[\s\S]*?src="dev"[\s\S]*?src="preview"[\s\S]*?src="main"/,
@@ -52,7 +52,7 @@ test('publish-server-runtime embeds build feature policy defaults by channel', a
 
   assert.match(
     raw,
-    /HAPPIER_EMBEDDED_POLICY_ENV:\s*\$\{\{\s*needs\.release_actor_guard\.outputs\.embedded_policy_env\s*\}\}/,
+    /HAPPIER_EMBEDDED_POLICY_ENV:\s*\$\{\{\s*needs\.prepare\.outputs\.embedded_policy_env\s*\}\}/,
     'server runtime publishing should set HAPPIER_EMBEDDED_POLICY_ENV to production for stable artifacts',
   );
   assert.doesNotMatch(raw, /inputs\.channel\s*==\s*'publicdev'/);
@@ -94,13 +94,14 @@ test('publish-server-runtime isolates unprivileged candidate bytes from trusted 
   assert.doesNotMatch(finalize, /setup-bun|tar\s+-x|unzip/);
 
   const finalizerSteps = workflow.jobs.finalize_publish.steps;
-  const installIndex = finalizerSteps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies');
+  const installIndex = finalizerSteps.findIndex((step) => step.uses === './.github/actions/install-signing-dependencies');
   const tokenIndex = finalizerSteps.findIndex((step) => step.uses?.startsWith('actions/create-github-app-token@'));
   const publishIndex = finalizerSteps.findIndex((step) => step.run?.includes('publish-server-runtime.mjs'));
   assert.ok(installIndex >= 0, 'trusted finalizer dependencies must be installed for artifact verification');
   assert.ok(tokenIndex > installIndex, 'trusted dependencies must install before the publish token exists');
   assert.ok(publishIndex > tokenIndex, 'publication must consume the scoped publish token');
-  assert.match(finalizerSteps[installIndex].with.args, /--frozen-lockfile/);
+  const installer = await readFile(join(repoRoot, 'scripts', 'pipeline', 'release', 'install-signing-dependencies.mjs'), 'utf8');
+  assert.match(installer, /--frozen-lockfile/);
 });
 
 test('workflow guards trusted control identity before every secret or environment job', async () => {
@@ -109,7 +110,7 @@ test('workflow guards trusted control identity before every secret or environmen
   assert.ok(workflow.jobs.trusted_ref_guard);
   assert.equal(Object.keys(workflow.jobs)[0], 'trusted_ref_guard');
   assert.doesNotMatch(JSON.stringify(workflow.jobs.trusted_ref_guard), /secrets\.|environment|uses/);
-  assert.deepEqual(workflow.jobs.release_actor_guard.needs, ['trusted_ref_guard']);
+  assert.deepEqual(workflow.jobs.prepare.needs, ['trusted_ref_guard']);
   assert.ok(workflow.jobs.finalize_publish.needs.includes('trusted_ref_guard'));
   assert.match(raw, /github\.repository.*job\.workflow_repository|CALLER_REPOSITORY.*WORKFLOW_REPOSITORY/s);
   assert.match(raw, /refs\/heads\/(?:dev|preview|main)/);
@@ -140,7 +141,7 @@ test('workflow never interpolates raw inputs into shell and validates adversaria
     }
   }
   assert.equal(workflow.on.workflow_call.inputs.authorized_sha.default, '');
-  assert.match(JSON.stringify(workflow.jobs.release_actor_guard), /AUTHORIZED_SHA/);
+  assert.match(JSON.stringify(workflow.jobs.prepare), /AUTHORIZED_SHA/);
 });
 
 test('workflow serializes each called-repository channel and keeps automatic tokens read-only', async () => {
@@ -153,8 +154,7 @@ test('workflow serializes each called-repository channel and keeps automatic tok
 
 test('first secret-free guard rejects every noncanonical workflow channel alias before serialization', async () => {
   const workflow = YAML.parse(await loadWorkflow('publish-server-runtime.yml'));
-  const guard = workflow.jobs.trusted_ref_guard;
-  const step = guard.steps[0];
+  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate publisher inputs');
   assert.equal(step.env.CHANNEL, '${{ inputs.channel }}');
 
   const baseEnv = {
@@ -173,20 +173,28 @@ test('first secret-free guard rejects every noncanonical workflow channel alias 
     assert.notEqual(result.status, 0, `alias channel ${channel} bypassed the first guard`);
   }
 
-  const conflictingModes = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
+  // Mode exclusivity moved to the same-run phase input validator, which still runs before any effect.
+  const phaseStep = workflow.jobs.prepare.steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
+  assert.equal(phaseStep.env.RETRY_VERSION, '${{ inputs.retry_version }}');
+  assert.equal(phaseStep.env.RESUME_VERSION, '${{ inputs.resume_version }}');
+  const conflictingModes = spawnSync('bash', ['-euo', 'pipefail', '-c', phaseStep.run], {
     env: {
       ...process.env,
       ...baseEnv,
       CHANNEL: 'dev',
+      PREPARATION_ONLY: 'false',
+      PREPARED_VERSION: '',
+      AUTHORIZED_SHA: '0123456789abcdef0123456789abcdef01234567',
       RETRY_VERSION: '0.1.0-dev.1',
       RESUME_VERSION: '0.1.0-dev.1',
     },
   });
   assert.notEqual(conflictingModes.status, 0, 'retry and resume modes must remain mutually exclusive');
+  assert.match(String(conflictingModes.stderr), /mutually exclusive/);
 });
 
 test('all repository callers supply canonical workflow channel labels', async () => {
-  for (const name of ['release.yml', 'promote-server.yml', 'nightly-dev.yml']) {
+  for (const name of ['release-channel.yml', 'promote-server.yml', 'nightly-dev.yml']) {
     const raw = await loadWorkflow(name);
     const calls = raw.split(/\n(?=\s{2}[a-zA-Z0-9_]+:)/).filter((block) => /uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/.test(block));
     assert.ok(calls.length > 0, `${name} has no server-runtime publisher caller`);

@@ -33,6 +33,30 @@ function bashToolUseMessage(): SDKAssistantMessage {
 const defaultMode = { permissionMode: 'default' } as EnhancedMode;
 
 describe('permission RPC routing', () => {
+  it('keeps a Claude question pending after approval without an answer and accepts a later answer', async () => {
+    const { session, client } = createPermissionHandlerSessionStub('notification-question-approval');
+    const requests = new AgentStateRequestStore({ session: session.client, logPrefix: 'permission-rpc-test' });
+    const { PermissionHandler } = await import('./permissionHandler');
+    const handler = new PermissionHandler(session);
+    const controller = new AbortController();
+    try {
+      const pending = handler.handleToolCall('AskUserQuestion', {
+        questions: [{ question: 'Which branch?', options: [{ label: 'main' }] }],
+      }, defaultMode, { signal: controller.signal, toolUseId: 'question' });
+      void pending.catch(() => undefined);
+      const occurrenceId = requests.readOutstandingRequest('question')?.occurrenceId;
+      expect(occurrenceId).toEqual(expect.any(String));
+      const rpc = client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1)!;
+      await expect(rpc({ id: 'question', occurrenceId, approved: true })).rejects.toMatchObject({
+        rpcErrorCode: 'STRUCTURED_QUESTION_INVALID',
+      });
+      expect(requests.readOutstandingRequest('question')?.occurrenceId).toBe(occurrenceId);
+      await expect(rpc({ id: 'question', occurrenceId, approved: true,
+        structuredAnswersV1: { 'Which branch?': ['main'] } })).resolves.toEqual({ ok: true });
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow', updatedInput: { answers: { 'Which branch?': 'main' } } });
+    } finally { controller.abort(); handler.dispose(); }
+  });
+
   it('delivers projected notification answers through the real structured receiver and rejects stale or unowned answers', async () => {
     const { session, client } = createPermissionHandlerSessionStub('structured-notification-occurrence');
     const requests = new AgentStateRequestStore({ session: session.client, logPrefix: 'permission-rpc-test' });
@@ -390,6 +414,32 @@ describe('permission RPC routing', () => {
       errorMessage: 'permission_request_expired',
       requestId: 'toolu_expired_1',
     });
+  });
+
+  it('keeps a failed answer delivery distinct from a missing receiver and allows retry', async () => {
+    const registered = new Map<string, (payload: unknown) => unknown>();
+    const router = new ClaudePermissionRpcRouter({
+      registerHandler: (method, handler) => registered.set(method, handler),
+    });
+    let deliveryFails = true;
+    router.registerConsumer({
+      name: 'terminal-answer',
+      tryHandlePermissionRpc: () => {
+        if (deliveryFails) throw new Error('private terminal failure');
+        return true;
+      },
+    });
+    const respond = registered.get(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1)!;
+    const answer = { id: 'question', structuredAnswersV1: { q1: ['answer'] } };
+
+    await expect(respond(answer)).rejects.toMatchObject({
+      rpcErrorCode: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED',
+    });
+    await expect(registered.get('permission')!({ id: 'question', approved: true })).resolves.toMatchObject({
+      ok: false, errorCode: 'permission_response_failed',
+    });
+    deliveryFails = false;
+    await expect(respond(answer)).resolves.toEqual({ ok: true });
   });
 
   it('treats a handled object outcome like a boolean true and continues past unhandled outcomes', async () => {

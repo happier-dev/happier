@@ -121,6 +121,20 @@ export function resolveExpoAppEnvironmentForChannel(channel) {
   return expoAppEnv === 'production' ? 'production' : 'preview';
 }
 
+/**
+ * Expo env for any web UI bundle built for a release channel (published ui-web or the
+ * server runtime's embedded ui-web/current). Without it app.config.js falls back to the
+ * internal development variant. An explicitly set APP_ENV/EXPO_UPDATES_CHANNEL wins.
+ * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function resolveUiWebBuildEnvForChannel(channel, env = process.env) {
+  return {
+    APP_ENV: env.APP_ENV ?? resolveExpoAppEnvironmentForChannel(channel),
+    EXPO_UPDATES_CHANNEL: env.EXPO_UPDATES_CHANNEL ?? getPublicReleaseRingEntry(channel).expoUpdatesChannel,
+  };
+}
+
 function parseOptionalPositiveInt(value) {
   const raw = String(value ?? '').trim();
   if (!raw || !/^\d+$/.test(raw)) return null;
@@ -138,4 +152,20 @@ export function resolveRollingVersionSuffix(channel) {
   const runNumber = parseOptionalPositiveInt(process.env.GITHUB_RUN_NUMBER);
   const run = runNumber ?? Math.floor(Date.now() / 1000);
   return `${base}.${run}`;
+}
+
+/** Refuse retired publication targets without changing installed-channel identity normalization.
+ * @param {import('@happier-dev/release-runtime/releaseRings').ReleaseRingId} channel
+ */
+export function assertReleaseRingActive(channel) {
+  const retirement = releaseRings.getReleaseRingRetirement(channel);
+  if (retirement) throw new Error(retirement.message);
+}
+
+/** @param {string} channel */
+export function listRetiredReleaseChannelAliases(channel) {
+  const ringId = normalizePublicReleaseChannel(channel);
+  return releaseRings.listPublicReleaseRingCatalogEntries()
+    .filter((entry) => releaseRings.getReleaseRingRetirement(entry.id)?.replacementRingIds[0] === ringId)
+    .map((entry) => entry.publicLabel);
 }

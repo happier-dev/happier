@@ -1,6 +1,6 @@
 import { Server } from "socket.io";
 import { RELEASED_CONNECTED_SERVICE_IDS, readConnectedServiceReaderSupport } from "@happier-dev/protocol";
-import { CURRENT_CONNECTED_SERVICE_READER_ROOM, RELEASED_CONNECTED_SERVICE_READER_ROOM } from "../api/socketRooms";
+import { CURRENT_CONNECTED_SERVICE_READER_ROOM, getSessionUpdateTargets, getSocketRooms, RELEASED_CONNECTED_SERVICE_READER_ROOM, type SocketFanoutTarget } from "../api/socketRooms";
 import { projectConnectedServiceUpdateForReader } from "./projectConnectedServiceUpdateForReader";
 import { type HappierSocketData } from "../api/socket/socketData";
 import {
@@ -44,6 +44,24 @@ function estimateSocketPayloadBytes(payload: any): number {
 function shouldObserveSocketPayloadBytes(): boolean {
     return Math.random() < (1 / SOCKET_PAYLOAD_BYTES_SAMPLE_RATE);
 }
+
+function reachesFanoutTarget(rooms: string[], target: SocketFanoutTarget): boolean {
+    const excluded: readonly string[] = typeof target.except === "string" ? [target.except] : (target.except ?? []);
+    return excluded.every(room => !rooms.includes(room)) && target.rooms.some(room => rooms.includes(room));
+}
+
+function toTargetEmitters(io: Server, targets: ReadonlyArray<SocketFanoutTarget>): ReadonlyArray<ReturnType<Server["to"]>> {
+    return targets.map(target => {
+        if (target.except === undefined) {
+            return io.to(target.rooms);
+        }
+        return io.to(target.rooms).except(target.except);
+    });
+}
+
+type ResolvedRecipientFilter =
+    | Exclude<RecipientFilter, { type: 'all-interested-in-session' }>
+    | { type: 'session-rooms'; targets: ReadonlyArray<SocketFanoutTarget> };
 
 class EventRouter {
     private userConnections = new Map<string, Set<ClientConnection>>();
@@ -129,9 +147,13 @@ class EventRouter {
         recipientFilter?: RecipientFilter;
         skipSenderConnection?: ClientConnection;
     }): void {
+        const { type } = params.payload;
         this.emit({
             userId: params.userId,
             eventName: 'ephemeral',
+            excludeLiveTranscriptDisabled: type === 'transcript-stream-segment'
+                || type === 'transcript-stream-segment-delta'
+                || type === 'direct-session-transcript-delta',
             payload: params.payload,
             recipientFilter: params.recipientFilter || { type: 'all-user-authenticated-connections' },
             skipSenderConnection: params.skipSenderConnection
@@ -142,20 +164,16 @@ class EventRouter {
 
     private shouldSendToConnection(
         connection: ClientConnection,
-        filter: RecipientFilter
+        filter: ResolvedRecipientFilter
     ): boolean {
         switch (filter.type) {
-            case 'all-interested-in-session':
-                // Send to session-scoped with matching session + all user-scoped
-                if (connection.connectionType === 'session-scoped') {
-                    if (connection.sessionId !== filter.sessionId) {
-                        return false;  // Wrong session
-                    }
-                } else if (connection.connectionType === 'machine-scoped') {
-                    return false;  // Machines don't need session updates
-                }
-                // user-scoped always gets it
-                return true;
+            case 'session-rooms': {
+                const rooms = getSocketRooms({
+                    ...connection,
+                    clientType: connection.connectionType,
+                });
+                return filter.targets.some(target => reachesFanoutTarget(rooms, target));
+            }
 
             case 'user-scoped-only':
                 return connection.connectionType === 'user-scoped';
@@ -190,6 +208,7 @@ class EventRouter {
         eventName: 'update' | 'ephemeral';
         payload: any;
         recipientFilter: RecipientFilter;
+        excludeLiveTranscriptDisabled?: boolean;
         skipSenderConnection?: ClientConnection;
     }): void {
         const emissionLabels = {
@@ -202,27 +221,35 @@ class EventRouter {
             socketEmissionPayloadBytesHistogram.observe(emissionLabels, estimateSocketPayloadBytes(params.payload));
         }
 
+        const { recipientFilter } = params;
+        const filter: ResolvedRecipientFilter = recipientFilter.type === 'all-interested-in-session'
+            ? {
+                type: 'session-rooms',
+                targets: getSessionUpdateTargets(params.userId, recipientFilter.sessionId, params.excludeLiveTranscriptDisabled ?? false),
+            }
+            : recipientFilter;
+
         if (this.io) {
             const skipSocketId = params.skipSenderConnection?.socket?.id;
-            const emitter = this.getEmitterForFilter(params.userId, params.recipientFilter);
+            const emitters = this.getEmittersForFilter(params.userId, filter);
             if (params.eventName === "update") {
                 const legacyPayload = projectConnectedServiceUpdateForReader(params.payload, RELEASED_CONNECTED_SERVICE_IDS);
                 if (legacyPayload !== params.payload) {
                     // Intersect the existing recipient rooms with reader support
                     // through exclusion, retaining distributed adapter fanout.
                     const emitToReaders = (excludedRoom: string, payload: UpdatePayload) => {
-                        const readerEmitter = emitter.except(excludedRoom);
-                        (skipSocketId ? readerEmitter.except(skipSocketId) : readerEmitter).emit(params.eventName, payload);
+                        for (const emitter of emitters) {
+                            const readerEmitter = emitter.except(excludedRoom);
+                            (skipSocketId ? readerEmitter.except(skipSocketId) : readerEmitter).emit(params.eventName, payload);
+                        }
                     };
                     emitToReaders(CURRENT_CONNECTED_SERVICE_READER_ROOM, legacyPayload);
                     emitToReaders(RELEASED_CONNECTED_SERVICE_READER_ROOM, params.payload);
                     return;
                 }
             }
-            if (skipSocketId && typeof (emitter as any).except === "function") {
-                (emitter as any).except(skipSocketId).emit(params.eventName, params.payload);
-            } else {
-                emitter.emit(params.eventName, params.payload);
+            for (const emitter of emitters) {
+                (skipSocketId ? emitter.except(skipSocketId) : emitter).emit(params.eventName, params.payload);
             }
             return;
         }
@@ -248,7 +275,7 @@ class EventRouter {
             }
 
             // Apply recipient filter
-            if (!this.shouldSendToConnection(connection, params.recipientFilter)) {
+            if (!this.shouldSendToConnection(connection, filter)) {
                 continue;
             }
 
@@ -259,32 +286,29 @@ class EventRouter {
         }
     }
 
-    private getEmitterForFilter(userId: string, filter: RecipientFilter): any {
-        if (!this.io) {
-            throw new Error("EventRouter.getEmitterForFilter called without io");
+    private getEmittersForFilter(userId: string, filter: ResolvedRecipientFilter): ReadonlyArray<ReturnType<Server["to"]>> {
+        const io = this.io;
+        if (!io) {
+            throw new Error("EventRouter.getEmittersForFilter called without io");
         }
 
         switch (filter.type) {
-            case "all-interested-in-session": {
-                // `update` containers are per-account (cursor + possibly recipient-specific data).
-                // Never emit them to the shared `session:${sessionId}` room. Use the per-account session room instead.
-                const rooms = [`session:${filter.sessionId}:${userId}`, `user-scoped:${userId}`];
-                return this.io.to(rooms);
-            }
+            case "session-rooms":
+                return toTargetEmitters(io, filter.targets);
             case "user-scoped-only":
-                return this.io.to(`user-scoped:${userId}`);
+                return [io.to(`user-scoped:${userId}`)];
             case "machine-scoped-only": {
                 const rooms = [`machine:${filter.machineId}:${userId}`, `user-scoped:${userId}`];
-                return this.io.to(rooms);
+                return [io.to(rooms)];
             }
             case "machine-only":
-                return this.io.to(`machine:${filter.machineId}:${userId}`);
+                return [io.to(`machine:${filter.machineId}:${userId}`)];
             case "user-machine-scoped-only":
-                return this.io.to(`user-machines:${userId}`);
+                return [io.to(`user-machines:${userId}`)];
             case "all-user-authenticated-connections":
-                return this.io.to(`user:${userId}`);
+                return [io.to(`user:${userId}`)];
             default:
-                return this.io.to(`user:${userId}`);
+                return [io.to(`user:${userId}`)];
         }
     }
 }

@@ -54,13 +54,14 @@ describe('resolveBackendIsolationBundle', () => {
         scope: 'execution_run',
         intent: 'memory_hints',
         cwd: process.cwd(),
+        ephemeral: true,
       });
 
       const root = join(configuration.activeServerDir, 'isolation', 'claude', 'execution_run', 'run_1');
       expect(bundle.env.XDG_STATE_HOME).toBe(join(homeDir, 'real-state'));
       expect(bundle.env.XDG_CACHE_HOME).toBe(join(homeDir, 'real-cache'));
       expect(bundle.env.XDG_DATA_HOME).toBe(join(homeDir, 'real-data'));
-      await bundle.cleanup?.();
+      await bundle.cleanup?.({ nativeSessionIds: [] });
       await expect(access(root)).rejects.toThrow();
       expect(bundle.env.HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS).toBe('123456');
       expect(bundle.env.HOME).toBe(join(homeDir, 'real-home'));
@@ -82,6 +83,21 @@ describe('resolveBackendIsolationBundle', () => {
           process.env[key] = value;
         }
       }
+    }
+  });
+
+  it("keeps the session's own connected account for an ephemeral task it runs on the session's behalf", async () => {
+    vi.stubEnv('CODEX_HOME', '/session/connected/codex-home');
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['CODEX_HOME']));
+    try {
+      const { resolveBackendIsolationBundle } = await import('./resolveBackendIsolationBundle');
+      const bundle = resolveBackendIsolationBundle({
+        backendId: 'codex', isolationId: 'task_1', scope: 'ephemeral_task', cwd: process.cwd(), ephemeral: true,
+      });
+      expect(bundle.env.CODEX_HOME).toBe('/session/connected/codex-home');
+      expect(bundle.env.HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON).toBe(JSON.stringify(['CODEX_HOME']));
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
