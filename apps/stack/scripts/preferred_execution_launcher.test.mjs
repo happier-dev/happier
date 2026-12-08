@@ -9265,6 +9265,40 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       await writeFile(runtime.syncServiceStateFile, originalPreparation);
     }
   });
+  await t.test('a sibling without local dependencies prepares Protocol only on the executing worker', async () => {
+    const protocol = join(sibling, 'packages/protocol');
+    const installerLog = join(root, 'controller-installs');
+    await mkdir(join(protocol, 'scripts'), { recursive: true });
+    await writeFile(join(protocol, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', type: 'module' }));
+    // The target generator needs its own workspace links. A controller-side
+    // temporary tools view cannot resolve this private checkout's package ABI.
+    await writeFile(join(protocol, 'scripts/generate-exports.mjs'),
+      "import '@happier-dev/agents/acpPresets'; export async function prepareProtocolExports() {}\n");
+    await executable(join(binDir, 'pnpm'), `#!/bin/sh
+      printf 'install\\n' >> ${JSON.stringify(installerLog)}
+      exit 98
+    `);
+    try {
+      await assert.rejects(access(join(sibling, 'node_modules')), { code: 'ENOENT' });
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--',
+        'node', '--test', 'apps/stack/scripts/example.test.mjs'], {
+        cwd: repoRoot, env: { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' }, encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /remote:/);
+      const script = result.stdout.replaceAll(`'"'"'`, "'");
+      const bootstrap = script.indexOf('remote_dependency_bootstrap.mjs');
+      const exports = script.indexOf('--prepare-protocol-exports');
+      const preparation = script.indexOf('remote_validation_preparation.mjs');
+      assert.ok(bootstrap >= 0 && exports > bootstrap && preparation > exports,
+        'the executing worker must prepare Protocol after dependencies and before workspace validation');
+      await assert.rejects(access(join(sibling, 'node_modules')), { code: 'ENOENT' });
+      await assert.rejects(access(installerLog), { code: 'ENOENT' });
+    } finally {
+      await rm(protocol, { recursive: true });
+      await rm(join(binDir, 'pnpm'));
+    }
+  });
   // Bootstrap failures must defeat even a previously healthy command/load
   // cache. Only SSH and Mutagen are fixtures; the --repo composition is real.
   const bootstrapLog = join(root, 'replica-bootstrap-targets');

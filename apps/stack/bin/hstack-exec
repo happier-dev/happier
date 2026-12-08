@@ -1520,9 +1520,10 @@ flush_selected_sync() {
     node "$projection_generator" --prepare-command-repository "$command_executor_config_path" \
       "$executor_repo_root" "$command_repo_root" "$selected_name" >&2 || return $?
   fi
-  # Publish authored inputs on the controller before synchronizing the worker.
-  # Captured builds and remote preparation only verify this projection.
-  if [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; then
+  # The primary checkout publishes its authored projection before capture.
+  # A private --repo checkout need not have installed tools: its executing
+  # worker prepares Protocol after admitting that checkout's dependencies.
+  if [ -z "$command_repo_root" ] && { [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; }; then
     run_dependency_free_node "$projection_generator" --prepare-protocol-exports \
       "${command_repo_root:-$repo_root}" "$@" >&2 || return $?
   fi
@@ -2613,6 +2614,16 @@ if [ "$requires_remote_dependencies" -eq 1 ]; then
   else
     remote_setup_script=$remote_dependency_setup
   fi
+fi
+if [ -n "$command_repo_root" ] && { [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; }; then
+  # The synchronized checkout owns its generator and export contract. Run the
+  # canonical preparation only where its dependencies are now available;
+  # worker mode retains verification rather than repairing authored inputs.
+  remote_protocol_preparation="node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs") --prepare-protocol-exports $(quote_remote "$remote_repo")"
+  for protocol_argument do
+    remote_protocol_preparation="$remote_protocol_preparation $(quote_remote "$protocol_argument")"
+  done
+  remote_setup_script="$remote_setup_script $remote_protocol_preparation;"
 fi
 remote_validation_preparation_options=
 if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
