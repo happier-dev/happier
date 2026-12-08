@@ -79,6 +79,17 @@ test('a moving-source CLI entry resolves aliases through the worker checkout rat
   assert.equal(result.status, 'passed', JSON.stringify(result));
 });
 
+test('entry harness refusal preserves the preparation exception', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'entry-harness-refusal-' });
+  const result = await loadEntryGraph({ id: 'ui-catalog', entry: 'apps/ui/entry.ts', cwd: 'apps/ui' },
+    { repoDir: fixture.root, env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '' }, signal: t.signal });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.exitCode, null);
+  assert.equal(result.loadError.name, 'Error');
+  assert.equal(result.loadError.code, 'ERR_MODULE_NOT_FOUND');
+  assert.match(result.loadError.message, /prepareSourceUiAssets\.mjs/u);
+});
+
 test('an early successful process exit fails explicitly for zero or partial graph results', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-entry-incomplete-' });
   for (const completed of [0, 2]) {

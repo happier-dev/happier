@@ -119,7 +119,7 @@ export async function loadEntryGraph(graph, { signal, repoDir = repo, env = proc
     if (signal?.aborted) throw error;
     return { graph: graph.id, entry: graph.entry, basis: 'current-source', status: 'failed',
       elapsedMs: 0, exitCode: null, signal: null, firstFailingModule: graph.entry,
-      loadError: { name: error.name, code: error.code ?? null, message: 'Entry harness unavailable; check package dependency preparation' } };
+      loadError: { name: error?.name ?? 'Error', code: error?.code ?? null, message: String(error?.message ?? error) } };
   } finally { await rm(home, { recursive: true, force: true }); }
 }
 

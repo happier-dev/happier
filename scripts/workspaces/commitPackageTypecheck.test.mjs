@@ -28,6 +28,34 @@ async function extractWorkerTools(repo, target) {
   }
 }
 
+test('a linked checkout discovers exact-tree workers from the primary checkout', { skip: process.platform === 'win32' }, async t => {
+  const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, 'primary');
+  const linked = join(root, 'linked');
+  const bin = join(root, 'bin');
+  await Promise.all([mkdir(repo), mkdir(bin)]);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Gate fixture');
+  git('config', 'user.email', 'gate@example.invalid');
+  git('commit', '--allow-empty', '-qm', 'basis');
+  git('worktree', 'add', '--detach', linked, 'HEAD');
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nprintf '%s\\000' nl3 fixture-worker /dev/null /tmp /usr/bin 0\n", { mode: 0o755 });
+  // Stop at the real SSH process boundary, after worker selection.
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const searchPath = process.env.PATH;
+  process.env.PATH = `${bin}:${searchPath}`;
+  t.after(() => { process.env.PATH = searchPath; });
+  const compare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
+  await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
+    /Full coherence unavailable on nl3 \(worker-git-push-failed\)/u);
+});
+
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const runner = await mkdtemp(join(tmpdir(), 'happier-git-worker-tools-'));

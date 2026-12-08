@@ -1894,9 +1894,11 @@ const completeTypecheckRows = (byTree, trees, packages) => trees.every(
 
 // The executor owns the command pool, exclusions and connection addresses.
 function typecheckWorkerConnections(repo, env, resourceClass) {
-  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
-  if (!existsSync(launcher) || process.platform === 'win32') return new Map();
-  const output = execFileSync(launcher, [`--execution-workers-with-memory-floor=${resourceClass}`], { cwd: repo, env, encoding: 'utf8' });
+  if (process.platform === 'win32') return new Map();
+  const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+  const launcher = join(primary, 'apps/stack/bin/hstack-exec');
+  if (!existsSync(launcher)) return new Map();
+  const output = execFileSync(launcher, [`--execution-workers-with-memory-floor=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
   const fields = output.split('\0');
   const connections = new Map();
   for (let i = 0; i + 5 < fields.length; i += 6) {
