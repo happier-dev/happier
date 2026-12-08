@@ -68,6 +68,15 @@ describe('Web entry bundle & locale boot cuts (W22-A)', () => {
         expect(webCode).toContain('bootWebRuntime');
         expect(webCode).not.toMatch(/require\(["']\.\/sources\/desktop\/deepLinks\/installDesktopDeepLinks["']\)/);
 
+        // Production web exports must install Metro's async chunk loader (`globalThis.__loadBundleAsync`)
+        // before any entry-level dynamic `import(...)` executes ahead of `expo-router/entry`.
+        const asyncRequireIdx = webCode.indexOf('expo/src/async-require');
+        const desktopDeepLinksIdx = webCode.indexOf('installDesktopDeepLinks');
+        const bootWebRuntimeIdx = webCode.indexOf('bootWebRuntime');
+        expect(asyncRequireIdx).toBeGreaterThan(-1);
+        expect(desktopDeepLinksIdx).toBeGreaterThan(asyncRequireIdx);
+        expect(bootWebRuntimeIdx).toBeGreaterThan(asyncRequireIdx);
+
         const iosCode = transformIndexForPlatform('ios');
         expect(iosCode).toContain('defineLiveActivityBackgroundWakeTask');
         expect(iosCode).toContain('defineSessionChangedBackgroundWakeTask');

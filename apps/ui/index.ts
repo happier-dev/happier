@@ -25,6 +25,11 @@ captureConnectedAccountOAuthCallbackUrl();
 installWorkspaceBrowserHistory();
 
 declare const require: (id: string) => unknown;
+if (process.env.EXPO_OS === 'web') {
+    // Install Metro's async chunk loader (`globalThis.__loadBundleAsync`) before
+    // any entry-level dynamic `import(...)` executes ahead of `expo-router/entry`.
+    require('expo/src/async-require');
+}
 const desktopStartupRoute = typeof window !== 'undefined' && desktopHostKind() === 'tauri' && getDesktopHostWindowLabel() === 'main'
     ? import('./sources/desktop/deepLinks/installDesktopDeepLinks').then(({ prepareTauriMainStartupRoute }) => prepareTauriMainStartupRoute())
     : undefined;
