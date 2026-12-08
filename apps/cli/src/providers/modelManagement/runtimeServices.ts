@@ -422,6 +422,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   };
   const service = createProviderModelLoadService({
     isFeatureEnabled: () => input.featureGate.isEnabled('providers.localModelManagement'),
+    readAccountScopeKey: () => (input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot)()?.scopeKey,
     authorization: sharedRuntime.modelLoadAuthorization,
     catalog: sharedRuntime.modelLoadCatalog,
     http: createProviderModelLoadHttpPort(client),

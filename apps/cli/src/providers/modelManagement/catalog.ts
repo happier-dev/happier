@@ -133,10 +133,7 @@ export function createProviderModelLoadCatalogPort<TTicket>(dependencies: Readon
     }
     return {
       ...resolved,
-      operationScope: {
-        ...(input.scope.registry ? { registry: input.scope.registry } : {}),
-        lifetime: input.scope.lifetime,
-      },
+      operationScope: input.scope,
     };
   }
 

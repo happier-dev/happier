@@ -347,6 +347,11 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
       );
     }
     if (!registry) throw new TypeError('Provider model-load authorization requires a contribution registry');
+    if (operationScope.isAccountCurrent?.() === false) {
+      return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', {
+        connectionId: request.connectionId, machineId: request.machineId,
+      }) };
+    }
     const snapshot = getAccountSettingsSnapshot();
     if (snapshot?.providerConnectionsCatalog?.status !== 'ready') {
       return {
@@ -414,7 +419,7 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         };
       }
       if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
-      if (!getAccountSettingsSnapshot()) return { ok: false,
+      if (!(scope?.isAccountCurrent?.() ?? Boolean(getAccountSettingsSnapshot()))) return { ok: false,
         error: createProviderErrorV1('provider_authorization_changed', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };
       return ticket.authorizeDestination?.(destination) ?? { ok: false,
         error: createProviderErrorV1('provider_probe_authorization_invalid', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };

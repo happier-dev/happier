@@ -47,7 +47,10 @@ const descriptor = {
   preflightPolicy: 'advisory',
 } as const;
 
-it('coalesces admitted model loads past the former ten-minute cutoff and a connection rename', async () => {
+it.each([
+  { scenario: 'through a connection rename', cancelFromAnotherAccount: false },
+  { scenario: 'when a different Account cancels the same selection', cancelFromAnotherAccount: true },
+])('coalesces admitted model loads $scenario', async ({ cancelFromAnotherAccount }) => {
   const homeDir = await mkdtemp(join(tmpdir(), 'happier-admitted-load-'));
   const definition = ProviderContributionV1Schema.parse({
     v: 1, id: 'loader', name: 'Loader', kind: 'local',
@@ -130,6 +133,17 @@ it('coalesces admitted model loads past the former ten-minute cutoff and a conne
     const request = { machineId: 'machine-a', connectionId: 'connection-a', modelId: 'model-a' };
     pending = Promise.all([services.loadModel(request), services.loadModel(request)]);
     await postEntered;
+    if (cancelFromAnotherAccount) {
+      const admittingAccount = snapshot;
+      snapshot = { ...snapshot, scopeKey: 'account-b' };
+      try {
+        await expect(services.cancelModelLoad(request)).resolves.toEqual({
+          status: 'cancelled', providerMayContinue: true,
+        });
+      } finally {
+        snapshot = admittingAccount;
+      }
+    }
     clock.mockReturnValue(startedAt + 601_000);
     const renamed = ProviderSettingsV1Schema.parse({ ...settings, connections: settings.connections.map(connection => ({
       ...connection, displayName: 'Renamed loader', displayNameMode: 'custom', revision: connection.revision + 1,
@@ -205,6 +219,7 @@ function harness(input: Readonly<{
   }));
   const service = createProviderModelLoadService<Ticket, CredentialRef>({
     isFeatureEnabled: input.isEnabled ?? (() => input.enabled ?? true),
+    readAccountScopeKey: () => 'account-a',
     authorization: {
       authorize,
       authorizeDestination: vi.fn(input.authorizeDestination ?? (async () => ({ ok: true as const }))),

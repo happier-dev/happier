@@ -14,6 +14,7 @@ import {
   ProviderProbeCredentialResolutionError,
   ProviderProbeDestinationAuthorizationError,
 } from '../probe/authorization';
+import { ProviderProbeRpcResolutionError } from '../probe/rpc';
 import {
   createProviderOperationLifetime,
   type ProviderOperationLifetime,
@@ -39,6 +40,7 @@ export type ProviderModelLoadRequest = Readonly<{
 export type ProviderModelLoadOperationScope = Readonly<{
   registry?: ProviderContributionRegistryView;
   lifetime: ProviderOperationLifetime;
+  isAccountCurrent?: () => boolean;
   savedSecretOperationContext?: SavedSecretOperationContextV1 | null;
 }>;
 
@@ -195,6 +197,7 @@ export function createProviderModelLoadHttpPort(
 export type ProviderModelLoadServiceDependencies<TTicket, TCredentialRef> = Readonly<{
   /** Must be the dependency-aware canonical decision, not a raw payload bit. */
   isFeatureEnabled(): boolean;
+  readAccountScopeKey(): string | undefined;
   authorization: ProviderModelLoadAuthorizationPort<TTicket, TCredentialRef>;
   catalog: ProviderModelLoadCatalogPort<TTicket>;
   http: ProviderModelLoadHttpPort;
@@ -328,28 +331,13 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
   const pendingAuthorizations = new Map<string, Set<AbortController>>();
 
   function logicalOperationKey(
+    accountScopeKey: string,
     request: Omit<ProviderModelLoadRequest, 'signal'>,
   ): string {
     return JSON.stringify([
+      accountScopeKey,
       request.machineId,
       request.connectionId,
-      request.modelId,
-    ]);
-  }
-
-  /**
-   * A load operation is identified by the endpoint generation it dispatches to,
-   * so a request resolving to a rotated endpoint never joins an operation
-   * already running against the previous one.
-   */
-  function executionOperationKey(
-    request: Omit<ProviderModelLoadRequest, 'signal'>,
-    endpointFingerprint: string,
-  ): string {
-    return JSON.stringify([
-      request.machineId,
-      request.connectionId,
-      endpointFingerprint,
       request.modelId,
     ]);
   }
@@ -407,10 +395,8 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       ok: true,
       authorization: { ...authorization, descriptor: parsedDescriptor },
       scope: {
-        ...(authorization.operationScope?.registry
-          ? { registry: authorization.operationScope.registry }
-          : scope.registry ? { registry: scope.registry } : {}),
-        lifetime: scope.lifetime,
+        ...scope,
+        ...authorization.operationScope,
       },
     };
   }
@@ -490,10 +476,9 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       return { status: 'loaded', source: 'requested' };
     } catch (error) {
       if (signal.aborted || error instanceof ProviderModelLoadCancelledError) return cancelledResult();
-      if (error instanceof ProviderProbeDestinationAuthorizationError) {
-        return { status: 'error', error: error.error };
-      }
-      if (error instanceof ProviderProbeCredentialResolutionError) {
+      if (error instanceof ProviderProbeDestinationAuthorizationError
+        || error instanceof ProviderProbeCredentialResolutionError
+        || error instanceof ProviderProbeRpcResolutionError) {
         return { status: 'error', error: error.error };
       }
       return {
@@ -539,12 +524,17 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       if (!dependencies.isFeatureEnabled()) return { status: 'not_supported', reason: 'feature_disabled' };
       if (input.signal?.aborted) return cancelledResult();
       const request = normalizeRequest(input);
+      const accountScopeKey = dependencies.readAccountScopeKey();
+      if (!accountScopeKey) return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
+        connectionId: request.connectionId, machineId: request.machineId,
+      }) };
       const authorizationScope: ProviderModelLoadOperationScope = {
+        isAccountCurrent: () => dependencies.readAccountScopeKey() === accountScopeKey,
         lifetime: createProviderOperationLifetime({
           ...(input.signal ? { signal: input.signal } : {}),
         }),
       };
-      const logicalKey = logicalOperationKey(request);
+      const logicalKey = logicalOperationKey(accountScopeKey, request);
       const authorizationController = new AbortController();
       const abortAuthorization = () => authorizationController.abort();
       const unregisterAuthorization = registerPendingAuthorization(logicalKey, authorizationController);
@@ -561,10 +551,8 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
         input.signal?.removeEventListener('abort', abortAuthorization);
       }
       if (!authorized.ok) return authorized.result;
-      const key = executionOperationKey(
-        request,
-        authorized.authorization.endpoint.endpointFingerprint,
-      );
+      // A load admitted after endpoint rotation cannot join the earlier load.
+      const key = JSON.stringify([logicalKey, authorized.authorization.endpoint.endpointFingerprint]);
       let entry = inFlight.get(key);
       if (entry?.controller.signal.aborted) {
         if (inFlight.get(key) === entry) inFlight.delete(key);
@@ -581,7 +569,7 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
             // The single-flight belongs to all callers; carry only the shared
             // deadline once admission has detached individual cancellation, but
             // retain the exact registry generation that authorized it.
-            ...(authorized.scope.registry ? { registry: authorized.scope.registry } : {}),
+            ...authorized.scope,
             lifetime: { wallDeadlineAtMs: authorizationScope.lifetime.wallDeadlineAtMs },
           },
         });
@@ -601,7 +589,9 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       // authorizations still resolving for it and whichever endpoint generation
       // that intent is currently executing against.
       const request = normalizeRequest(input);
-      const logicalKey = logicalOperationKey(request);
+      const accountScopeKey = dependencies.readAccountScopeKey();
+      if (!accountScopeKey) return cancelledResult();
+      const logicalKey = logicalOperationKey(accountScopeKey, request);
       for (const controller of pendingAuthorizations.get(logicalKey) ?? []) controller.abort();
       for (const entry of inFlight.values()) {
         if (entry.logicalKey === logicalKey) entry.controller.abort();
