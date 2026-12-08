@@ -4,7 +4,7 @@ import { WIDGET_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { readDatabaseActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
@@ -800,12 +800,12 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const accountPlaced = spec?.executionPlacement === 'account' && input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
         && !placements.includes('machine') && !placements.includes('client');
     const clientCarrier = spec?.executionPlacement === 'client' && !spec.bindings?.rpcMethod && !placements.includes('machine');
-    let contributedMachineRole: ReturnType<typeof readDatabaseActionMachineAdmissionV1>;
+    let contributedMachineRole: ReturnType<typeof readContributedActionMachineAdmissionV1>;
     if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.envelope?.target?.kind === 'machine'
         && input.envelope.target.machineId === input.machineId) {
         try {
             const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId: input.actionId, envelope: input.envelope });
-            contributedMachineRole = contribution && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(contribution));
+            contributedMachineRole = contribution && readContributedActionMachineAdmissionV1(contribution);
         } catch (error) {
             return { kind: 'denied', code: 'invalid_envelope',
                 failureCause: projectActionFailureCauseV1(error, 'external_action.envelope_admission') };

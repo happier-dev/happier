@@ -2947,9 +2947,18 @@ admitted catalog snapshot and contributor-occurrence fence. Both paths retain
 the shared enabled/surface/approval owners; the external API `action.invoke`
 admission and fixed API approval replay contract are unchanged.
 
-In 0.3 development, Home's signed Machine admission reads the wrapped Database
-Action's declared Machine role. Capture Status declares Use, and the Capture
-handler selects the requester's Worktree partition. Actions without a signed
+In 0.3 development, Home's signed Machine admission reads the wrapped
+contributed Action's declared Machine role through
+`readContributedActionMachineAdmissionV1`. Each owning declaration decides its
+own Actions. Database Capture Status declares Use, and the Capture handler
+selects the requester's Worktree partition. Database Describe, schema and
+relation lists, structure read, rows read and cell read declare Use; the
+connection resolver still admits only a connection shared with the requester,
+and the worktree resolver only the requester's own Worktree. Home cannot see a
+sealed SQL mode, so `statement.run` and other writes keep Manage. Analytics View Read declares Use,
+so a person who can use the Machine can read a View shared with them; the View
+owner and the database owner's P3 admission still decide that requester's
+read, and View writes keep Manage. Actions without a signed
 role declaration use the wrapper's Manage policy. Raw Machine RPC keeps its
 existing transport policy.
 

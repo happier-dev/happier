@@ -26,3 +26,12 @@ export const ANALYTICS_VIEW_ACTION_IDS = {
   hostedConsent: 'hosted-consent',
   place: 'board-place',
 } as const;
+
+/**
+ * Machine role a signed invocation of each View Action declares. Use admits only the
+ * carrier for a permitted reader of a shared View; the View owner and the database
+ * owner's P3 admission still decide that requester's read. Undeclared Actions keep Manage.
+ */
+export const ANALYTICS_VIEW_MACHINE_ADMISSION_V1: Readonly<Record<string, 'use'>> = {
+  [ANALYTICS_VIEW_ACTION_IDS.read]: 'use',
+};

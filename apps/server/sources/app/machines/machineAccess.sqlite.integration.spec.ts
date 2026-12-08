@@ -34,7 +34,8 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -462,6 +463,73 @@ describe('Machine current access (real SQLite)', () => {
             .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         expect(await status(member.id)).toMatchObject({ kind: 'admitted', role: 'use',
             actorAccountId: member.id, custodianAccountId: f.owner.id });
+    });
+
+    it('admits a shared analytics View read with Machine Use for a recipient and its guest Session, refusing no-grant callers', async () => {
+        const f = await fixture();
+        const recipient = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, recipient.id, 'view');
+        const guestOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller: { kind: 'session',
+            sessionId: 'cmxe5iz3501crymmcind4gqq8', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'guest-turn',
+            callerPermissionMode: null, requestId: '6f3c1a52-1d8e-4c55-9a43-2b7e0d1f9c11' });
+        const admit = (actorAccountId: string, localId: string, input: JsonValue, guest = false) =>
+            inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
+                envelope: { v: 1, requestId: guest ? guestOrigin.requestId : crypto.randomUUID(),
+                    target: { kind: 'machine', machineId: f.machine.id },
+                    input: { action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId }, input } },
+                ...(guest ? { callerAuthority: 'account_automation' as const, sessionActionOrigin: guestOrigin,
+                    sessionActionSource: { machineId: f.machine.id, installationId: f.machine.installationId! } }
+                    : { authentication: { authenticationAuthority: 'present_user' as const } }),
+            }));
+        const read = (actorAccountId: string, guest = false) =>
+            admit(actorAccountId, ANALYTICS_VIEW_ACTION_IDS.read, { artifactId: 'shared-view', includeTrust: true }, guest);
+        expect(await read(f.owner.id)).toMatchObject({ kind: 'admitted', role: 'manage' });
+        for (const guest of [false, true]) {
+            // Machine Use admits only the carrier; the View and database owners still decide the read.
+            expect(await read(recipient.id, guest), `guest=${guest}`).toMatchObject({ kind: 'admitted', role: 'use',
+                actorAccountId: recipient.id, custodianAccountId: f.owner.id });
+            const refused = await read(outsider.id, guest);
+            expect(refused, `guest=${guest}`).toEqual({ kind: 'denied', code: 'access_denied' });
+            if (refused.kind === 'denied') expect(projectExternalActionMachineAdmissionRefusalCause(refused)).toBeUndefined();
+        }
+        const create = await admit(recipient.id, ANALYTICS_VIEW_ACTION_IDS.create, { title: 'Recipient view' });
+        expect(create).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+        if (create.kind === 'denied') expect(projectExternalActionMachineAdmissionRefusalCause(create))
+            .toMatchObject({ phase: 'execution_authorization', errorCode: 'machine_manage_required' });
+    });
+
+    it('admits a shared connection recipient’s database structure reads with Machine Use while SQL runs and edits keep Manage', async () => {
+        const f = await fixture();
+        const recipient = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, recipient.id, 'view');
+        const target = { kind: 'connection', ownerAccountId: f.owner.id, connectionId: 'shared-connection' };
+        const admit = (actorAccountId: string, actionId: string, input: JsonValue) =>
+            inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
+                    input: { action: parseQualifiedPluginActionId(actionId)!, input } },
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+        // The database owner's connection admission still decides the requester's grant on each read.
+        for (const actionId of [DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_STRUCTURE_READ_ACTION_ID_V1]) {
+            expect(await admit(recipient.id, actionId, { operation: 'describe', target }), actionId)
+                .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: recipient.id, custodianAccountId: f.owner.id });
+            expect(await admit(outsider.id, actionId, { operation: 'describe', target }), actionId)
+                .toEqual({ kind: 'denied', code: 'access_denied' });
+        }
+        // Home cannot see a sealed SQL mode, so ad hoc SQL stays at the wrapper's Manage in either mode.
+        for (const mode of ['write', 'read'] as const) {
+            const run = await admit(recipient.id, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+                { operation: 'statement.run', mode, target, statement: { sql: 'UPDATE observations SET value = 1', parameters: [] } });
+            expect(run, mode).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+            if (run.kind === 'denied') expect(projectExternalActionMachineAdmissionRefusalCause(run))
+                .toMatchObject({ phase: 'execution_authorization', errorCode: 'machine_manage_required' });
+        }
+        expect(await admit(recipient.id, DATABASE_EDITS_APPLY_ACTION_ID_V1, { target }))
+            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
     });
 
     it('admits machine-scoped plugin daemon Actions for Manage through authenticated ingress, refusing Can use', async () => {

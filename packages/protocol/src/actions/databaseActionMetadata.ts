@@ -38,6 +38,9 @@ type Metadata = Pick<PluginActionContributionV2,
 
 const read = { dangerLevel: 'safe', readOnly: true, placementBindings: [] } satisfies Omit<Metadata, 'title'>;
 const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
+/** A structure or row read of the selected target. Machine Use admits only the carrier: the connection and
+ * worktree resolvers still admit the requester's own grant or Worktree, and Environment targets keep their own path. */
+const targetRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
     cancellation: 'supported', presentation: { onStart: 'activity' } } as const;
 const targetWrite = { ...write, automationSubject: { kind: 'database', field: 'target' } } as const;
@@ -59,12 +62,12 @@ const databaseActionDeclarations = {
         ...targetWrite, dangerLevel: 'writesLocal', title: 'Forget database', placementBindings: ['contextMenu'],
         confirmation: { title: 'Forget this database?' },
     },
-    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...read, title: 'Describe database' },
-    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...read, title: 'List database schemas' },
-    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...read, title: 'List database relations' },
-    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...read, title: 'Read relation structure' },
+    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, title: 'Describe database' },
+    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...targetRead, title: 'List database schemas' },
+    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...targetRead, title: 'List database relations' },
+    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...targetRead, title: 'Read relation structure' },
     [database.DATABASE_ROWS_READ_ACTION_ID_V1]: {
-        ...read, title: 'Read database rows', approvalInputCustody: 'live_only',
+        ...targetRead, title: 'Read database rows', approvalInputCustody: 'live_only',
         secretInputPaths: ['filter.**.value.value', 'page.continuation.binding.filter.**.value.value', 'page.continuation.values.[].value.value'],
     },
     [database.DATABASE_ROWS_EXPORT_ACTION_ID_V1]: {
@@ -77,7 +80,7 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Save these database rows?', body: 'Save the selected loaded rows to the receiving device’s chosen destination.', confirmLabel: 'Save' },
     },
     [database.DATABASE_CELL_READ_ACTION_ID_V1]: {
-        ...read, title: 'Read database cell', approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value'],
+        ...targetRead, title: 'Read database cell', approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value'],
     },
     [database.DATABASE_STATEMENT_RUN_ACTION_ID_V1]: {
         ...targetWrite, title: 'Run SQL', placementBindings: ['toolbar'], approvalScope: 'environment',
