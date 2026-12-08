@@ -145,6 +145,7 @@ export const AGENT_AUTH_PROBE_CONFIG: Readonly<Record<AgentId, AgentAuthProbeCon
     parser: 'copilotGhAuth',
     backgroundChecks: 'safe',
     envVars: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'],
+    credentialPaths: ['~/.copilot/config.json'],
   },
   cursor: {
     agentId: 'cursor',

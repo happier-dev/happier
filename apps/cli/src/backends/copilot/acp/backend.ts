@@ -11,6 +11,7 @@ import { copilotTransport } from '@/backends/copilot/acp/transport';
 import type { PermissionMode } from '@/api/types';
 import { normalizePermissionModeToIntent } from '@/agent/runtime/permission/permissionModeCanonical';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { resolveGithubCliForChild } from '@/capabilities/deps/gh';
 
 export interface CopilotBackendOptions extends AgentFactoryOptions {
   mcpServers?: Record<string, McpServerConfig>;
@@ -35,6 +36,7 @@ function buildCopilotPermissionArgs(permissionMode: PermissionMode | null | unde
 export function buildCopilotAcpBackendOptions(options: CopilotBackendOptions): AcpBackendOptions {
   const processEnv = { ...process.env, ...options.env };
   const launch = requireProviderCliLaunchSpec('copilot', { processEnv });
+  const githubCli = resolveGithubCliForChild(processEnv, options.cwd);
 
   return {
     agentName: 'copilot',
@@ -46,6 +48,7 @@ export function buildCopilotAcpBackendOptions(options: CopilotBackendOptions): A
       NODE_ENV: 'production',
       DEBUG: '',
       ...options.env,
+      ...githubCli.env,
     },
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
