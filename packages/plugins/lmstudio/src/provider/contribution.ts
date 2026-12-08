@@ -77,7 +77,13 @@ export const LMSTUDIO_PROVIDER_CONTRIBUTION = {
   },
   discovery: {
     v: 1,
-    listener: { executableBasenames: ['llmster'], defaultPorts: [1234] },
+    listener: {
+      executableBasenames: ['llmster'],
+      defaultPorts: [1234],
+      localJsonPortSource: {
+        relativePath: '.lmstudio/.internal/http-server-config.json',
+      },
+    },
     availabilityProbe: {
       endpointTemplateId: 'lmstudio-openai-responses',
       path: '/api/v1/models',

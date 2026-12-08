@@ -13,6 +13,16 @@ const ExecutableLookupNameSchema = lazyZodSchema(() => z.string().check(z.trim()
     && isLiteralCommandToken(value), 'Executable lookup names must be PATH/application basenames, not paths')));
 const LookupNamesSchema = lazyZodSchema(() => z.array(ExecutableLookupNameSchema).check(z.minLength(1), z.maxLength(16)));
 const EnvironmentVariableNameSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128), z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)));
+const RelativeJsonFilePathSchema = lazyZodSchema(() => z.string().check(
+  z.minLength(1),
+  z.maxLength(512),
+  z.refine((value) => value.endsWith('.json')
+    && !value.startsWith('/')
+    && value.split('/').every((segment) => segment !== ''
+      && segment !== '.'
+      && segment !== '..'
+      && !/[\\:\u0000-\u001f]/u.test(segment)), 'Expected a relative JSON file path'),
+));
 
 /** Open identifier for a command-output format implemented by its declaring Provider. */
 export type ProviderCommandCatalogParserV1 = string & {};
@@ -38,6 +48,9 @@ export const ProviderDetectionDescriptorV1Schema = lazyZodSchema(() => z.strictO
       tokens: z.array(BoundedTokenSchema).check(z.minLength(1), z.maxLength(32)),
     })),
     defaultPorts: z.array(z.number().check(z.int(), z.minimum(1), z.maximum(65535))).check(z.maxLength(16)),
+    localJsonPortSource: z.optional(z.strictObject({
+      relativePath: RelativeJsonFilePathSchema,
+    })),
   }),
   availabilityProbe: ProviderCatalogProbeV1Schema,
   installedCheck: z.optional(z.strictObject({ lookupNames: LookupNamesSchema })),

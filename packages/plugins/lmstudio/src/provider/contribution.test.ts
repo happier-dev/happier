@@ -51,7 +51,13 @@ describe('LMSTUDIO_PROVIDER_CONTRIBUTION', () => {
   it('detects only verified process facts and never claims managed ownership', () => {
     const contribution = PLUGIN_MANIFEST.contributes.providers[0];
     expect(contribution.discovery).toMatchObject({
-      listener: { executableBasenames: ['llmster'], defaultPorts: [1234] },
+      listener: {
+        executableBasenames: ['llmster'],
+        defaultPorts: [1234],
+        localJsonPortSource: {
+          relativePath: '.lmstudio/.internal/http-server-config.json',
+        },
+      },
       presenceCheck: { lookupNames: ['lms'], fixedArgs: ['daemon', 'status', '--json'], parser: 'lms-status-json' },
     });
     expect(contribution.discovery).not.toHaveProperty('managedStart');

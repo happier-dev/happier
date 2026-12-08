@@ -20,6 +20,20 @@ describe('ProviderDetectionDescriptorV1Schema', () => {
     expect(ProviderDetectionDescriptorV1Schema.safeParse(descriptor()).success).toBe(true);
   });
 
+  it('accepts a relative JSON port source and rejects paths outside the declared home', () => {
+    const value = structuredClone(descriptor()) as any;
+    value.listener.localJsonPortSource = {
+      relativePath: '.lmstudio/.internal/http-server-config.json',
+    };
+    expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(true);
+
+    value.listener.localJsonPortSource.relativePath = '../http-server-config.json';
+    expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(false);
+    value.listener.localJsonPortSource.relativePath = '.lmstudio/.internal/http-server-config.json';
+    value.listener.localJsonPortSource.portProperty = 'port';
+    expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(false);
+  });
+
   it.each(['/tmp/ollama', '../ollama', 'C:\\tools\\ollama.exe'])('rejects lookup path instead of PATH/application basename: %s', (lookupName) => {
     const value = structuredClone(descriptor()) as any;
     value.installedCheck.lookupNames = [lookupName];

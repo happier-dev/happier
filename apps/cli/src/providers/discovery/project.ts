@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { ProviderDiscoveryCandidateV1Schema, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -7,6 +10,7 @@ import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc/p
 
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
+import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 
 export type ProviderDiscoveryConnectionEndpointView = Readonly<{
   endpointTemplateId: string;
@@ -112,11 +116,29 @@ function connectionState(input: Readonly<{
     : { status: 'enable_default' };
 }
 
-export function projectProviderDiscoveryCandidates(input: Readonly<{
+async function readDeclaredLocalJsonPort(input: Readonly<{
+  relativePath: string;
+  homeDir: string;
+}>): Promise<number | null> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(input.homeDir, input.relativePath), 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const property = Object.getOwnPropertyDescriptor(parsed, 'port');
+    if (!property || !property.enumerable || !('value' in property)
+      || typeof property.value !== 'number' || !Number.isInteger(property.value)
+      || property.value < 1 || property.value > 65535) return null;
+    return property.value;
+  } catch {
+    return null;
+  }
+}
+
+export async function projectProviderDiscoveryCandidates(input: Readonly<{
   snapshot: NormalizedLocalServiceInventorySnapshot;
   registry: ProviderContributionRegistryView;
   connections?: readonly ProviderDiscoveryConnectionView[];
-}>): readonly ProviderDiscoveryCandidateV1[] {
+  homeDir?: string;
+}>): Promise<readonly ProviderDiscoveryCandidateV1[]> {
   const connections = input.connections ?? [];
   const candidates: ProviderDiscoveryCandidateV1[] = [];
   for (const [contributionKey, contribution] of input.registry.providersByContributionKey) {
@@ -128,6 +150,10 @@ export function projectProviderDiscoveryCandidates(input: Readonly<{
     const declaredUrl = endpointTemplate?.localUrlCandidates?.[0];
     if (!endpointTemplate || !declaredUrl) continue;
     const executableBasenames = new Set(discovery.listener.executableBasenames.map((entry) => entry.toLowerCase()));
+    const observedEntries: Array<Readonly<{
+      entry: NormalizedLocalServiceInventorySnapshot['entries'][number];
+      evidence: ProviderDiscoveryCandidateV1['evidence'];
+    }>> = [];
     for (const entry of input.snapshot.entries) {
       if (entry.state !== 'listening') continue;
       const process = entry.provenance?.process;
@@ -143,6 +169,20 @@ export function projectProviderDiscoveryCandidates(input: Readonly<{
         evidence = { kind: 'default_port_hint' };
       }
       if (!evidence) continue;
+      observedEntries.push({ entry, evidence });
+    }
+    const localJsonPortSource = discovery.listener.localJsonPortSource;
+    const configuredPort = localJsonPortSource
+      && observedEntries.some(({ evidence }) => evidence.kind === 'attributed_listener')
+      ? await readDeclaredLocalJsonPort({
+          ...localJsonPortSource,
+          homeDir: input.homeDir ?? resolveHomeDirFromEnvironment(),
+        })
+      : null;
+    const matchingConfiguredListener = configuredPort !== null
+      && observedEntries.some(({ entry, evidence }) => evidence.kind === 'attributed_listener' && entry.port === configuredPort);
+    for (const { entry, evidence } of observedEntries) {
+      if (matchingConfiguredListener && entry.port !== configuredPort) continue;
       const normalizedEndpointUrl = buildCandidateUrl({
         declaredUrl,
         observedHost: entry.address.host,

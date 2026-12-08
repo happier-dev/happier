@@ -1222,7 +1222,7 @@ export async function bootstrapMachineSyncRuntime(
           discoveryCandidates: async ({ registry, connections }) => {
             const snapshot = await params.readLocalServiceInventorySnapshot?.();
             return snapshot
-              ? projectProviderDiscoveryCandidates({
+              ? await projectProviderDiscoveryCandidates({
                   snapshot,
                   registry,
                   connections,
