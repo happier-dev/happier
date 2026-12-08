@@ -3694,6 +3694,8 @@ export const ca: TranslationStructure = {
               actionStale: "Aquesta pàgina no està actualitzada. Torna-la a obrir i prova-ho de nou.",
               actionNoAnswer: "No ha arribat cap resposta a temps, així que encara podria acabar.",
               agentActionOptions: ({ action }: { action: string }) => `Opcions de ${action}`,
+              valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} ha canviat de ${before} a ${after}`,
+              valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} establert a ${after}`,
               agentActionStartNow: "Inicia ara",
               agentActionAddInstructions: "Afegeix instruccions…",
               agentActionEdit: "Edita l’acció…",

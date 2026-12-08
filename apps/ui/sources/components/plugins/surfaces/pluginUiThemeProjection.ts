@@ -360,6 +360,8 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         skeleton: colors.surface.skeleton,
         versionControlAdded: colors.versionControl.added.foreground,
         versionControlRemoved: colors.versionControl.removed.foreground,
+        versionControlAddedFill: colors.versionControl.added.background,
+        versionControlRemovedFill: colors.versionControl.removed.background,
         // Find's marks, the same roles core's FindHighlightedText draws (`theme.colors.find`).
         findMatch: colors.find.matchAll,
         findMatchCurrent: colors.find.matchCurrent,

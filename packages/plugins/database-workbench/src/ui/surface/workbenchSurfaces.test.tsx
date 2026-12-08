@@ -2653,6 +2653,9 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('New row')).toBeTruthy();
       expect(document.body.textContent).not.toContain('1,201');
       expect(document.body.textContent).toContain('1201');
+      // Each staged value reads inline (lab dbEdit-review), never as a unified file diff.
+      expect(document.querySelector('[aria-label="id set to 1201"]')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('@@');
       expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
       expect(document.body.textContent).toContain(`in ${environmentName}`);
       if (environment === 'production') expect(document.body.textContent).toContain('on Production');

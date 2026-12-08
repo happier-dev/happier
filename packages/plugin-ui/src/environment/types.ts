@@ -176,6 +176,12 @@ export type HappierUiPalette = Readonly<{
   versionControlAdded?: string;
   versionControlRemoved?: string;
   /**
+   * The soft tints a changed value stands on (`ValueChange`: the new value, the old one struck). Absent, the value is
+   * drawn in its ink alone.
+   */
+  versionControlAddedFill?: string;
+  versionControlRemovedFill?: string;
+  /**
    * Find's two marks in content a surface draws itself (a CI log): every match as a soft tint that keeps the
    * text's own colour, the current match as the solid fill with its own ink. Absent (no host facts), the
    * snapshot's control fill and accent stand in.

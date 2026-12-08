@@ -3,7 +3,6 @@ import type { DatabaseAccessSummaryV1, DatabaseRelationV1 } from '@happier-dev/p
 import {
   Action,
   Button,
-  DiffViewer,
   ErrorState,
   Icon,
   Item,
@@ -15,6 +14,7 @@ import {
   Surface,
   Text,
   usePluginTranslation,
+  ValueChange,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
@@ -160,19 +160,6 @@ export function StagedBar(props: Readonly<{ onReview: () => void }>) {
   );
 }
 
-/** One change as a diff: the old value in the removed role, the new one in the added role; a new row has only new. */
-function valueDiff(column: string, old: string | undefined, next: string): string {
-  const before = old === undefined ? [] : old.split('\n');
-  const after = next.split('\n');
-  return [
-    `--- ${column}`,
-    `+++ ${column}`,
-    `@@ -${before.length === 0 ? 0 : 1},${before.length} +1,${after.length} @@`,
-    ...before.map((line) => `-${line}`),
-    ...after.map((line) => `+${line}`),
-  ].join('\n');
-}
-
 function changesLabel(count: number, translate: PluginTranslate): string {
   return count === 1
     ? translate('plugins.database.review.oneChange', '1 change')
@@ -267,15 +254,15 @@ function ReviewGroup(
                     change.new?.kind === 'default'
                       ? translate('plugins.database.cell.default', 'default')
                       : presentCell(change.new?.kind === 'value' ? change.new.cell : undefined, translate, { identifier }).text;
+                  // Each column old → new inline (lab dbEdit-review); a new row's field has only its new value.
                   return (
-                    <DiffViewer
+                    <ValueChange
                       key={change.column}
+                      testID="database-workbench-review-change"
+                      identifier
                       label={change.column}
-                      unifiedDiff={valueDiff(
-                        change.column,
-                        change.old === undefined ? undefined : presentCell(change.old, translate, { identifier }).text,
-                        next,
-                      )}
+                      {...(change.old === undefined ? {} : { before: presentCell(change.old, translate, { identifier }).text })}
+                      after={next}
                     />
                   );
                 })}

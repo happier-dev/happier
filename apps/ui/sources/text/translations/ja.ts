@@ -3849,6 +3849,8 @@ export const ja: TranslationStructure = {
       actionStale: "このページは最新ではありません。開き直してからもう一度お試しください。",
       actionNoAnswer: "時間内に応答がありませんでした。処理はまだ完了する可能性があります。",
       agentActionOptions: ({ action }: { action: string }) => `${action} のオプション`,
+      valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} を ${before} から ${after} に変更`,
+      valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} を ${after} に設定`,
       agentActionStartNow: "今すぐ開始",
       agentActionAddInstructions: "指示を追加…",
       agentActionEdit: "アクションを編集…",

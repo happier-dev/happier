@@ -3905,6 +3905,8 @@ export const pt: TranslationStructure = {
       actionStale: "Esta página está desatualizada. Abra-a novamente e tente de novo.",
       actionNoAnswer: "Não chegou nenhuma resposta a tempo, por isso ainda pode terminar.",
       agentActionOptions: ({ action }: { action: string }) => `Opções de ${action}`,
+      valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} mudou de ${before} para ${after}`,
+      valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} definido como ${after}`,
       agentActionStartNow: "Iniciar agora",
       agentActionAddInstructions: "Adicionar instruções…",
       agentActionEdit: "Editar ação…",

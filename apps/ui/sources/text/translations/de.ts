@@ -3538,6 +3538,8 @@ export const de: TranslationStructure = {
             actionStale: "Diese Seite ist veraltet. Öffne sie erneut und versuche es noch einmal.",
             actionNoAnswer: "Es kam nicht rechtzeitig eine Antwort, der Vorgang läuft möglicherweise noch.",
             agentActionOptions: ({ action }: { action: string }) => `Optionen für ${action}`,
+            valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} von ${before} zu ${after} geändert`,
+            valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} auf ${after} gesetzt`,
             agentActionStartNow: "Jetzt starten",
             agentActionAddInstructions: "Anweisungen hinzufügen…",
             agentActionEdit: "Aktion bearbeiten…",

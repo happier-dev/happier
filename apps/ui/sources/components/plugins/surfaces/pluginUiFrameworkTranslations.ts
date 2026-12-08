@@ -41,6 +41,9 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.agentAction.addInstructions': t('ui.pluginUi.agentActionAddInstructions'),
         'happier.plugin-ui.agentAction.edit': t('ui.pluginUi.agentActionEdit'),
         'happier.plugin-ui.state.loading': t('ui.pluginUi.loading'),
+        // The public `ValueChange`: one staged value read aloud as one sentence ("status changed from open to paid").
+        'happier.plugin-ui.valueChange.changed': t('ui.pluginUi.valueChangeChanged', { label: '{label}', before: '{before}', after: '{after}' }),
+        'happier.plugin-ui.valueChange.set': t('ui.pluginUi.valueChangeSet', { label: '{label}', after: '{after}' }),
         // The one filter menu and token line (`CollectionFilterMenu`, polish lab filters:menu), in every collection.
         'happier.plugin-ui.collection.filter.title': t('sessionsList.filterButton'),
         'happier.plugin-ui.collection.filter.add': t('sessionsList.filterMenuSearch'),

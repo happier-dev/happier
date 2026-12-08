@@ -3698,6 +3698,8 @@ export const fr: TranslationStructure = {
       actionStale: "Cette page n’est plus à jour. Rouvre-la et réessaie.",
       actionNoAnswer: "Aucune réponse n’est arrivée à temps, l’opération peut encore aboutir.",
       agentActionOptions: ({ action }: { action: string }) => `Options de ${action}`,
+      valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} passe de ${before} à ${after}`,
+      valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} défini sur ${after}`,
       agentActionStartNow: "Lancer maintenant",
       agentActionAddInstructions: "Ajouter des instructions…",
       agentActionEdit: "Modifier l’action…",

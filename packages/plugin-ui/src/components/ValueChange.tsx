@@ -1,0 +1,143 @@
+import type { ReactElement } from 'react';
+import { View, type TextStyle, type ViewStyle } from 'react-native';
+
+import {
+  useOptionalHappierUiPalette,
+  useOptionalHappierUiTypography,
+} from '../environment/context.js';
+import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
+import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
+import { HappierText } from '../presentation/text/Text.js';
+import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
+import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
+
+export type ValueChangeProps = Readonly<{
+  /** What changed (a column, a field); drawn before the values. */
+  label?: string;
+  /** The value before the change, drawn struck. Absent, the change sets a new value (a new row's field). */
+  before?: string;
+  after: string;
+  /** Data and identifiers (a cell, a key, a timestamp) draw in the code face; prose values keep the body face. */
+  identifier?: boolean;
+  testID?: string;
+}>;
+
+/**
+ * One value changing, inline: the old value struck in the removed ink, an arrow, the new value in the added ink
+ * (lab dbEdit-review). A long value wraps to the full width instead of being cut, and the new value follows on the
+ * next line. Read aloud as one sentence: "status changed from open to paid".
+ */
+export function ValueChange(props: ValueChangeProps): ReactElement {
+  const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
+  const typography = useOptionalHappierUiTypography();
+  const translate = usePluginTranslation();
+  const face = resolveHappierTypeRoleStyle('meta', theme, typography);
+  const removedInk =
+    palette?.versionControlRemoved ??
+    theme.statusText?.danger ??
+    theme.colors.danger;
+  const addedInk =
+    palette?.versionControlAdded ??
+    theme.statusText?.success ??
+    theme.colors.success;
+  const label = props.label ?? '';
+  const spoken =
+    props.before === undefined
+      ? translate(
+          'happier.plugin-ui.valueChange.set',
+          '{label} set to {after}',
+          { label, after: props.after },
+        )
+      : translate(
+          'happier.plugin-ui.valueChange.changed',
+          '{label} changed from {before} to {after}',
+          {
+            label,
+            before: props.before,
+            after: props.after,
+          },
+        );
+  const variant = props.identifier ? 'code' : undefined;
+  const value = (
+    text: string,
+    ink: string,
+    fill: string | undefined,
+    struck: boolean,
+  ) => (
+    <HappierText
+      variant={variant}
+      selectable
+      style={[
+        variant ? null : face,
+        VALUE_STYLE,
+        { color: ink },
+        fill ? { backgroundColor: fill } : null,
+        struck ? STRUCK_STYLE : null,
+      ]}
+    >
+      {text}
+    </HappierText>
+  );
+  return (
+    <View
+      testID={props.testID}
+      accessible
+      accessibilityLabel={spoken.trim()}
+      style={ROW_STYLE}
+    >
+      {props.label ? (
+        <HappierText
+          variant={variant}
+          tone="secondary"
+          style={[variant ? null : face, LABEL_STYLE]}
+        >
+          {props.label}
+        </HappierText>
+      ) : null}
+      {props.before !== undefined ? (
+        <>
+          {value(
+            props.before,
+            removedInk,
+            palette?.versionControlRemovedFill,
+            true,
+          )}
+          {/* The arrow leads the new value, so a wrapped new value starts its own line with it. */}
+          <View style={NEXT_STYLE}>
+            <HappierText tone="muted" style={face}>
+              →
+            </HappierText>
+            {value(props.after, addedInk, palette?.versionControlAddedFill, false)}
+          </View>
+        </>
+      ) : (
+        value(props.after, addedInk, palette?.versionControlAddedFill, false)
+      )}
+    </View>
+  );
+}
+
+const ROW_STYLE: ViewStyle = {
+  flexDirection: 'row',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: HAPPIER_SPACE_STEPS.s6,
+  rowGap: HAPPIER_SPACE_STEPS.s4,
+  minWidth: 0,
+};
+const NEXT_STYLE: ViewStyle = {
+  flexDirection: 'row',
+  alignItems: 'center',
+  columnGap: HAPPIER_SPACE_STEPS.s6,
+  maxWidth: '100%',
+  flexShrink: 1,
+};
+const LABEL_STYLE: TextStyle = { marginRight: HAPPIER_SPACE_STEPS.s6 };
+const VALUE_STYLE: TextStyle = {
+  maxWidth: '100%',
+  flexShrink: 1,
+  paddingHorizontal: HAPPIER_SPACE_STEPS.s4,
+  borderRadius: HAPPIER_RADIUS_V1.sm,
+};
+const STRUCK_STYLE: TextStyle = { textDecorationLine: 'line-through' };

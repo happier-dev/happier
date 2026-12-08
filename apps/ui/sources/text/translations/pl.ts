@@ -3712,6 +3712,8 @@ export const pl: TranslationStructure = {
       actionStale: "Ta strona jest nieaktualna. Otwórz ją ponownie i spróbuj jeszcze raz.",
       actionNoAnswer: "Odpowiedź nie nadeszła na czas, więc operacja może się jeszcze zakończyć.",
       agentActionOptions: ({ action }: { action: string }) => `Opcje: ${action}`,
+      valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label}: zmiana z ${before} na ${after}`,
+      valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label}: ustawiono ${after}`,
       agentActionStartNow: "Uruchom teraz",
       agentActionAddInstructions: "Dodaj instrukcje…",
       agentActionEdit: "Edytuj akcję…",

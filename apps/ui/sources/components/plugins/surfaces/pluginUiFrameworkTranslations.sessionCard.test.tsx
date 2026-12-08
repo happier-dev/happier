@@ -12,6 +12,20 @@ import { t } from '@/text';
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 
 describe('hosted Session card read facts', () => {
+    it('carries the localized value change sentence (ValueChange) to a plugin', async () => {
+        const previous = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        try {
+            const words = resolvePluginUiFrameworkTranslations();
+            const fill = (text: string | undefined) => text?.replace('{label}', 'status').replace('{before}', 'open').replace('{after}', 'paid');
+            const changed = t('ui.pluginUi.valueChangeChanged', { label: 'status', before: 'open', after: 'paid' });
+            expect(changed).not.toBe('status changed from open to paid');
+            expect(fill(words['happier.plugin-ui.valueChange.changed'])).toBe(changed);
+            expect(fill(words['happier.plugin-ui.valueChange.set'])).toBe(t('ui.pluginUi.valueChangeSet', { label: 'status', after: 'paid' }));
+        } finally { setPreferredLanguageFromSettings(previous); }
+    });
+
     it.each(['failed', 'unsupported', 'missing'] as const)('preserves %s through the host translations', async (outcome) => {
         const context = createSurfaceContext({ translations: resolvePluginUiFrameworkTranslations() });
         const base = createHostApiStub(context);
