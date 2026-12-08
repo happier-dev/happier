@@ -89,15 +89,17 @@ Notes:
 ### Use two accounts on the same relay
 
 To run two MCP connections for different Happier accounts on the same relay,
-sign in with the second account from an alternate CLI state directory. Use a
-separate terminal for this setup.
+use a separate terminal and set `HAPPIER_HOME_DIR` to an alternate CLI state
+directory. The example uses Happier Cloud. For a self-hosted relay, set the
+directory first, then follow [Target a specific server](#target-a-specific-server)
+to save the relay profile before signing in.
 
 <Tabs items={['macOS / Linux', 'Windows']}>
 <Tab value="macOS / Linux">
 
 ```bash
 export HAPPIER_HOME_DIR="$HOME/.happier-work"
-happier auth login
+happier auth login --no-open --method web
 ```
 
 </Tab>
@@ -105,11 +107,17 @@ happier auth login
 
 ```powershell
 $env:HAPPIER_HOME_DIR = Join-Path $HOME '.happier-work'
-happier auth login
+happier auth login --no-open --method web
 ```
 
 </Tab>
 </Tabs>
+
+Open the approval link in a browser profile signed in to the second account.
+If the alternate directory is already signed in to the wrong account, repeat
+the login command with `--force` from that directory. To use MCP actions that
+start or manage local sessions, run `happier daemon start` in the same terminal
+after sign-in.
 
 Add a second entry in your MCP host. Set `HAPPIER_HOME_DIR` to the same absolute
 directory you used at sign-in. For example, on macOS:
@@ -128,10 +136,6 @@ directory you used at sign-in. For example, on macOS:
 }
 ```
 
-The example targets Happier Cloud. For a self-hosted relay, follow
-[Target a specific server](#target-a-specific-server) in the terminal with
-`HAPPIER_HOME_DIR` set to the alternate directory. Keep the same directory in
-the MCP entry.
 The directory keeps CLI credentials, settings, and daemon state separate.
 Both MCP processes still run with the operating-system permissions of the
 user who launches them.
@@ -143,7 +147,7 @@ in the CLI state directory the MCP host will use. For example:
 
 ```bash
 happier server add --name company --server-url https://api.company.example --webapp-url https://app.company.example --use
-happier auth login
+happier auth login --no-open --method web
 ```
 
 If the profile already exists, run `happier server use company` before signing
@@ -450,13 +454,14 @@ Authenticate the CLI first:
 happier auth login
 ```
 
-If you’re targeting a self-hosted server, ensure the MCP host launches Happier with the right server profile (or server URL flags). See [CLI → Server profiles](/apps/cli#server-profiles).
+If you’re targeting a self-hosted relay, follow [Target a specific server](#target-a-specific-server) in the same CLI state directory as the MCP host.
 
 ### `No daemon running` / session create fails
 
 Starting and managing local provider processes (creating sessions, sending messages, attaching, etc.) generally requires a running Happier daemon on that machine.
 
-If a tool call fails with an error like `No daemon running` (or similar), run:
+If a tool call fails with an error like `No daemon running`, run this with the
+same `HAPPIER_HOME_DIR` and relay profile as the MCP process:
 
 ```bash
 happier daemon start
