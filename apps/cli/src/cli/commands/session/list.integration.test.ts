@@ -23,8 +23,13 @@ describe('happier session list (integration)', () => {
   const normalSessionId = 'sess_integration_list_123';
   const systemSessionId = 'sess_integration_system_456';
   const archivedSessionId = 'sess_integration_archived_999';
+  const archivedCursor = `cursor_${archivedSessionId}`;
+  let paginateArchived = false;
+  const archivedQueries: URLSearchParams[] = [];
 
   beforeEach(async () => {
+    paginateArchived = false;
+    archivedQueries.length = 0;
     process.env.HAPPIER_ACCOUNT_SETTINGS_MODE = 'never';
 
     happyHomeDir = await createTempDir('happier-cli-session-list-');
@@ -133,6 +138,8 @@ describe('happier session list (integration)', () => {
       }
 
       if (req.method === 'GET' && url.pathname === `/v2/sessions/archived`) {
+        archivedQueries.push(url.searchParams);
+        const hasNext = paginateArchived && !url.searchParams.has('cursor');
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(
@@ -156,8 +163,8 @@ describe('happier session list (integration)', () => {
                 share: null,
               },
             ],
-            nextCursor: null,
-            hasNext: false,
+            nextCursor: hasNext ? archivedCursor : null,
+            hasNext,
           }),
         );
         return;
@@ -257,6 +264,38 @@ describe('happier session list (integration)', () => {
       expect(parsed.data?.sessions?.[0]?.id).toBe(archivedSessionId);
       expect(parsed.data?.sessions?.[0]?.tag).toBe('ArchivedTag');
       expect(parsed.data?.sessions?.[0]?.title).toBe('Archived Title');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('gives a continuation command that keeps the archived view and explicit limit', async () => {
+    paginateArchived = true;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleLogAndMuteStdout();
+    const deps = {
+      readCredentialsFn: async () => ({
+        token: 'token_test',
+        encryption: {
+          type: 'dataKey' as const,
+          publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+          machineKey: new Uint8Array(32).fill(8),
+        },
+      }),
+    };
+
+    try {
+      await handleSessionCommand(['list', '--archived', '--include-system', '--limit', '10'], deps);
+      const continuation = `happier session list --archived --include-system --limit 10 --cursor ${archivedCursor}`;
+      expect(output.logs.join('\n')).toContain(continuation);
+
+      await handleSessionCommand(continuation.split(' ').slice(2), deps);
+
+      expect(archivedQueries.map((query) => ({ limit: query.get('limit'), cursor: query.get('cursor') }))).toEqual([
+        { limit: '10', cursor: null },
+        { limit: '10', cursor: archivedCursor },
+      ]);
+      expect(output.logs.join('\n').match(/More sessions available/g)).toHaveLength(1);
     } finally {
       output.restore();
     }
