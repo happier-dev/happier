@@ -106,9 +106,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
                 index === 0
                   ? usageSeriesColor(theme, 0)
                   : theme.colors.text.secondary,
-              annotation: t('usage.board.howYouWork.approvalCount', {
-                count: tool.pairedDecisionCount,
-              }),
+              annotation: `${tool.pairedDecisionCount} ${t('usage.board.howYouWork.timedAnswers')}`,
             }))
         : [],
     [permissions, theme],
@@ -211,29 +209,31 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
             />
           </View>
         ) : null}
-        {answering && answering.witnessed > 0 ? (
+        {answering && (answering.witnessed > 0 || answering.unknown > 0) ? (
           <View style={[styles.block, wide ? styles.half : null]}>
             <Text style={styles.label}>
               {t('usage.board.howYouWork.whereYouAnswer')}
             </Text>
-            <CompositionStrip
-              theme={chartTheme}
-              testID={`${props.testID}.answering`}
-              label={t('usage.board.howYouWork.whereYouAnswer')}
-              total={answering.witnessed}
-              basis={t('usage.board.howYouWork.answers')}
-              // The count says what it counts ("73 answered"), never a bare figure mid-row.
-              valueFormatter={(count) =>
-                t('usage.board.howYouWork.approvalCount', { count })
-              }
-              size={wide ? 'full' : 'tile'}
-              segments={answering.shares.map((row, index) => ({
-                id: row.client,
-                label: t(CLIENT_LABEL_KEYS[row.client]),
-                value: row.count,
-                color: usageSeriesColor(theme, index * 2),
-              }))}
-            />
+            {answering.witnessed > 0 ? (
+              <CompositionStrip
+                theme={chartTheme}
+                testID={`${props.testID}.answering`}
+                label={t('usage.board.howYouWork.whereYouAnswer')}
+                total={answering.witnessed}
+                basis={t('usage.board.howYouWork.answers')}
+                // The count says what it counts ("73 answered"), never a bare figure mid-row.
+                valueFormatter={(count) =>
+                  t('usage.board.howYouWork.approvalCount', { count })
+                }
+                size={wide ? 'full' : 'tile'}
+                segments={answering.shares.map((row, index) => ({
+                  id: row.client,
+                  label: t(CLIENT_LABEL_KEYS[row.client]),
+                  value: row.count,
+                  color: usageSeriesColor(theme, index * 2),
+                }))}
+              />
+            ) : null}
             {answering.unknown > 0 ? (
               <Text style={styles.note}>
                 {t('usage.board.howYouWork.answersUnknownDevice', {

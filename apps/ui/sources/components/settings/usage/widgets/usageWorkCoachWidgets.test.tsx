@@ -1719,6 +1719,22 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.findByTestId('loop.answering')).toBeTruthy();
     expect(screen.findByTestId('loop.average')).toBeFalsy();
   });
+  it('distinguishes timed tool answers from unpaired answers and shows unknown-only devices', async () => {
+    const howYouWork = resolveUsageHowYouWork({
+      period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0,
+      detail: { status: 'available', permissions: [
+        { requestId: 'timed', workId: 'work', requestedAtMs: 10, decidedAtMs: 100, toolId: 'shell', answeringClientCategory: null },
+        { requestId: 'historical', workId: 'work', requestedAtMs: null, decidedAtMs: 200, toolId: 'shell', answeringClientCategory: null },
+      ] },
+    });
+    const screen = await renderScreen(<UsageHumanLoopWidget {...props} slice={{ ...slice, howYouWork }}
+      id="usage_human_loop" testID="loop" />);
+    expect(screen.getTextContent()).toContain(`1 ${t('usage.board.howYouWork.timedAnswers')}`);
+    expect(screen.getTextContent()).not.toContain(t('usage.board.howYouWork.approvalCount', { count: 1 }));
+    expect(screen.getTextContent()).toContain(t('usage.board.howYouWork.answersUnknownDevice', { count: 2 }));
+    expect(screen.findByTestId('loop.answering')).toBeFalsy();
+    expect(screen.findByTestId('loop.unpaired')).toBeTruthy();
+  });
   it('leads "What they waited for" with the longest waits and keeps the long tail behind Show all', async () => {
     const base = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0, detail: { status: 'available', facts: [] } });
     const byTool = Array.from({ length: 12 }, (_, index) => ({ toolId: `tool${index}`, requestCount: 1, pairedDecisionCount: 1, decisionLatencyMs: (12 - index) * 60_000 }));
