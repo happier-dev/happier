@@ -562,6 +562,20 @@ describe("provider account usage record storage (integration)", () => {
         expect(aliases).toHaveLength(101);
         expect(aliases?.some(alias => alias.source.profileId === "profile-0")).toBe(true);
         expect(aliases?.some(alias => alias.source.profileId === "profile-100")).toBe(true);
+        const history = await db.providerAccountUsageHistory.findMany({
+            where: { accountId: account.id, recordId: snapshot.recordId },
+            select: { payload: true },
+        });
+        const storedBytes = history.map(({ payload }) => Buffer.byteLength(JSON.stringify(payload)));
+        const observationBytes = Buffer.byteLength(JSON.stringify({
+            ...write, metadata: { materialFingerprint: "same-observation" },
+        }));
+        expect(storedBytes).toEqual([observationBytes]);
+        const exact = await readProviderAccountUsageHistory({
+            accountId: account.id, recordId: snapshot.recordId,
+            history: { range: { startAtMs: write.fetchedAt, endAtMs: write.fetchedAt + 1 }, pageSize: 10 },
+        });
+        expect(exact.entries.map(entry => entry.record.sealedPayload)).toEqual([write.sealedPayload]);
     });
 
     it("preserves opaque recovery details in current and historical V4 encrypted projections", async () => {

@@ -155,8 +155,12 @@ async function retainParsedProviderAccountUsageHistory(
         const accepted = previous && previous.fetchedAt === parsed.fetchedAt ? previous : parseHistoryRecord(sameClock.payload);
         if (sameProviderAccountUsageHistoryMaterial(parsed, accepted)) return false;
     }
-    // Derived history metadata belongs only to the current record.
-    const { pageProjection: _derived, daySummaryPendingDays: _pending, ...metadata } = parsed.metadata ?? {};
+    // The released quota route reads compatibility envelopes from the current record.
+    // Exact history serves the original provider observation and uses its fingerprint for coalescing.
+    const {
+        pageProjection: _derived, daySummaryPendingDays: _pending,
+        legacyQuotaCompatibilityProjections: _legacyQuotaViews, ...metadata
+    } = parsed.metadata ?? {};
     const retained = { ...parsed, ...(parsed.metadata ? { metadata } : {}) };
     await client.providerAccountUsageHistory.create({
         data: { accountId: parsed.accountId, recordId: parsed.recordId, observedAt, payload: retained as Prisma.InputJsonValue },
