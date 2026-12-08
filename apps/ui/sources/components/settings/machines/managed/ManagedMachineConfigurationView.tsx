@@ -2,7 +2,6 @@ import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './managedMachineCreation';
 import * as React from 'react';
-import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -46,6 +45,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
@@ -55,9 +55,9 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { getPreferredLanguage, t } from '@/text';
-import { useManagedProvisioners } from './useManagedProvisioners';
+import { useManagedConfigurationProvisioners } from './useManagedProvisioners';
 import { useManagedMachineAccountSettings } from './useManagedMachineAccountSettings';
-import { describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice, useManagedProvisionerPresentation, useManagedProvisionerRuntimeHost, projectManagedPresetProvisioner, type ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
+import { describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice, useManagedProvisionerPresentation, projectManagedPresetProvisioner, type ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
 import { createPluginSurfaceActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useManagedProvisionerOptionsInput } from './useManagedProvisionerOptionsInput';
@@ -228,7 +228,9 @@ export function ManagedMachineConfigurationView(props: ManagedMachineConfigurati
     const onStartFromChange = React.useCallback((next: string | null) =>
         setStartFrom({ routePresetId, presetId: next ?? undefined }), [routePresetId]);
     const showsStartFrom = offersStartFrom && startFromPresets.length > 0 && (!presetId || startFromPresets.some(preset => preset.id === presetId));
-    return <ManagedMachineConfigurationViewBody key={JSON.stringify([props.serverId, props.provisioner, presetId, props.initialOptionsSelectors])} {...props} presetId={presetId}
+    const draftKey = React.useMemo(() => stableJsonStringify([props.serverId, props.provisioner, presetId, props.initialOptionsSelectors]),
+        [props.serverId, props.provisioner, presetId, props.initialOptionsSelectors]);
+    return <ManagedMachineConfigurationViewBody key={draftKey} {...props} presetId={presetId}
         startFrom={showsStartFrom ? { presets: startFromPresets, onChange: onStartFromChange } : undefined} startFromPending={startFromPending} />;
 }
 function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationViewProps & Readonly<{
@@ -281,23 +283,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         selectorDisabled: busy, testIDPrefix: 'managed-config.controller',
         onSelect: React.useCallback((next: ManagedControllerV1) => setDraft(current => current
             ? { ...current, controller: next, controllerPoolId: undefined, check: undefined, optionStatus: 'loading' } : current), []) });
-    // Retain the selected computer until the shared host decision places this provisioner's acquire role.
-    const [acquireTarget, setAcquireTarget] = React.useState<'account' | 'daemon' | undefined>();
-    const accountAcquire = !props.presetOnly && !creationPreset && acquireTarget === 'account';
     // Pool authoring reads choices in the existing controller scope; acquire alone binds its target.
     const controllerCandidate = pooledDraft ? delegatedPreset ? undefined : scope.controller
         : creationPreset ? draft ? draft.controller : creationPreset.controller : draft?.controller ?? scope.controller;
-    const requestedController = accountAcquire ? undefined : controllerCandidate;
-    const requestedControllerPresent = useServerScopedMachine(props.serverId, requestedController?.machineId,
-        React.useCallback((machine: Machine | null) => !!machine && isMachineVisibleForSelection(machine)
-            && machine.installationId === requestedController?.installationId, [requestedController?.installationId]));
-    const catalogController = !props.presetOnly && (!props.presetId || !!creationPreset) && !delegatedPreset && requestedController && requestedControllerPresent
-        ? requestedController : undefined;
-    const catalogPlacementAvailable = props.presetOnly || requestedController === undefined || catalogController !== undefined;
-    const catalog = useManagedProvisioners(props.serverId, onApprovalPending, catalogController,
-        { enabled: !setupOnlyEdit && (!delegatedPreset || props.presetOnly) && catalogPlacementAvailable && (!props.presetId || !!creationPreset),
-            contributionKey: props.presetOnly ? undefined : props.provisioner });
-    const accountHost = useManagedProvisionerRuntimeHost({ serverId: props.serverId, accountScope: props.presetOnly ? undefined : catalog.binding?.scope });
+    const catalog = useManagedConfigurationProvisioners({ serverId: props.serverId, provisionerKey: props.provisioner,
+        catalogContributionKey: props.presetOnly ? undefined : props.provisioner, onApprovalPending,
+        presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
+        enabled: !setupOnlyEdit && (!delegatedPreset || props.presetOnly === true) && (!props.presetId || !!creationPreset),
+        controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
+    const { accountAcquire, accountHost, hostAvailability, requestedController, catalogController, catalogPlacementAvailable,
+        provisioner: catalogProvisioner } = catalog;
     // A page that names its controller (deep link, reload, handoff) before the Home's machine list has synced
     // has not been refused anything: it waits for the list that will either contain the controller or not.
     const controllerAwaitsMachineList = !props.presetOnly && !delegatedPreset && !!requestedController && !catalogController && !machineListSettled;
@@ -336,7 +331,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const mutationAbort = React.useRef<AbortController | null>(null);
     const optionsAbort = React.useRef<AbortController | null>(null);
     const reviewed = React.useRef<ManagedConfigurationFactsV1 | null>(null);
-    const catalogProvisioner = catalog.provisioners.find(row => buildQualifiedPluginContributionKey(row.contribution) === props.provisioner);
     // Retry refreshes refused form reads along with native options.
     const retry = () => {
         if (optionsInput.kind === 'unavailable' || launchFormUnreadable) bumpReadRevision();
@@ -344,13 +338,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             { homeId: catalog.homeId, ...(controller ? { controller } : {}), contribution: catalogProvisioner.contribution });
         readOptions();
     };
-    // Adopted in this render, so no effect ever sees a draft placed by the other role.
     const declaredAcquireTarget = catalogProvisioner?.acquireExecutionTarget;
-    const hostAvailability = !props.presetOnly && !pooledDraft && catalogProvisioner && declaredAcquireTarget && accountHost !== null && accountHost !== 'unavailable'
-        ? readMachineProvisionerHostAvailability({ ...accountHost, provisioner: catalogProvisioner.descriptor,
-            acquireExecutionTarget: declaredAcquireTarget, controller: controllerCandidate }) : null;
-    const effectiveAcquireTarget = creationPreset || declaredAcquireTarget === 'daemon' ? declaredAcquireTarget : hostAvailability?.executionTarget;
-    if (effectiveAcquireTarget && effectiveAcquireTarget !== acquireTarget) setAcquireTarget(effectiveAcquireTarget);
+    const managedByAccount = creationPreset ? declaredAcquireTarget === 'account' : hostAvailability?.executionTarget === 'account';
     // An unassigned preset needs the host decision before asking a provider for live options.
     const needsAccountHost = !props.presetOnly && (declaredAcquireTarget === 'account'
         || !!creationPreset && !pooledDraft && controllerCandidate === undefined);
@@ -558,7 +547,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (teamDenied && presetQuery.state.value) presetQuery.withdraw('permission_denied');
     }, [teamDenied, presetQuery.state.value, presetQuery.withdraw]);
     React.useEffect(() => {
-        if (!presetQuery.sameScope || !catalogPlacementAvailable || props.presetId || !provisioner || accountHostPending || accountHostUnreadable) return;
+        if (!presetQuery.sameScope || !catalogPlacementAvailable || catalog.placementPending || props.presetId || !provisioner || accountHostPending || accountHostUnreadable) return;
         const initial = props.presetOnly ? requestedController : catalogController;
         setDraft(current => current ?? createManagedConfiguratorDraft({ provisioner, controller: initial,
             // A new preset started from a Store door has no name yet: it takes the provider's, as Add does.
@@ -570,7 +559,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             continuationEntered.current = true;
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
         }
-    }, [props.presetOnly, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
+    }, [props.presetOnly, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
     React.useEffect(() => {
         if (!presetQuery.sameScope || !hasOpenedManagedMachinePresetCreationV1(preset) || !provisioner || teamDenied) return;
         // A hand-off for this Preset resumes its unsaved draft at the revision that draft was based on.
@@ -591,11 +580,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     }, [presetQuery.sameScope, preset, provisioner, catalogController, teamDenied, props.initialEnrollmentIdentity, delegatedPreset, continuation, continuationSeed, continuationSetup, setError]);
 
     React.useEffect(() => {
-        if (delegatedPreset && !props.presetOnly || !presetQuery.sameScope || !catalogProvisioner || !catalogPlacementAvailable
+        if (delegatedPreset && !props.presetOnly || !presetQuery.sameScope || !catalogProvisioner || !catalogPlacementAvailable || catalog.placementPending
             || !props.presetOnly && catalogProvisioner.credentialPurposes === undefined) return;
         setDraft(current => current ? refreshManagedConfiguratorProvisioner(current, catalogProvisioner,
             props.presetOnly ? current.controller : pooledDraft ? undefined : catalogController) : current);
-    }, [props.presetOnly, delegatedPreset, pooledDraft, presetQuery.sameScope, catalogProvisioner, catalogController, catalogPlacementAvailable, draft?.credentials, draft?.provisioner]);
+    }, [props.presetOnly, delegatedPreset, pooledDraft, presetQuery.sameScope, catalogProvisioner, catalogController, catalogPlacementAvailable, catalog.placementPending, draft?.credentials, draft?.provisioner]);
 
     React.useEffect(() => {
         if (!pendingCredential || catalog.reading) return;
@@ -1085,7 +1074,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
                 schema: presentation.descriptor.launchSchema, inputHints: optionPresentation.hints } } : {}),
             ...(pooledDraft ? { pooledController: { sentenceName: controllerSentence } } : {}),
-            ...(acquireTarget === 'account' && !receiptController ? { managedBy: 'account' as const } : {}), agentSignIn,
+            ...(managedByAccount && !receiptController ? { managedBy: 'account' as const } : {}), agentSignIn,
             credentialPresentations, keepEditedBelow: Boolean(keepPolicy && defaultPolicy),
             enrollmentIdentity: props.presetOnly ? undefined : draft?.enrollmentIdentity })
             // Before choices exist the receipt still tells the truth: a local VM bills nobody, and an unnamed draft
@@ -1183,7 +1172,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // Before the provisioner is known the page keeps its own header (and with it the one way back), so the
     // state reads as this page's state rather than a loose section under the host's floating Back.
     // A saved preset must load before its provisioner catalog is enabled; that disabled catalog is not a refusal.
-    const loadingCatalog = !!props.presetId && presetQuery.state.loading || catalog.loading || controllerAwaitsMachineList;
+    const loadingCatalog = !!props.presetId && presetQuery.state.loading || catalog.placementPending || catalog.loading || controllerAwaitsMachineList;
     // One failure line for the page, shared by the setup-only and creation forms.
     const refusalTarget = error?.repairTarget;
     const currentRefusal = refusalTarget && isRepairTargetCurrent(refusalTarget) ? error : null;

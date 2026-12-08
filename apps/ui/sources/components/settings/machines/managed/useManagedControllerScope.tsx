@@ -42,6 +42,8 @@ export type ManagedControllerDraftSelection = Readonly<{
 export type ManagedControllerScope = Readonly<{
   /** The machine whose installation runs provider calls: the person's choice, else the preselected default. */
   controller: ManagedControllerV1 | undefined;
+  /** The route, draft, or person's configured preference names this particular controller. */
+  controllerIsNamed: boolean;
   /** The chosen machine's record, for its name and presence. */
   machine: Machine | undefined;
   /** Whether this Home has installed controller identities to show, including unavailable choices. */
@@ -73,6 +75,7 @@ export type ManagedControllerScope = Readonly<{
 const NOOP_SUBSCRIBE = () => () => {};
 const IDLE_MANAGED_CONTROLLER_SCOPE: ManagedControllerScope = Object.freeze({
   controller: undefined,
+  controllerIsNamed: false,
   machine: undefined,
   hasCandidates: false,
   hasOnlineCandidate: false,
@@ -132,8 +135,9 @@ export function useManagedControllerScope(
   const { onSelect } = input;
   const draftChoice = input.draftSelection?.choice;
   const selectDraftController = input.draftSelection?.select;
+  const scopedDraftChoice = draftChoice && areAccountSettingsScopesEqual(draftChoice.scope, observationScope) ? draftChoice : undefined;
   const namedRetained = !active ? undefined
-    : draftChoice && areAccountSettingsScopesEqual(draftChoice.scope, observationScope) ? draftChoice.controller
+    : scopedDraftChoice ? scopedDraftChoice.controller
     : scopedChoice?.explicit ? scopedChoice.controller
     : preferredMachineId && preferredInstallationId ? input.preferred : scopedChoice?.controller;
 
@@ -334,6 +338,8 @@ export function useManagedControllerScope(
     ) : null;
   return {
     controller: input.delegatedPreset ? input.preferred : controller,
+    controllerIsNamed: !!controller && (!!scopedDraftChoice || scopedChoice?.explicit === true
+      || !!(preferredMachineId && preferredInstallationId) || defaultTarget?.machineId === controller.machineId),
     machine: machines?.find((machine) => machine.id === controller?.machineId),
     hasCandidates: controllerMachines.length > 0,
     hasOnlineCandidate: scopedRows.some(row => row.candidate.availability === 'online'),

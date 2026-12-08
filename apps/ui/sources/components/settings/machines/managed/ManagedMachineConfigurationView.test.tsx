@@ -2028,12 +2028,12 @@ describe('mounted managed configurator', () => {
       } finally { await screen.unmount(); }
     } finally { await hook.unmount(); }
   });
-  it('settles Account options after a retained daemon catalog and subscriber remount, even when the daemon never answers (J58)', async () => {
+  it.each(['automatic', 'named'] as const)('settles Account options on open and subscriber remount (%s controller, J58)', async controllerSelection => {
     runtimeHost.current = 'native';
     // The view and React load before the Account runtime reads plugin declarations.
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
-    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { PluginMachineMaterializationV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
@@ -2045,8 +2045,12 @@ describe('mounted managed configurator', () => {
     onTestFinished(clearPluginAccountAvailabilityProjection);
     const { projectAccountManagedProvisioners } = await import('@happier-dev/cli-common/machines/managed/provisioners');
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' };
+    const materialization = PluginMachineMaterializationV1Schema.parse({ serverIdentityId: 'srv_account_acquire',
+      machineId: defaultController.machineId, materializationId: 'installed-vercel', pluginId: manifest.id, version: manifest.version,
+      sourceClass: 'localPath', portableRelease: false, declaredManifest: manifest, enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [] });
     replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
-      intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }], materializations: [], snapshots: [] } });
+      intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }],
+      materializations: [materialization], snapshots: [] } });
     const declarations = await readPluginAccountAvailability(scope).ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
     if (declarations.kind !== 'available') throw new Error('Expected the Account declaration producer');
     const selected = projectAccountManagedProvisioners(declarations.declarations).find(row => row.contribution.pluginId === 'happier.machine.vercel');
@@ -2064,35 +2068,50 @@ describe('mounted managed configurator', () => {
     const { VercelLaunchSchema } = await import('../../../../../../../packages/plugins/machine-vercel/src/machine/schemas');
     const launch = VercelLaunchSchema.parse({ image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2,
       timeoutMs: 300_000, snapshotExpirationMs: 0 });
+    await answerExternalActionAccountForHome(harness, serverId, { actionId: 'machines.provisioners.list', ...defaultController, tokenEpoch: 0,
+      execute: () => ({ controller: defaultController,
+        provisioners: [{ ...selected, occurrenceId: 'daemon-vercel-j58', credentialPurposes: [] }] }) });
     for (const [actionId, result] of [
-      ['machines.provisioners.list', { provisioners: [{ ...selected, occurrenceId: 'daemon-vercel-j58', credentialPurposes: [] }] }],
       ['machines.provisioners.check', { available: true }],
       ['machines.provisioners.options', createMachineProvisionerOptionsFixture({ base: { launch, guestPlatform: 'linux' } })],
     ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
       const request = readProvisionerRequest(value);
-      const input = request.input as { controller?: unknown } | undefined;
-      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true,
-        result: actionId === 'machines.provisioners.list' && input?.controller ? { ...result, controller: input.controller } : result } } };
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
     } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: defaultController.machineId,
+    await publishMachineInventoryForTest({ serverId: 'srv_account_acquire', accountId: 'owner' }, [createMachineFixture({ id: defaultController.machineId,
       installationId: defaultController.installationId, activeAt: Date.now(), kind: 'persistent' })]);
     const contributionKey = buildQualifiedPluginContributionKey(selected.contribution);
-    const { useManagedProvisioners } = await import('./useManagedProvisioners');
-    // The Machine catalog's presentation survives its subscriber. A cold editor can
-    // display that occurrence while its Account catalog read is settling.
-    const warm = await renderHook(() => useManagedProvisioners(serverId, undefined, defaultController, { contributionKey }));
-    await waitForHomeGovernance(() => expect(warm.getCurrent()).toMatchObject({ loading: false,
-      provisioners: [expect.objectContaining({ occurrenceId: 'daemon-vercel-j58' })] }));
-    await warm.unmount();
+    if (controllerSelection === 'automatic') {
+      const { useManagedControllerScope } = await import('./useManagedControllerScope');
+      const automatic = await renderHook(() => useManagedControllerScope({ serverId, testIDPrefix: 'managed-config-test' }));
+      try { expect(automatic.getCurrent().controller).toEqual(defaultController); }
+      finally { await automatic.unmount(); }
+    }
+    if (controllerSelection === 'named') {
+      const { useManagedProvisioners } = await import('./useManagedProvisioners');
+      // The named Machine catalog's presentation survives its subscriber.
+      const warm = await renderHook(() => useManagedProvisioners(serverId, undefined, defaultController, { contributionKey }));
+      try {
+        await waitForHomeGovernance(() => expect(warm.getCurrent()).toMatchObject({ loading: false,
+          provisioners: [expect.objectContaining({ occurrenceId: 'daemon-vercel-j58' })] }));
+      } finally { await warm.unmount(); }
+    }
     // A genuinely unanswered Machine transport must not own these Account reads.
     nativeBoundary.rpc.mockImplementation(() => new Promise(() => {}));
     const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const onUse = vi.fn();
+    const daemonCatalogRequests = () => harness.requestsFor('/v1/actions/machines.provisioners.list/execution-authorization').length;
+    const daemonReadsBeforeOpen = daemonCatalogRequests();
+    expect(daemonReadsBeforeOpen).toBe(controllerSelection === 'named' ? 1 : 0);
     for (let mount = 0; mount < 2; mount++) {
+      const hostReady = createDeferred<'native'>();
+      if (controllerSelection === 'automatic') runtimeHost.current = hostReady.promise;
       const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-        provisioner={contributionKey} onUse={onUse} />);
+        provisioner={contributionKey} initialController={controllerSelection === 'named' ? defaultController : undefined} onUse={onUse} />);
       try {
+        await flushHookEffects();
+        await act(async () => hostReady.resolve('native'));
         await waitForHomeGovernance(() => expect(harness.requests.filter(request =>
           new URL(request.path, request.serverUrl).pathname === '/v4/connect/qualified/accounts').length).toBeGreaterThan(0));
         await flushHookEffects();
@@ -2101,6 +2120,8 @@ describe('mounted managed configurator', () => {
         // Account's own Vercel account, and names no computer.
         const { t } = await import('@/text');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.credential.choose')));
+        if (controllerSelection === 'automatic') expect(daemonCatalogRequests() - daemonReadsBeforeOpen).toBe(0);
+        else if (mount === 0) expect(daemonCatalogRequests() - daemonReadsBeforeOpen).toBe(1);
         expect(screen.findByTestId('managed-config.controller.chip')).toBeNull();
         expect(screen.findByTestId('managed-config.scope')).toBeNull();
         const credentialField = screen.tree.findAllByType(ActionInputFields).find(node => node.props.fields.some(
@@ -3715,6 +3736,26 @@ describe('mounted managed configurator', () => {
     await act(async () => list.resolve({ body: { kind: 'listed', presets: [] } }));
     await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:image')).not.toBeNull());
     await screen.unmount();
+  });
+  it('keeps the catalog mounted for equivalent launch selectors and reloads for a different launch seed', async () => {
+    const { ManagedMachineConfigurationView, props } = await arrangeImageForm('retarget-launch-seed');
+    const onUse = vi.fn();
+    const renderConfig = (initialOptionsSelectors: Readonly<Record<string, unknown>>) =>
+      <ManagedMachineConfigurationView {...props} onUse={onUse} initialOptionsSelectors={initialOptionsSelectors} />;
+    const listRequests = () => harness.requestsFor('/v1/actions/machines.provisioners.list').length;
+    const optionInputs = () => harness.requestsFor('/v1/actions/machines.provisioners.options')
+      .map(request => ProvisionerOptionsInputV1Schema.parse(readProvisionerRequest(request.input).input).selectors);
+    const screen = await renderScreen(renderConfig({ image: 'alpine:3', folder: '/work' }));
+    try {
+      await waitForHomeGovernance(() => expect(optionInputs()).toContainEqual({ image: 'alpine:3', folder: '/work', runtime: 'docker' }));
+      expect(listRequests()).toBe(1);
+      await screen.update(renderConfig({ folder: '/work', image: 'alpine:3' }));
+      await flushHookEffects();
+      expect(listRequests()).toBe(1);
+      await screen.update(renderConfig({ folder: '/work', image: 'alpine:4' }));
+      await waitForHomeGovernance(() => expect(optionInputs()).toContainEqual({ image: 'alpine:4', folder: '/work', runtime: 'docker' }));
+      expect(listRequests()).toBe(2);
+    } finally { await screen.unmount(); }
   });
   it('says when the provider form can\'t be read and reads it again on Retry, never leaving an uneditable size (R93)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });

@@ -102,12 +102,16 @@ export function readManagedProvisionerAvailabilities(input: ReadInput, checks: r
 }
 
 /** Repairs and an explicit refresh ask again; editing launch options does not. */
-export function refreshManagedProvisionerAvailability(binding: ServerCredentialAccountScopeBinding, input: Pick<CheckInput, 'homeId' | 'controller'> & Partial<Pick<CheckInput, 'contribution'>>) {
+export function refreshManagedProvisionerAvailability(binding: ServerCredentialAccountScopeBinding,
+    input: Pick<CheckInput, 'homeId' | 'controller'> & Readonly<{ contribution?: CheckInput['contribution']; includeAccount?: boolean }>) {
     const entries = availability.get(readServerAccountScopeOwnerLifetime(binding));
     if (!entries) return;
+    const controllerKey = stableJsonStringify(input.controller);
+    const contributionKey = input.contribution && stableJsonStringify(input.contribution);
     for (const [key, entry] of entries) {
-        if (entry.input.homeId !== input.homeId || stableJsonStringify(entry.input.controller) !== stableJsonStringify(input.controller)
-            || input.contribution && stableJsonStringify(entry.input.contribution) !== stableJsonStringify(input.contribution)) continue;
+        if (entry.input.homeId !== input.homeId) continue;
+        if (!(input.includeAccount && !entry.input.controller) && stableJsonStringify(entry.input.controller) !== controllerKey) continue;
+        if (contributionKey && stableJsonStringify(entry.input.contribution) !== contributionKey) continue;
         entries.delete(key);
         retireEntry(entry);
     }

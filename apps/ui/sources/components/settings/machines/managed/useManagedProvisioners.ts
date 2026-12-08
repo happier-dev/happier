@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { projectAccountManagedProvisioners, readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 import type { MachineProvisionerCheckResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createManagedProvisionerClient, type ManagedProvisionerReadResult } from './managedProvisionerClient';
@@ -13,7 +14,11 @@ import { refreshManagedProvisionerAvailability } from './managedProvisionerAvail
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isAccountProvisionerAvailabilityPending, managedProvisionerCatalogReads } from './managedProvisionerCatalogReads';
+import { useManagedProvisionerRuntimeHost } from './useManagedProvisionerPresentation';
 
 const BUNDLED_PROVISIONER_KEYS_BY_PLUGIN_ID: ReadonlyMap<string, readonly Readonly<{ key: string; unconditionallyControllerLocal: boolean }>[]> = (() => {
     const byPlugin = new Map<string, Array<Readonly<{ key: string; unconditionallyControllerLocal: boolean }>>>();
@@ -56,18 +61,84 @@ type ProvisionerPresentation = Readonly<{
 // lifetime. Unmount still cancels reads; this grants no execution authority.
 const presentations = new WeakMap<ServerAccountScopeLifetime, Map<string, ProvisionerPresentation>>();
 
+function useManagedProvisionerCatalogSource(serverId: string, contributionKey: string | undefined, enabled: boolean, includeAccount: boolean) {
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const homeId = getServerProfileById(serverId)?.serverIdentityId?.trim() || null;
+    const contribution = React.useMemo(() => parseQualifiedPluginContributionKey(contributionKey), [contributionKey]);
+    // Account declarations arrive through sync independently of this mounted
+    // catalog. Consume their publication so a cold read recovers without Retry.
+    const accountReader = usePluginAccountAvailabilityReader(includeAccount ? binding?.scope ?? null : null, contribution?.pluginId,
+        { enabled: enabled && includeAccount });
+    return { binding, resolution, homeId, contribution, accountReader };
+}
+
 /** Demand belongs to the mounted Create surface, and all data retires with its exact Home credential. */
 export function useManagedProvisioners(serverId: string, onApprovalPending?: (registration: ActionApprovalRegistration) => void,
     controller?: ManagedControllerV1, demand?: Readonly<{ enabled?: boolean; contributionKey?: string; controllerOnly?: true }>) {
     const enabled = demand?.enabled !== false;
     const includeAccount = !demand?.controllerOnly;
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const homeId = getServerProfileById(serverId)?.serverIdentityId?.trim() || null;
-    const contributionKey = demand?.contributionKey;
-    // Account declarations arrive through sync independently of this mounted
-    // catalog. Consume their publication so a cold read recovers without Retry.
-    const accountReader = usePluginAccountAvailabilityReader(includeAccount ? binding?.scope ?? null : null,
-        parseQualifiedPluginContributionKey(contributionKey)?.pluginId, { enabled: enabled && includeAccount });
+    const source = useManagedProvisionerCatalogSource(serverId, demand?.contributionKey, enabled, includeAccount);
+    return useManagedProvisionerCatalog(source, serverId, enabled, includeAccount, demand?.contributionKey, controller, onApprovalPending);
+}
+
+function readHostPlacement(host: ReturnType<typeof useManagedProvisionerRuntimeHost>,
+    provisioner: Pick<MachineProvisionersListResultV1['provisioners'][number], 'descriptor' | 'acquireExecutionTarget'> | undefined,
+    controller: ManagedControllerV1 | undefined) {
+    return host && host !== 'unavailable' && provisioner?.acquireExecutionTarget
+        ? readMachineProvisionerHostAvailability({ ...host, provisioner: provisioner.descriptor,
+            acquireExecutionTarget: provisioner.acquireExecutionTarget, controller }) : null;
+}
+
+/** Use the current Account declaration before issuing a Machine read for a one-off launch. */
+export function useManagedConfigurationProvisioners(input: Readonly<{
+    serverId: string; provisionerKey: string; catalogContributionKey?: string;
+    enabled: boolean; presetOnly: boolean; standalone: boolean; pooled: boolean;
+    controllerCandidate?: ManagedControllerV1; controllerIsNamed: boolean;
+    onApprovalPending: (registration: ActionApprovalRegistration) => void;
+}>) {
+    const { serverId, provisionerKey, catalogContributionKey, controllerCandidate, presetOnly, standalone, pooled } = input;
+    const source = useManagedProvisionerCatalogSource(serverId, catalogContributionKey, input.enabled, true);
+    const accountHost = useManagedProvisionerRuntimeHost({ serverId, accountScope: presetOnly ? undefined : source.binding?.scope });
+    const { accountReader, contribution } = source;
+    // A named controller may have its own installed version of the contribution. Only an automatic fallback can be skipped.
+    const preferAccount = input.enabled && standalone && !pooled && !input.controllerIsNamed;
+    const accountDeclaration = React.useMemo(() => {
+        if (!preferAccount || !contribution) return undefined;
+        const selection = accountReader?.readCurrentAccountExecution(contribution.pluginId);
+        if (selection?.kind !== 'available') return undefined;
+        return projectAccountManagedProvisioners([selection]).find(entry => entry.contribution.localId === contribution.localId
+            && entry.acquireExecutionTarget === 'account');
+    }, [accountReader, contribution, preferAccount]);
+    const accountPlacement = readHostPlacement(accountHost, accountDeclaration, controllerCandidate);
+    const directAccountPlacement = accountPlacement?.executionTarget === 'account' ? accountPlacement : null;
+    const hostPlacementPending = !!controllerCandidate && !!accountDeclaration && accountHost === null;
+    // Machine discovery can supply a declaration the Account did not expose. A retained card can guide the scope
+    // switch, but options wait for the revalidated catalog.
+    const [discoveredAccountPlacement, setDiscoveredAccountPlacement] = React.useState(false);
+    const accountAcquire = standalone && (directAccountPlacement !== null || discoveredAccountPlacement);
+    const requestedController = accountAcquire ? undefined : controllerCandidate;
+    const requestedControllerPresent = useServerScopedMachine(presetOnly || !input.enabled ? '' : serverId, requestedController?.machineId,
+        React.useCallback((machine: Machine | null) => !!machine && isMachineVisibleForSelection(machine)
+            && machine.installationId === requestedController?.installationId, [requestedController?.installationId]));
+    const catalogController = !presetOnly && input.enabled && requestedControllerPresent ? requestedController : undefined;
+    const catalogPlacementAvailable = presetOnly || requestedController === undefined || catalogController !== undefined;
+    const catalog = useManagedProvisionerCatalog(source, serverId, input.enabled && !hostPlacementPending && catalogPlacementAvailable,
+        true, catalogContributionKey, catalogController, input.onApprovalPending);
+    const catalogProvisioner = catalog.provisionersByKey.get(provisionerKey);
+    const hostAvailability = directAccountPlacement ?? (presetOnly || pooled ? null : readHostPlacement(accountHost, catalogProvisioner, controllerCandidate));
+    const discoveredTarget = catalogProvisioner?.acquireExecutionTarget === 'daemon' ? 'daemon' : hostAvailability?.executionTarget;
+    const adoptDiscovery = standalone && !directAccountPlacement && discoveredTarget !== undefined && accountAcquire !== (discoveredTarget === 'account');
+    React.useEffect(() => {
+        if (adoptDiscovery) setDiscoveredAccountPlacement(discoveredTarget === 'account');
+    }, [adoptDiscovery, discoveredTarget]);
+    return { ...catalog, current: catalog.current && !adoptDiscovery, provisioner: catalogProvisioner, accountHost, hostAvailability, accountAcquire,
+        placementPending: hostPlacementPending || adoptDiscovery, requestedController, catalogController, catalogPlacementAvailable };
+}
+
+function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvisionerCatalogSource>, serverId: string,
+    enabled: boolean, includeAccount: boolean, contributionKey: string | undefined, controller: ManagedControllerV1 | undefined,
+    onApprovalPending: ((registration: ActionApprovalRegistration) => void) | undefined) {
+    const { binding, resolution, homeId, contribution, accountReader } = source;
     const requestKey = JSON.stringify([homeId, controller?.machineId, controller?.installationId, contributionKey, includeAccount]);
     const lifetime = captureActiveServerAccountScopeLifetime();
     // Controller resolution may still be pending on remount. As on a mounted
@@ -110,25 +181,22 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
     }, [accountReader]);
     // Async callers (a returned Connect sheet, a finished repair) call refresh after a bearer refresh may have
     // replaced the binding and its reads; refresh always demands the mounted catalog's current read.
-    const refreshTarget = React.useRef({ binding, homeId, contributionKey, controller, includeAccount, reads });
-    refreshTarget.current = { binding, homeId, contributionKey, controller, includeAccount, reads };
+    const refreshTarget = React.useRef({ binding, homeId, contribution, controller, includeAccount, reads });
+    refreshTarget.current = { binding, homeId, contribution, controller, includeAccount, reads };
     const refresh = React.useCallback(() => {
-        const { binding, homeId, contributionKey, controller, includeAccount, reads } = refreshTarget.current;
+        const { binding, homeId, contribution, controller, includeAccount, reads } = refreshTarget.current;
         if (binding && homeId) {
             // Publish the read lifecycle with the demand, even when the answer
             // retains the same catalog objects through structural sharing.
             setState(current => retainShallow(current, { ...current, loading: true }));
-            const contribution = parseQualifiedPluginContributionKey(contributionKey);
-            refreshManagedProvisionerAvailability(binding, { homeId, ...(controller ? { controller } : {}),
+            refreshManagedProvisionerAvailability(binding, { homeId, ...(controller ? { controller } : {}), includeAccount,
                 ...(contribution ? { contribution } : {}) });
-            if (controller && includeAccount) refreshManagedProvisionerAvailability(binding, { homeId, ...(contribution ? { contribution } : {}) });
         }
         reads?.refresh();
     }, []);
     const client = React.useMemo(() => binding && homeId ? createManagedProvisionerClient(binding.scope, homeId) : null, [binding, homeId]);
     React.useEffect(() => {
         const selectedController = controllerRef.current;
-        const contribution = parseQualifiedPluginContributionKey(contributionKey);
         if (!enabled || !binding || !reads || !homeId) return;
         const abort = new AbortController();
         const isCurrent = () => !abort.signal.aborted && binding.isCurrent() && reads.getRevision() === refreshRevision;
@@ -218,7 +286,7 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
             publish(result, accountResult);
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [enabled, binding, reads, homeId, requestKey, contributionKey, refreshRevision, lifetime, accountAvailabilityRetryRevision, includeAccount]);
+    }, [enabled, binding, reads, homeId, requestKey, contribution, refreshRevision, lifetime, accountAvailabilityRetryRevision, includeAccount]);
     const boundAccountId = binding?.isCurrent() ? binding.accountId : resolution.kind === 'bound' ? resolution.scope.accountId : null;
     const sameAccount = state.lifetime === lifetime && (boundAccountId !== null ? state.accountId === boundAccountId
         : resolution.kind === 'resolving' && lifetime?.isCurrent() === true && retained === state);
