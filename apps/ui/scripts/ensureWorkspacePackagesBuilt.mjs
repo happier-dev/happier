@@ -22,6 +22,7 @@ import {
   resolveBundledPluginUiArtifactsOutputPath,
   resolveBundledPluginUiArtifactsInputPaths,
   retainBundledPluginUiArtifactsInventory,
+  reapBundledPluginUiArtifactStore,
 } from './generateBundledPluginUiArtifacts.mjs';
 
 const uiDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -122,15 +123,18 @@ export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env
   }
   const parent = requestedInventory ? dirname(requestedInventory) : resolve(uiPackageDir, '.expo/hstack/plugin-ui-inputs');
   await mkdir(parent, { recursive: true });
+  const outputPath = requestedInventory || resolve(parent, 'inventory.js');
+  const artifactStoreDir = resolve(parent, 'artifacts');
+  // The artifact owner already knows excluded compiler scratch and its age,
+  // process custody and inventory references. Reuse it before allocating again.
+  reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], stagingOnly: true });
   // Compiler scratch has no serving consumer. Only verified content-addressed
   // assets outlive this call; the Stack retires them once no inventory names them.
   // Metro already excludes this canonical staging prefix at its crawl boundary;
   // otherwise deleting finished scratch races the fallback watcher's descent.
-  const outputDir = await mkdtemp(resolve(parent, '.happier-plugin-ui-stage-'));
-  const outputPath = requestedInventory || resolve(parent, 'inventory.js');
+  const outputDir = await mkdtemp(resolve(parent, `.happier-plugin-ui-stage-${process.pid}-`));
   const candidatePath = resolve(outputDir, 'inputs/inventory.js');
   const sourceAssetsRecordPath = resolveSourceUiAssetsRecordPath(candidatePath);
-  const artifactStoreDir = resolve(parent, 'artifacts');
   try {
     // The fallback watcher's initial enumeration registers existing files but
     // does not emit additions. Do not publish between Metro's crawl and watch.

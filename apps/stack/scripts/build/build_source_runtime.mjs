@@ -57,6 +57,15 @@ const SHARED_SOURCE_INPUT_MANIFEST = '.source-runtime-shared-inputs.json';
 
 /** Own only this preparation's allocations, including explicit worker exits. */
 export async function withSourceRuntimeStaging(sourceRoot, prepare) {
+  if (process.platform === 'linux') {
+    const candidates = (await readdir(sourceRoot, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory() && /^(?:shared-inputs|revision)-/.test(entry.name)).map(entry => entry.name);
+    if (candidates.length) reapHistoricalTempRoots(sourceRoot, '/proc', { candidateNames: candidates,
+      retainCandidate: directory => {
+        const pid = /^(?:shared-inputs|revision)-(\d+)-/.exec(basename(directory))?.[1];
+        return pid !== undefined && observePidLiveness(pid).status !== 'dead';
+      } });
+  }
   const directories = [];
   const cleanup = () => {
     for (const directory of directories) {
@@ -79,7 +88,7 @@ export async function withSourceRuntimeStaging(sourceRoot, prepare) {
   process.once('exit', cleanup);
   try {
     return await prepare(async prefix => {
-      const directory = await mkdtemp(join(sourceRoot, prefix));
+      const directory = await mkdtemp(join(sourceRoot, `${prefix}${process.pid}-`));
       directories.push(directory);
       return directory;
     });

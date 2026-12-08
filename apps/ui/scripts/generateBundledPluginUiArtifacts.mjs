@@ -11,6 +11,7 @@ import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginP
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
 import { resolveBrandMarkOpticalScale } from './brandMarkOpticalScale.mjs';
 import { reapHistoricalTempRoots } from '../../stack/scripts/utils/dev_targets/historical_temp_roots.mjs';
+import { observePidLiveness } from '../../stack/scripts/utils/proc/pids.mjs';
 
 import {
   createBundledPluginPublicationFailure,
@@ -85,7 +86,7 @@ export function resolveBundledPluginUiArtifactsInputPaths(inventoryPath) {
  * Deletion, historical age and process/identity rechecks stay with Stack's reaper.
  */
 export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths = [],
-  procRoot = '/proc', dryRun = false, retainCandidate = () => true }) {
+  procRoot = '/proc', dryRun = false, stagingOnly = false, retainCandidate = () => true }) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0,
     observationUnavailable: null, reclaimableBytes: 0, reclaimableRoots: 0 };
   if (typeof process.getuid !== 'function') {
@@ -120,9 +121,11 @@ export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPa
       return null;
     }
   };
-  const retainedReferences = readReferences();
+  const retainedReferences = stagingOnly ? null : readReferences();
   const keep = (directory, currentReferences) => {
     const stage = isStage(basename(directory));
+    const stagePid = stage && /^\.happier-plugin-ui-stage-(\d+)-/.exec(basename(directory))?.[1];
+    if (stagePid && observePidLiveness(stagePid).status !== 'dead') return true;
     // Retention follows reference (owner ruling 2026-11-15): a live Metro bound
     // to an inventory serves that inventory's graphs, which the recheck below
     // retains; the binding alone no longer pins every graph it ever served.
@@ -166,7 +169,8 @@ export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPa
   // These are served graphs, unlike the current excluded compiler stages.
   const parent = dirname(store);
   if (sweep(parent, children(parent).filter(entry => isStage(entry.name)
-    || /^preparation-[A-Za-z0-9]{6}$/u.test(entry.name)).map(entry => entry.name)) === false) return result;
+    || (!stagingOnly && /^preparation-[A-Za-z0-9]{6}$/u.test(entry.name))).map(entry => entry.name)) === false) return result;
+  if (stagingOnly) return result;
   const entries = children(store);
   if (sweep(store, entries.filter(entry => isStage(entry.name)).map(entry => entry.name)) === false) return result;
   for (const entry of entries.filter(entry => !isStage(entry.name))) {
@@ -293,7 +297,7 @@ async function materializeArtifactGraph(destination, files, reuseContent) {
       if (missingRoot) {
         // Publish complete new subtrees so a watcher can enumerate their
         // children as soon as it observes the final directory.
-        const stage = await mkdtemp(join(dirname(missingRoot), '.happier-plugin-ui-stage-'));
+        const stage = await mkdtemp(join(dirname(missingRoot), `.happier-plugin-ui-stage-${process.pid}-`));
         try {
           for (const output of outputs.filter(output => output.path.startsWith(`${missingRoot}${sep}`))) {
             const stagedPath = join(stage, relative(missingRoot, output.path));
