@@ -22,6 +22,17 @@ import {
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 
+export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
+    headerShown: false,
+    animation: 'none',
+    lazy: true,
+    // Visited scenes can hold plugin documents. Suspending their layout
+    // effects retires the bridge and closes its transferred document port.
+    // Presentation/focus providers withdraw interaction while keeping it live.
+    freezeOnBlur: false,
+    tabBarHideOnKeyboard: false,
+} as const;
+
 /**
  * A scene the cockpit hosts beside the tab view rather than inside it, so the scene can rise over the focused one
  * (the phone Ask sheet raises Chat over the File page) without leaving its parent: its node, state and draft

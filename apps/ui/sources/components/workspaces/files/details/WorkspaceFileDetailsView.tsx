@@ -481,9 +481,10 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 metadataSource,
                 preferences,
                 availablePluginViewers: viewerCandidates,
+                projection: host?.projection,
                 builtinViewer: props.builtinViewer,
             })
-    ), [metadataSource, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
+    ), [host?.projection, metadataSource, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
     const originalBuiltinTabState = host?.details.tab ?? null;
     const originalBuiltinTab = React.useMemo(() => (
         originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
@@ -529,6 +530,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 currentSettingsState.settings.workspaceFileViewerPreferencesV1,
             ),
             availablePluginViewers: viewerCandidates,
+            projection: host.projection,
         });
         const choice = findWorkspaceFileViewerChoice(currentChoiceModel, candidateId);
         if (!choice || choice.kind === 'unavailable' || choice.kind === 'text') return;

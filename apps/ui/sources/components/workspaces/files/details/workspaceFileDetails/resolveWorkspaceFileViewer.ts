@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { compareOpenableContentViewerMatchesV1, matchOpenableContentViewerV1, normalizeOpenableContentPreferenceSelectorV1, serializeOpenableContentPreferenceSelectorV1 } from '@happier-dev/protocol/plugins/openableContentViewerV1';
 import type {
@@ -149,6 +150,7 @@ export function resolveWorkspaceFileViewer(input: Readonly<{
     metadata: OpenableContentMetadataV1;
     preferences: WorkspaceFileViewerPreferencesV1;
     availablePluginViewers: readonly WorkspaceFileViewerCandidate[];
+    projection?: PluginUiProjectionModel | null;
     builtinViewer?: 'default' | 'text';
 }>): WorkspaceFileViewerSelection {
     return resolveWorkspaceFileViewerChoiceModel(input).selected;
@@ -159,6 +161,7 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     metadataSource?: 'filename' | 'snapshot';
     preferences: WorkspaceFileViewerPreferencesV1;
     availablePluginViewers: readonly WorkspaceFileViewerCandidate[];
+    projection?: PluginUiProjectionModel | null;
     builtinViewer?: 'default' | 'text';
 }>): WorkspaceFileViewerChoiceModel {
     const matchingCandidates = input.availablePluginViewers
@@ -204,12 +207,27 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
             return createModel({ kind: 'builtin' });
         }
 
-        const candidate = matchingCandidates.find((entry) => (
+        let candidate = matchingCandidates.find((entry) => (
             entry.identity.pluginId === preferred.pluginId
             && entry.identity.localId === preferred.contributionLocalId
         ));
+        if (!candidate && input.projection) {
+            const projection = input.projection;
+            const preferredDeclaration = Object.values(projection.openableContentViewersById).find(entry => (
+                entry.identity.pluginId === preferred.pluginId && entry.identity.localId === preferred.contributionLocalId
+            ));
+            if (preferredDeclaration) {
+                const preferredPlacements = selectPluginSurfacePlacementsByDestination(projection, preferredDeclaration.destination);
+                candidate = matchingCandidates.find(({ candidate: current, identity }) => (
+                    identity.pluginId === preferred.pluginId
+                    && preferredPlacements.length > 0
+                    && preferredPlacements.every(placement => placement.binding.targetKind !== current.placement.binding.targetKind)
+                    && sameStrictJsonValue(current.entry.viewer, preferredDeclaration.viewer)
+                ));
+            }
+        }
         // Settings deliberately preserves the unavailable qualified identity.
-        // This owner renders the built-in view until the exact match returns.
+        // A missing plugin or a different selector remains unavailable.
         return candidate
             ? createModel({ kind: 'plugin', candidate })
             : createModel(

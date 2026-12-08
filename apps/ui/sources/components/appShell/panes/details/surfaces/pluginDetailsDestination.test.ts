@@ -32,6 +32,7 @@ import { PluginUiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui
 import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { DetailsSurfaceTabLifetimeScope } from '../workspace/detailsTabLifetime';
 
 import {
     createPluginDetailsDestinationResource,
@@ -202,6 +203,34 @@ function createDetailsRenderInput(): DetailsSurfaceRenderInputV1 {
 }
 
 describe('pluginDetailsDestination', () => {
+    it('keeps a Session file binding when desktop Details remounts in the phone layout and returns', async () => {
+        const { placement, projection } = createDetailsTabProjection();
+        const details = createDetailsRenderInput();
+        const binding = createPrivateBinding();
+        let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
+        function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
+        const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind: 'session', projection,
+            mount: { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,
+                platform: 'web', projectionPhase: 'current', projectionInteractionEnabled: true } });
+        const view = (layout: string | null) => React.createElement(PluginDetailsDestinationLaunchScope, null,
+            React.createElement(Launcher), layout === null ? null : React.createElement(DetailsSurfaceTabLifetimeScope,
+                { scopeId: 'session:session-1', tabKey: details.tab.key },
+                React.createElement(React.Fragment, { key: layout }, renderer.render(details))));
+        const screen = await renderScreen(view(null));
+        await act(async () => {
+            runtime.pane.openDetailsTab(details.tab);
+            stage?.({ placement, targetKind: 'session', instanceKey: 'file-instance-1',
+                input: binding.openableContent?.ref, binding });
+        });
+        for (const layout of ['desktop-1280', 'phone-390', 'desktop-1280']) {
+            await screen.update(view(layout));
+            const host = screen.findByType(PluginSurfacePlacementHost);
+            const content = (host.props.binding as BoundPluginSurfaceBinding).openableContent;
+            expect(content, layout).toBe(binding.openableContent);
+            expect(await content?.stat()).toMatchObject({ status: 'ready' });
+            expect(await content?.read({ ref: content.ref, expectedRevision: 'revision-1', maxBytes: 22 })).toMatchObject({ status: 'ready' });
+        }
+    });
     it('retains a pane seed through unavailable authority, but retires it for a known replacement occurrence', async () => {
         const { panePlacement, projection } = createDetailsPaneProjection();
         const mount = { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,

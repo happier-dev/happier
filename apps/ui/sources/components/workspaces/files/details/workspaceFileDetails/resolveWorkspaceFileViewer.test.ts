@@ -95,6 +95,49 @@ function preferences(selections: WorkspaceFileViewerPreferencesV1['selections'])
 }
 
 describe('resolveWorkspaceFileViewer', () => {
+    it.each([
+        { pluginId: 'happier.asciinema', format: 'cast', contentClass: 'text' as const,
+            sessionId: 'cast-session', projectId: 'cast-project' },
+        { pluginId: 'happier.document-previews', format: 'docx', contentClass: 'binary' as const,
+            sessionId: 'docx-session-file-viewer', projectId: 'docx-project-file-viewer' },
+    ])('honors $pluginId viewer preferences across Session and Project targets', ({ pluginId, format, contentClass, sessionId, projectId }) => {
+        const viewers = (['session', 'project'] as const).map(targetKind => candidate({ pluginId, targetKind,
+            viewer: { id: targetKind === 'session' ? sessionId : projectId, destination: `view-${targetKind}`,
+                contentClasses: [contentClass], extensions: [`.${format}`], defaultForExtensions: true } }));
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            openableContentViewersById: Object.fromEntries(viewers.map(view => [view.entry.id, view.entry])),
+            surfacePlacementsById: Object.fromEntries(viewers.map(view => [view.placement.id, view.placement])) };
+        for (const target of viewers) {
+            const preferred = viewers.find(view => view !== target)!;
+            const model = resolveWorkspaceFileViewerChoiceModel({
+                metadata: { contentClass, extension: `.${format}` },
+                preferences: preferences({ [`extension:.${format}`]: { kind: 'plugin', pluginId,
+                    contributionLocalId: preferred.entry.identity.localId } }),
+                projection, availablePluginViewers: [target],
+            });
+            expect(model.selected).toMatchObject({ kind: 'plugin', candidate: { identity: target.entry.identity } });
+            expect(model.unavailablePreference).toBeUndefined();
+        }
+    });
+
+    it.each([
+        { preferredTarget: 'session' as const, extensions: ['.cast', '.txt'] },
+        { preferredTarget: 'project' as const, extensions: ['.cast'] },
+    ])('keeps unavailable intent when a sibling differs or the preferred contribution already targets this surface ($preferredTarget)', ({ preferredTarget, extensions }) => {
+        const preferred = candidate({ pluginId: 'happier.asciinema', targetKind: preferredTarget,
+            viewer: { id: 'preferred', destination: 'preferred-view', contentClasses: ['text'], extensions } });
+        const current = candidate({ pluginId: 'happier.asciinema', targetKind: 'project',
+            viewer: { id: 'current', destination: 'current-view', contentClasses: ['text'], extensions: ['.cast'] } });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            openableContentViewersById: { [preferred.entry.id]: preferred.entry, [current.entry.id]: current.entry },
+            surfacePlacementsById: { [preferred.placement.id]: preferred.placement, [current.placement.id]: current.placement } };
+        const model = resolveWorkspaceFileViewerChoiceModel({ metadata: { contentClass: 'text', extension: '.cast' },
+            preferences: preferences({ 'extension:.cast': { kind: 'plugin', pluginId: 'happier.asciinema', contributionLocalId: 'preferred' } }),
+            projection, availablePluginViewers: [current] });
+        expect(model.selected).toEqual({ kind: 'builtin' });
+        expect(model.unavailablePreference).toEqual({ pluginId: 'happier.asciinema', contributionLocalId: 'preferred' });
+    });
+
     it('opens the declared SQLite viewer when the Account destination carries the same Machine supply', () => {
         const sqlite = candidate({ pluginId: 'happier.database', targetKind: 'project', viewer: {
             id: 'database', destination: 'database-view', contentClasses: ['binary'],

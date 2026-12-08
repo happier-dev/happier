@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useDetailsTabPresentationField } from '../workspace/detailsTabLifetime';
+import { DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD } from '../workspace/detailsWorkspaceTypes';
 import { I18nManager, Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, useHappierMaterialColorResolver, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
@@ -57,6 +59,7 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import {
     selectPluginDestinationSurfacePlacements,
     selectPluginSurfacePlacementsByDestination,
@@ -1019,6 +1022,12 @@ export function resolvePluginDetailsDestinationPlacement(input: Readonly<{
     }
 
     const placement = matches[0]!;
+    // Account declarations can make the aggregate current while this exact
+    // Machine's retained placement is still establishing. It has not changed
+    // authority: keep the shared tab pending until its producer settles.
+    if (readPluginUiContributionOrigin(placement)?.phase === 'establishing') {
+        return { kind: 'unresolved', resource: input.resource };
+    }
     if (
         input.runtimeAdmission
         && !isPluginUiDestinationBindingAdmittedAtRuntimeV1({
@@ -1281,8 +1290,8 @@ function isRetainableDetailsDestinationLaunch(input: Readonly<{
 
 /**
  * The one details mount that takes a private pending launch. Taking it moves
- * the value out of the scope slot into this exact mounted tab; a later open
- * replaces it rather than merging hidden file refs or chooser callbacks.
+ * the value out of the scope slot into its tab lifetime (File viewers) or its
+ * mount (other one-shot launches). A later open replaces the whole launch.
  */
 function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     targetKind: PluginDetailsDestinationTargetKind;
@@ -1332,14 +1341,19 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     ), [authority, resource, scope, tabKey, props.targetKind]);
     const staged = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const [delivered, setDelivered] = React.useState<PluginDetailsDestinationLaunch | null>(null);
+    // File host custody follows the tab, not a responsive presentation's mount.
+    // Other one-shot launches retain their existing mount-local lifetime.
+    const fileLaunchField = useDetailsTabPresentationField(DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD);
+    const retainedFileLaunch = fileLaunchField?.value as PluginDetailsDestinationLaunch | undefined;
+    const currentDelivered = delivered ?? retainedFileLaunch ?? null;
     const deliveredIsCurrent = props.resolution.kind === 'available' && isCurrentDetailsDestinationLaunch({
-        launch: delivered,
+        launch: currentDelivered,
         authority,
         targetKind: props.targetKind,
         resource,
         tabKey,
     });
-    const launch = staged ?? (deliveredIsCurrent ? delivered : null);
+    const launch = staged ?? (deliveredIsCurrent ? currentDelivered : null);
     // A tab opened with a one-shot launch may settle back to this owner; one stable binding per launch, so the
     // mount's handlers (and its single settlement) survive re-renders.
     const closeTab = props.details.callbacks.closeTab;
@@ -1363,11 +1377,11 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         ? { kind: 'unavailable', resource, reason: 'details_destination_platform_unavailable' }
         : props.resolution;
     const retainedDelivered = isRetainableDetailsDestinationLaunch({
-        launch: delivered,
+        launch: currentDelivered,
         targetKind: props.targetKind,
         resource,
         tabKey,
-    }) ? delivered : null;
+    }) ? currentDelivered : null;
     const fallback = resolution.kind === 'available'
         ? retainedDelivered && !deliveredIsCurrent
             ? {
@@ -1398,14 +1412,21 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     }, [authority, props.mount.projectionPhase, scope, tabKey]);
     React.useEffect(() => {
         if (staged && scope) {
-            setDelivered(staged);
+            if (fileLaunchField && staged.binding?.openableContent) {
+                fileLaunchField.setValue(staged);
+                setDelivered(null);
+            } else {
+                setDelivered(staged);
+            }
             scope.store.settle(staged);
         } else if (delivered !== null && !deliveredIsCurrent && props.mount.projectionPhase !== 'establishing') {
             setDelivered(null);
         }
-    }, [scope, staged, delivered, deliveredIsCurrent, props.mount.projectionPhase]);
+    }, [scope, staged, delivered, deliveredIsCurrent, props.mount.projectionPhase, fileLaunchField]);
     React.useEffect(() => {
-        if (!fallback || !fallbackLaunch?.unavailableFallback) return;
+        // A newly mounted presenter can still be resolving its credential
+        // reader. Pending resolution must not replace the retained File tab.
+        if (!fallback || fallback.kind === 'unresolved' || !fallbackLaunch?.unavailableFallback) return;
         const prior = fallbackInvocationRef.current;
         if (prior?.launch === fallbackLaunch && prior.reason === fallback.reason) return;
         fallbackInvocationRef.current = Object.freeze({

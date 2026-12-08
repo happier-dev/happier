@@ -56,7 +56,7 @@ import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessio
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
-import { createSessionCockpitTabNavigator } from './sessionCockpitTabs';
+import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
 
 type SessionCockpitTabParamList = {
     [key: string]: undefined;
@@ -73,13 +73,6 @@ type SessionCockpitTabParamList = {
 const Tab = createSessionCockpitTabNavigator<SessionCockpitTabParamList>();
 
 const DISABLED_NAVIGATION_LINKING = { enabled: false, prefixes: [] };
-const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
-    headerShown: false,
-    animation: 'none',
-    lazy: true,
-    freezeOnBlur: true,
-    tabBarHideOnKeyboard: false,
-} as const;
 const WebInertView = View as React.ComponentType<ViewProps & Pick<React.HTMLAttributes<HTMLElement>, 'inert'>>;
 
 type SessionCockpitTabNavigatorProps = Omit<SessionCockpitSurfaceScreenProps, 'catalog' | 'surface' | 'openWorkStateRequestKey' | 'onRequestOpenWorkState'> & Readonly<{
@@ -306,8 +299,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                     linking={DISABLED_NAVIGATION_LINKING}
                     onStateChange={handleNavigatorStateChange}
                 >
-                    <PluginSurfacePaneLaunchScope>
-                    <PluginDetailsDestinationLaunchScope>
+                    <PluginSurfacePaneLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
+                    <PluginDetailsDestinationLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
                         <Tab.Navigator
                             backBehavior="history"
                             initialRouteName={initialSurface}

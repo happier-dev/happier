@@ -1,4 +1,6 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+// Prepare the real storage graph during collection, before Account fixture tests.
+import '@/sync/domains/state/storageStore';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
@@ -120,4 +122,18 @@ it('withdraws Account renderer launch custody when its Account lifetime retires'
     expect(resolveSelectedPluginSurfaceLaunchAuthority({ placement: accountPlacement, accountLifetime })).toBeNull();
     expect(resolveSelectedPluginSurfaceLaunchAuthority({ placement: accountPlacement, accountLifetime: null })).toBeNull();
     expect(isSamePluginSurfaceLaunchAuthority(authority!, authority!)).toBe(false);
+});
+
+it('shares retained launch authority across credential readers without retaining a retired Account', async () => {
+    const owner = await admitAccount();
+    const readers = [0, 1].map(() => ({ ...owner, accountLifetime: owner }));
+    const authorities = readers.map(accountLifetime => resolvePluginSurfaceLaunchAuthority({
+        placement: selectedPlacement, accountLifetime,
+        scoped: { serverId, machineId, interactionEnabled: true },
+    }));
+    if (!authorities[0] || !authorities[1]) throw new Error('Expected both current reader authorities');
+    expect(isSamePluginSurfaceLaunchAuthority(authorities[0], authorities[1])).toBe(true);
+    retireActiveServerAccountScopeLifetime();
+    expect(isSamePluginSurfaceLaunchAuthority(authorities[0], authorities[1])).toBe(false);
+    expect(resolvePluginSurfaceLaunchAuthority({ placement: selectedPlacement, accountLifetime: readers[0] })).toBeNull();
 });

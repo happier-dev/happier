@@ -53,6 +53,8 @@ export function setOwnDetailsWorkspaceRecordEntry<T>(
 }
 
 export const DETAILS_TAB_REHYDRATION_FALLBACK_KIND = 'restore-builtin-details-tab-on-rehydrate';
+/** Host-private File launch; the plugin-tab serializer drops runtime presentation fields. */
+export const DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD = 'fileViewerLaunch';
 
 export type DetailsTabRehydrationFallbackState = Readonly<{
     kind: typeof DETAILS_TAB_REHYDRATION_FALLBACK_KIND;
@@ -89,7 +91,7 @@ export function readDetailsTabRehydrationFallbackState(value: unknown): DetailsT
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const candidate = value as Record<string, unknown>;
     if (candidate.kind !== DETAILS_TAB_REHYDRATION_FALLBACK_KIND) return null;
-    if (Object.keys(candidate).some((key) => key !== 'kind' && key !== 'tab')) return null;
+    if (Object.keys(candidate).some((key) => key !== 'kind' && key !== 'tab' && key !== DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD)) return null;
     return isDetailsTabState(candidate.tab) ? candidate.tab : null;
 }
 

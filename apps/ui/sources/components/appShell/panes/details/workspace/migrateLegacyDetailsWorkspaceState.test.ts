@@ -27,6 +27,21 @@ function createFileTab(path: string) {
 }
 
 describe('migrateLegacyDetailsWorkspaceState', () => {
+    it('restores a viewer source without serializing its live host binding', () => {
+        const source = createFileTab('demo.cast');
+        const selected = { key: 'plugin-viewer', kind: 'pluginDetailsDestination', title: 'Recording',
+            resource: { kind: 'pluginDetailsDestination', destination: { pluginId: 'example.player', localId: 'player' } } };
+        const open = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: source, openAs: 'pinned' });
+        const replaced = applyReplaceDetailsTab(open, { tabKey: source.key, tab: selected,
+            restoreSourceOnRehydrate: true });
+        const state = { ...replaced, tabState: { ...replaced.tabState, [selected.key]: {
+            ...replaced.tabState[selected.key] as object,
+            fileViewerLaunch: { binding: { read: () => 'private file bytes' } },
+        } } };
+        const serialized = serializeDetailsWorkspaceState(state);
+        expect(serialized.tabsByKey[source.key]).toMatchObject(source);
+        expect(JSON.stringify(serialized)).not.toContain('fileViewerLaunch');
+    });
     it('preserves the original workspace return state when one full-bleed overlay replaces another', () => {
         const first = applyOpenDetailsOverlay(createEmptyPaneDetailsState(), {
             destination: { pluginId: 'acme.review', localId: 'first' },

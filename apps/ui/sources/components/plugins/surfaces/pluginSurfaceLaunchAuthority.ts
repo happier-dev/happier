@@ -1,4 +1,5 @@
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginUiDestinationProjection } from '@/sync/domains/plugins/ui/projection';
 import {
     PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY,
@@ -63,7 +64,9 @@ export function createPluginSurfaceLaunchAuthority(input: Readonly<{
         serverId: input.serverId ?? null,
         machineId: input.machineId ?? null,
         occurrenceId: input.occurrenceId ?? null,
-        accountLifetime: input.accountLifetime ?? null,
+        // Retained launches belong to the credential owner. Each responsive
+        // presenter has its own reader, whose mount is not an Account change.
+        accountLifetime: input.accountLifetime ? readServerAccountScopeOwnerLifetime(input.accountLifetime) : null,
         executionOrigin: input.executionOrigin ?? null,
     });
 }
