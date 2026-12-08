@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { DetectedMcpServerV1, McpServersSettingsV1 } from '@happier-dev/protocol';
+import { resolveApplicableServerBindingV1, type DetectedMcpServerV1, type McpServersSettingsV1 } from '@happier-dev/protocol';
 
 import { buildImportedMcpServerFromDetectedV1, resolveImportedMcpServerFromDetectedV1 } from './importDetectedMcpServerV1';
 
@@ -168,6 +168,167 @@ describe('buildImportedMcpServerFromDetectedV1', () => {
         });
 
         expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot: '/repo' });
+    });
+
+    it('prefers the explicit source workspaceRoot over the config file location', () => {
+        const settings = createEmptySettings();
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: null,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo ' },
+        };
+
+        const out = buildImportedMcpServerFromDetectedV1({
+            existingSettings: settings,
+            detected,
+            machineId: 'machine-123',
+            nowMs: 123,
+            generateId: (() => 'id1') as any,
+        });
+
+        expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot: '/work/repo ' });
+    });
+
+    it.each(['C:\\repo\\', 'C:\\', '/', '/work/repo /', '/work/repo\\'])('persists the exact explicit workspaceRoot (%s)', (workspaceRoot) => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: null,
+            source: { kind: 'project', path: 'C:\\Users\\alice\\.claude.json', workspaceRoot },
+        };
+
+        const out = buildImportedMcpServerFromDetectedV1({
+            existingSettings: createEmptySettings(),
+            detected,
+            machineId: 'machine-123',
+            nowMs: 123,
+            generateId: (() => 'id1') as any,
+        });
+
+        expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot });
+    });
+
+    it.each([
+        { existingRoot: 'C:/repo', detectedRoot: 'C:\\repo\\', action: 'reused' },
+        { existingRoot: '/work/repo', detectedRoot: '/work/repo\\', action: 'updated' },
+        { existingRoot: '/work/repo', detectedRoot: '/work/repo ', action: 'updated' },
+        { existingRoot: '/work/repo', detectedRoot: '/work/repo/subdir', action: 'reused' },
+    ])('compares binding identity for $existingRoot and $detectedRoot', ({ existingRoot, detectedRoot, action }) => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: true,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: existingRoot },
+        };
+        const params = { machineId: 'machine-123', nowMs: 1 };
+        const initial = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: createEmptySettings(),
+            detected,
+            generateId: () => 'initial',
+        });
+        const result = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: initial.nextSettings,
+            detected: { ...detected, source: { ...detected.source, workspaceRoot: detectedRoot } },
+            generateId: () => 'repeat',
+        });
+
+        expect(result.action).toBe(action);
+        expect(result.nextSettings.bindings.map((binding) => binding.target)).toEqual([
+            { t: 'workspace', machineId: params.machineId, workspaceRoot: existingRoot },
+            ...(action === 'updated' ? [{ t: 'workspace', machineId: params.machineId, workspaceRoot: detectedRoot }] : []),
+        ]);
+    });
+
+    it.each(['machine', 'workspace'] as const)('applies a workspace import without overwriting a wider %s policy', (scope) => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: true,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo' },
+        };
+        let nextId = 0;
+        const params = { machineId: 'machine-123', nowMs: 1, generateId: () => String(++nextId) };
+        const { entry, binding } = buildImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: createEmptySettings(),
+            detected,
+        });
+        const globalBinding = { ...binding, id: 'global', target: { t: 'allMachines' as const } };
+        const widerBinding = {
+            ...binding,
+            id: 'wider',
+            enabled: false,
+            target: scope === 'machine'
+                ? { t: 'machine' as const, machineId: params.machineId }
+                : { t: 'workspace' as const, machineId: params.machineId, workspaceRoot: '/work' },
+        };
+        const imported = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: { ...createEmptySettings(), servers: [entry], bindings: [globalBinding, widerBinding] },
+            detected,
+        });
+
+        expect(imported.binding).toMatchObject({ enabled: true, target: binding.target });
+        expect(imported.nextSettings.bindings).toEqual([globalBinding, widerBinding, imported.binding]);
+
+        const disabled = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: imported.nextSettings,
+            detected: { ...detected, enabled: false },
+        });
+        expect(disabled.binding).toMatchObject({ id: imported.binding?.id, enabled: false, target: binding.target });
+        expect(disabled.nextSettings.bindings).toEqual([globalBinding, widerBinding, disabled.binding]);
+    });
+
+    it('uses the detected endpoint in the imported workspace while preserving an ancestor override', () => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: true,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo' },
+        };
+        let nextId = 0;
+        const params = { machineId: 'machine-123', nowMs: 1, generateId: () => String(++nextId) };
+        const { entry, binding } = buildImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: createEmptySettings(),
+            detected,
+        });
+        const ancestor = {
+            ...binding,
+            target: { t: 'workspace' as const, machineId: params.machineId, workspaceRoot: '/work' },
+            overrides: { remote: { url: 'http://localhost:5678/mcp' } },
+        };
+        const imported = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: { ...createEmptySettings(), servers: [entry], bindings: [ancestor] },
+            detected,
+        });
+        const resolution = { server: entry, bindings: imported.nextSettings.bindings, machineId: params.machineId };
+
+        expect(imported.nextSettings.servers).toEqual([entry]);
+        expect(resolveApplicableServerBindingV1({ ...resolution, directory: '/work/repo' }).config.remote?.url)
+            .toBe(detected.remote?.url);
+        expect(resolveApplicableServerBindingV1({ ...resolution, directory: '/work/other' }).config.remote?.url)
+            .toBe(ancestor.overrides.remote.url);
     });
 
     it('reuses an existing imported server instead of creating a suffixed duplicate', () => {

@@ -639,6 +639,10 @@ disabled. The canonical Bun compiler defaults disable bunfig autoloading for sta
 migration executables, so a working directory cannot inject a preload before startup.
 Both custom Bun build adapters consume the same defaults.
 
+The server compiler embeds `pglite.data` and `pglite.wasm` from the server workspace's
+resolved PGlite package. Both the server and its migration executable use that compiler.
+PGlite reads these files beside its bundled JavaScript inside Bun's virtual filesystem.
+
 Binary artifact finalization projects native dependencies from the requested artifact target,
 not the build host: ONNX Runtime Node retains its target OS/architecture directory with all
 support libraries, and PTY packages retain target prebuilds plus source-built Release/Debug

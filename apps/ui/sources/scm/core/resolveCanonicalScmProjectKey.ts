@@ -10,7 +10,7 @@ function readSnapshotRootPath(snapshot: unknown): string | null {
         return null;
     }
 
-    return normalizeFileSystemPath((repo as { rootPath?: unknown }).rootPath) ?? null;
+    return normalizeFileSystemPath((repo as { rootPath?: unknown }).rootPath, { preserveLiteralCharacters: true });
 }
 
 export function resolveCanonicalScmProjectKey(params: Readonly<{

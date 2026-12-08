@@ -3926,8 +3926,8 @@ export const es: TranslationStructure = {
   },
 
   settingsDesktop: {
-    windowControlsLoadFailed: 'No se pudo cargar la configuración de los controles de la ventana.',
     nativeTitleBarTitle: "Usar la barra de título de Windows",
+    windowControlsLoadFailed: 'No se pudo cargar la configuración de los controles de la ventana.',
     nativeTitleBarSubtitle: "Mostrar el marco y los controles de ventana estándar de Windows.",
     nativeTitleBarChangeFailed: "No se pudo cambiar la barra de título. Inténtalo de nuevo.",
     nativeTitleBarPersistenceFailed: "No se pudo cargar o guardar la preferencia de la barra de título. Cámbiala de nuevo para reintentarlo.",

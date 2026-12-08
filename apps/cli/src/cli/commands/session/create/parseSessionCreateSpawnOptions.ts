@@ -25,6 +25,7 @@ export type ParsedSessionCreateSpawnOptions = Readonly<{
   backendTargetKey: string | null;
   spawnAttemptId: string | null;
   resumeSpawnAttempt: boolean;
+  profileQuery?: string;
   connectedServicesAuthIntent?: ConnectedServicesLaunchAuthIntent;
   actionInput: SessionCreateSpawnActionInput;
 }>;
@@ -40,7 +41,7 @@ export const SESSION_CREATE_USAGE = [
   '    Compatible aliases include read-only, workspace_write, safe-yolo, accept-edits, and bypass-permissions.',
   '  [--mode <agent-mode-id>] [--config-option <id=value>]',
   '  [--reasoning-effort <value>] [--ultracode]',
-  '  [--config-overrides-json <json>] [--launch-profile <profile-id>]',
+  '  [--config-overrides-json <json>] [--launch-profile <id-or-name>]',
   '  [--env <KEY=VALUE>]',
   '  [--auth <default|native|cs:<id>>|--connected-services <selector>|--auth-json <json>]',
   '  [--mcp-selection-json <json>] [--transcript-storage <persisted|direct>]',
@@ -189,7 +190,7 @@ function parseConfigOptions(argv: readonly string[]): Record<string, SpawnConfig
 
 export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedSessionCreateSpawnOptions {
   const path = resolveRequestedSessionDirectory({
-    requestedDirectory: readFlagValue(argv, '--path') ?? null,
+    requestedDirectory: readFlagValue(argv, '--path', { preserveWhitespace: true }) ?? null,
   });
   const tag = (readFlagValue(argv, '--tag') ?? '').trim();
   const title = (readFlagValue(argv, '--title') ?? '').trim();
@@ -206,12 +207,12 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     );
   }
   const agentModeId = readOpaqueFlagValue(argv, '--mode') ?? '';
-  const launchProfileId = readFlagValue(argv, '--launch-profile');
-  const legacyProfileId = readFlagValue(argv, '--profile');
-  if (launchProfileId !== null && legacyProfileId !== null) {
+  const launchProfileQuery = readFlagValue(argv, '--launch-profile');
+  const legacyProfileQuery = readFlagValue(argv, '--profile');
+  if (launchProfileQuery !== null && legacyProfileQuery !== null) {
     throw new Error('Choose only one of --launch-profile or --profile.');
   }
-  const profileId = (launchProfileId ?? legacyProfileId ?? '').trim();
+  const profileQuery = (launchProfileQuery ?? legacyProfileQuery ?? '').trim();
   const host = (readFlagValue(argv, '--host') ?? '').trim();
   const machineId = (readFlagValue(argv, '--machine-id') ?? '').trim();
   const spawnAttemptId = (readFlagValue(argv, '--spawn-attempt-id') ?? '').trim() || null;
@@ -276,6 +277,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     backendTargetKey,
     spawnAttemptId,
     resumeSpawnAttempt,
+    ...(profileQuery ? { profileQuery } : {}),
     ...(connectedServicesAuthIntent ? { connectedServicesAuthIntent } : {}),
     actionInput: {
       path,
@@ -288,7 +290,6 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       ...(agentModeId ? { agentModeId } : {}),
       ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
       ...(configOptions ? { configOptions } : {}),
-      ...(profileId ? { profileId } : {}),
       ...(environmentVariables ? { environmentVariables } : {}),
       ...(connectedServices ? { connectedServices } : {}),
       ...(mcpSelection ? { mcpSelection } : {}),

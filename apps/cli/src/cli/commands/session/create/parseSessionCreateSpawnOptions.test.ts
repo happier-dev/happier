@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { parseSessionCreateSpawnOptions } from './parseSessionCreateSpawnOptions';
 
 describe('parseSessionCreateSpawnOptions', () => {
+  it('passes the native path argument through with its exact spelling', () => {
+    expect(parseSessionCreateSpawnOptions(['--path', '/work/project ', '--title', '  Title  ']).actionInput)
+      .toMatchObject({ path: '/work/project ', title: 'Title' });
+  });
   it.each(['{"servers":[]}', '[]', 'null', 'false'])('rejects unsupported MCP selection %s', (raw) => {
     expect(() => parseSessionCreateSpawnOptions(['--mcp-selection-json', raw]))
       .toThrow('Invalid --mcp-selection-json');
@@ -131,6 +135,7 @@ describe('parseSessionCreateSpawnOptions', () => {
       backendTargetKey: 'agent:claude',
       spawnAttemptId: null,
       resumeSpawnAttempt: false,
+      profileQuery: 'profile-1',
       actionInput: {
         path: '/repo',
         backendTargetKey: 'agent:claude',
@@ -140,7 +145,6 @@ describe('parseSessionCreateSpawnOptions', () => {
         modelId: 'claude-opus-4-8',
         permissionMode: 'acceptEdits',
         agentModeId: 'plan',
-        profileId: 'profile-1',
         environmentVariables: {
           FEATURE_FLAG: 'enabled',
           EMPTY_VALUE: '',
@@ -272,6 +276,6 @@ describe('parseSessionCreateSpawnOptions', () => {
     expect(parseSessionCreateSpawnOptions([
       '--backend', 'agent:codex',
       '--launch-profile', 'work',
-    ]).actionInput).toMatchObject({ profileId: 'work' });
+    ])).toMatchObject({ profileQuery: 'work' });
   });
 });

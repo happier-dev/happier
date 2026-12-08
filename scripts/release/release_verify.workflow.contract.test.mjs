@@ -22,15 +22,19 @@ test('rolling-only promotion jobs prepare artifact verifier dependencies before 
     for (const jobId of jobIds) {
       const steps = workflow.jobs[jobId]?.steps ?? [];
       const corepackIndex = steps.findIndex((step) => step.uses === './.github/actions/enable-corepack-yarn');
-      const installIndex = steps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies');
+      const isolatedIndex = steps.findIndex((step) => step.uses === './.github/actions/install-signing-dependencies');
+      const installIndex = isolatedIndex >= 0 ? isolatedIndex : steps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies');
       const promoteIndex = steps.findIndex((step) => /Re-promote exact verified immutable release bytes|Recover rolling projection from immutable bytes|Promote verified immutable desktop release/.test(String(step.name ?? '')));
-      assert.ok(corepackIndex >= 0 && corepackIndex < installIndex, `${workflowFile}:${jobId} must enable Yarn before dependency installation`);
       assert.ok(installIndex > 0 && installIndex < promoteIndex, `${workflowFile}:${jobId} must install verifier dependencies before promotion`);
-      assert.deepEqual(
-        new Set(String(steps[installIndex].env?.HAPPIER_INSTALL_SCOPE ?? '').split(',')),
-        new Set(['protocol', 'agents', 'release-runtime', 'cli-common']),
-        `${workflowFile}:${jobId} must include the artifact verifier's workspace dependencies`,
-      );
+      if (isolatedIndex >= 0) {
+        const action = YAML.parse(await readFile(join(repoRoot, '.github/actions/install-signing-dependencies/action.yml'), 'utf8'));
+        const setup = action.runs.steps.findIndex((step) => step.uses === './.github/actions/enable-corepack-yarn');
+        const install = action.runs.steps.findIndex((step) => step.run === 'node scripts/pipeline/release/install-signing-dependencies.mjs');
+        assert.ok(setup >= 0 && setup < install, 'isolated installer must enable Yarn before installing verifier dependencies');
+      } else {
+        assert.ok(corepackIndex >= 0 && corepackIndex < installIndex, `${workflowFile}:${jobId} must enable Yarn before dependency installation`);
+        assert.deepEqual(new Set(String(steps[installIndex].env?.HAPPIER_INSTALL_SCOPE ?? '').split(',')), new Set(['protocol', 'agents', 'release-runtime', 'cli-common']));
+      }
       assert.equal(steps[installIndex].env?.GH_TOKEN, undefined);
     }
   }
@@ -211,13 +215,14 @@ test('grouped and independent candidate verifiers install trusted control depend
     assert.ok(corepackIndex >= 0 && corepackIndex < installIndex, `${workflowFile} must enable Yarn before installation`);
     assert.ok(installIndex < firstVerifierIndex, `${workflowFile} must install dependencies before artifact verification`);
     assert.equal(steps[installIndex]['working-directory'], '.release-control');
-    assert.match(steps[installIndex].run, /scripts\/ci\/yarn-install-with-retry\.sh/);
-    assert.deepEqual(
-      new Set(String(steps[installIndex].env.HAPPIER_INSTALL_SCOPE).split(',')),
-      new Set(['protocol', 'agents', 'release-runtime', 'cli-common']),
-    );
-    assert.equal(steps[installIndex].env.GH_TOKEN, undefined);
-    assert.equal(steps[installIndex].env.GITHUB_TOKEN, undefined);
+    if (steps[installIndex].run === 'node scripts/pipeline/release/install-signing-dependencies.mjs') {
+      assert.equal(steps[corepackIndex]['working-directory'], '.release-control');
+    } else {
+      assert.match(steps[installIndex].run, /scripts\/ci\/yarn-install-with-retry\.sh/);
+      assert.deepEqual(new Set(String(steps[installIndex].env.HAPPIER_INSTALL_SCOPE).split(',')), new Set(['protocol', 'agents', 'release-runtime', 'cli-common']));
+    }
+    assert.equal(steps[installIndex].env?.GH_TOKEN, undefined);
+    assert.equal(steps[installIndex].env?.GITHUB_TOKEN, undefined);
   }
 });
 

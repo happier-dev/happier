@@ -29,7 +29,7 @@ describe('createSpawnAttemptKeyForFreshSpawnOptions', () => {
     it.each([
         ['/repo', '/repo/', '/Users/alice'],
         ['~/repo', '/Users/alice/repo', '/Users/alice'],
-        ['  ~/repo  ', '/Users/alice/repo', '/Users/alice'],
+        ['~/repo  ', '/Users/alice/repo  ', '/Users/alice'],
         ['~\\repo', '/Users/alice/repo', '/Users/alice/'],
         ['C:\\Users\\Alice\\Repo', 'c:/users/alice/repo/', 'C:\\Users\\Alice'],
         ['C:/Users/Alice\\Repo', 'c:\\users\\alice/repo', 'C:/Users/Alice/'],
@@ -38,6 +38,14 @@ describe('createSpawnAttemptKeyForFreshSpawnOptions', () => {
 
         expect(createSpawnAttemptKeyForFreshSpawnOptions({ ...target, directory: left }, homeDir))
             .toBe(createSpawnAttemptKeyForFreshSpawnOptions({ ...target, directory: right }, homeDir));
+    });
+
+    it('keeps literal POSIX workspace paths distinct during launch recovery', () => {
+        const target = { machineId: 'machine-1', serverId: 'server-a' } as const;
+        const fingerprint = (directory: string) => createSpawnAttemptKeyForFreshSpawnOptions({ ...target, directory }, '/home/alice');
+
+        expect(fingerprint('/repo ')).not.toBe(fingerprint('/repo'));
+        expect(fingerprint('/repo\\folder')).not.toBe(fingerprint('/repo/folder'));
     });
 
     it('preserves home sibling boundaries and distinct real directories', () => {

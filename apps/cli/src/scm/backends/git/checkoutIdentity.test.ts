@@ -128,6 +128,28 @@ describe('inspectGitCheckoutIdentity', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32')('returns literal Git admin and worktree paths for a linked checkout', async () => {
+        const temp = await realpath(await makeTempDir('git-checkout-identity-literal-'));
+        try {
+            const main = join(temp, 'main');
+            const admin = join(temp, 'admin ');
+            const linked = join(temp, 'linked ');
+            await mkdir(main);
+            await runGit(main, ['init', '--separate-git-dir', admin]);
+            await configureGitRepo(main);
+            await runGit(main, ['commit', '--allow-empty', '-m', 'initial']);
+            await runGit(main, ['worktree', 'add', '-b', 'feature', linked]);
+
+            await expect(inspectGitCheckoutIdentity({ cwd: linked })).resolves.toMatchObject({
+                commonDirPath: admin,
+                worktreePath: linked,
+                registeredWorktreePath: linked,
+            });
+        } finally {
+            await rm(temp, { recursive: true, force: true });
+        }
+    });
+
     it('returns a detached checkout identity without a branch name', async () => {
         const repoRoot = await makeTempDir('git-checkout-identity-detached-');
 

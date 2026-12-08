@@ -51,12 +51,7 @@ async function setupUseCreateNewSessionHarness(params: Readonly<{
         type: 'success',
         sessionId: 'sess_pi_1',
     }));
-    const materializeNewSessionCheckoutSpy = vi.fn(async () => ({
-        success: true as const,
-        path: '/tmp',
-        sessionPath: '/tmp',
-        repositoryRootPath: '/tmp',
-    }));
+    const materializeNewSessionCheckoutSpy = vi.fn<typeof import('../modules/materializeNewSessionCheckout').materializeNewSessionCheckout>();
     const followUpSpawnedSessionWithServerScopeSpy = vi.fn(async (..._args: unknown[]) => {});
     const getCredentialsForServerUrlSpy = vi.fn(async (..._args: unknown[]) => ({ token: 't' }));
     const folderAssignmentHttp = vi.fn<typeof import('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch').runtimeFetchWithServerReachability>(
@@ -174,9 +169,11 @@ async function setupUseCreateNewSessionHarness(params: Readonly<{
         completeMachineSpawnAttemptCustody: vi.fn(async () => true),
         resetMachineSpawnAttemptCustody: vi.fn(async () => true),
     }));
-    vi.doMock('@/components/sessions/new/modules/materializeNewSessionCheckout', () => ({
-        materializeNewSessionCheckout: materializeNewSessionCheckoutSpy,
-    }));
+    vi.doMock('@/components/sessions/new/modules/materializeNewSessionCheckout', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('../modules/materializeNewSessionCheckout')>();
+        materializeNewSessionCheckoutSpy.mockImplementation(actual.materializeNewSessionCheckout);
+        return { materializeNewSessionCheckout: materializeNewSessionCheckoutSpy };
+    });
     vi.doMock('@/sync/ops/workspaces', () => ({
         deleteWorkspaceCheckout: vi.fn(async () => ({ success: true, workspace: { id: 'ws_generated', locationIds: ['loc_generated'], checkoutIds: [], defaultLocationId: 'loc_generated', defaultCheckoutId: null, displayName: 'workspace' } })),
     }));
@@ -329,6 +326,15 @@ describe('useCreateNewSession model list seeding', () => {
 
         expect(harness.modalConfirmSpy).not.toHaveBeenCalled();
         expect(harness.machineSpawnNewSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ directory: '/tmp-worktree' }));
+    });
+
+    it('launches in the exact requested directory', async () => {
+        const harness = await setupUseCreateNewSessionHarness();
+        const directory = '/tmp/repo ';
+
+        await runCreateSession(harness, { agentType: 'claude', requestedPath: directory });
+
+        expect(harness.machineSpawnNewSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ directory }));
     });
 
     it('warns before launching a configured model missing from the Codex catalog', async () => {

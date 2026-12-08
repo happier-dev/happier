@@ -5,6 +5,7 @@ import {
   ACTION_OPERATION_RPC_METHODS_V1,
   ActionOperationListV1ResponseSchema,
   ActionOperationGetV1ResponseSchema,
+  DaemonMcpServersPreviewResponseSchema,
   LocalHistoryRpcResponseSchema,
   getActionSpec,
   listNativeReviewEngines,
@@ -14,6 +15,7 @@ import {
   buildStructuredQuestionAnswerPayload,
   type ActionExecutorDeps,
   type BackendTargetRefV1,
+  type DaemonMcpServersPreviewRequest,
   type FeatureId,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
@@ -23,6 +25,7 @@ import {
   assertNonEscalatingPermissionMode,
   parsePermissionIntentAlias,
   readMetadataAliasValue,
+  resolveAgentIdFromFlavor,
   resolvePermissionPrivilegeFromSessionMetadata,
   type AgentId,
   type PermissionIntent,
@@ -34,6 +37,7 @@ import { getPreferredHostName } from '@/daemon/machine/metadata';
 import type { Credentials } from '@/persistence';
 import { buildAgentBackendItems } from './buildAgentBackendItems';
 import { readSettings } from '@/persistence';
+import { readExplicitSessionDirectory, readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
@@ -55,7 +59,8 @@ import {
 } from '@/session/actions/options/spawnTargetDiscovery';
 import { listSpawnProfileItems } from '@/session/actions/options/spawnProfileDiscovery';
 import { listSpawnConnectedServiceItems } from '@/session/actions/options/spawnConnectedServiceDiscovery';
-import { previewSpawnMcpServers } from '@/session/actions/options/spawnMcpServerDiscovery';
+import { withSpawnMcpServerOptions } from '@/session/actions/options/spawnMcpServerDiscovery';
+import { loadSessionMcpPreview } from '@/mcp/preview/loadSessionMcpPreview';
 import { getSessionEvents } from '@/session/services/getSessionEvents';
 import { getSessionHistory } from '@/session/services/getSessionHistory';
 import { getSessionRecentMessages } from '@/session/services/getSessionRecentMessages';
@@ -97,7 +102,7 @@ import { normalizeExecutionRunWaitTimeoutMs } from '@/session/services/execution
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { fetchSessionById, fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
-import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { resolveSessionHandoffEligibility } from '@/session/handoff/resolveSessionHandoffEligibility';
 import { delay } from '@/utils/time';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -190,9 +195,7 @@ function notSupported(): never {
 }
 
 function normalizeString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return typeof value === 'string' ? value.trim() || null : null;
 }
 
 function buildPermissionEscalationDeniedResult(decision: Extract<
@@ -743,16 +746,8 @@ export function createCliActionDeps(params: Readonly<{
   };
 
   const resolveCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
-    const rawValue = params.rawSession?.[key];
-    if (typeof rawValue === 'string' && rawValue.trim().length > 0) {
-      return rawValue.trim();
-    }
-
-    const metadata = await readCurrentSessionMetadata();
-    const metadataValue = metadata?.[key];
-    return typeof metadataValue === 'string' && metadataValue.trim().length > 0
-      ? metadataValue.trim()
-      : null;
+    const read = key === 'path' ? readNonBlankDirectory : normalizeString;
+    return read(params.rawSession?.[key]) ?? read((await readCurrentSessionMetadata())?.[key]);
   };
 
   const resolveTransportForSession = async (
@@ -1653,21 +1648,40 @@ export function createCliActionDeps(params: Readonly<{
       if (!params.credentials) {
         return { ok: false, errorCode: 'internal_error', error: 'missing_credentials' };
       }
-      const currentMachine = await readCurrentMachineControlIdentity();
-      const resolvedMachineId = normalizeString(machineId) ?? currentMachine.machineId;
-      const resolvedDirectory = normalizeString(directory) ?? normalizeString(path) ?? await resolveCurrentSessionValue('path') ?? process.cwd();
-      if (!resolvedMachineId) {
+      const localMachineId = (await readCurrentMachineControlIdentity()).machineId;
+      const resolvedMachineId = normalizeString(machineId) ?? await resolveCurrentSessionValue('machineId') ?? localMachineId;
+      const isLocal = resolvedMachineId !== null && resolvedMachineId === localMachineId;
+      const explicitDirectory = readExplicitSessionDirectory({ directory, path });
+      const resolvedDirectory = explicitDirectory?.path ?? await resolveCurrentSessionValue('path') ?? (isLocal ? process.cwd() : null);
+      if (!resolvedMachineId || !resolvedDirectory) {
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }
-      return await previewSpawnMcpServers({
-        accountSettings: await readActionAccountSettings(),
+      const requestedSelection = selection ?? mcpSelection;
+      const request: DaemonMcpServersPreviewRequest = {
         machineId: resolvedMachineId,
         directory: resolvedDirectory,
-        ...(agentId ? { agentId } : {}),
-        selection: selection ?? mcpSelection ?? null,
-        ...(typeof limit === 'number' ? { limit } : {}),
-        env: process.env,
-      });
+        agentId: resolveAgentIdFromFlavor(agentId) ?? 'claude',
+        ...(requestedSelection ? { selection: requestedSelection } : {}),
+      };
+      if (isLocal) {
+        const preview = await loadSessionMcpPreview({ accountSettings: await readActionAccountSettings(), request });
+        return withSpawnMcpServerOptions(preview, limit);
+      }
+
+      try {
+        const response = await callExactMachineRpc({
+          credentials: params.credentials,
+          machineId: resolvedMachineId,
+          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW,
+          request,
+        });
+        const preview = DaemonMcpServersPreviewResponseSchema.safeParse(response);
+        return preview.success
+          ? withSpawnMcpServerOptions(preview.data, limit)
+          : { ok: false, errorCode: 'internal_error', error: 'invalid_mcp_preview_response' };
+      } catch (error) {
+        return { ok: false, errorCode: 'internal_error', error: readRpcErrorCode(error) ?? 'machine_mcp_preview_unavailable' };
+      }
     },
     ...(approvalsStore ?? {}),
     ...inventoryDeps,

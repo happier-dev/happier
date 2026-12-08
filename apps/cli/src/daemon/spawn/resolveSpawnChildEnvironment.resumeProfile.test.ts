@@ -62,11 +62,24 @@ describe('profile-backed spawn', () => {
 
   it.each([
     ['missing profile', { ...settings, profiles: [] }],
+    ['another profile named after the missing ID', {
+      ...settings,
+      profiles: [{ ...profile, id: 'another-profile', name: profile.id }],
+      secretBindingsByProfileId: { 'another-profile': { ANTHROPIC_AUTH_TOKEN: 'saved-key' } },
+    }],
     ['missing bound secret', { ...settings, secrets: [] }],
     ['unavailable settings', null],
   ])('fails closed with %s even when ambient auth exists', async (_label, accountSettings) => {
     const result = await resume(accountSettings);
     expect(result).toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED });
+  });
+
+  it('resumes with the saved profile ID after its display name changes', async () => {
+    const result = await resume({ ...settings, profiles: [{ ...profile, name: 'Renamed profile' }] });
+    expect(result).toMatchObject({
+      ok: true,
+      extraEnvForChild: { HAPPIER_SESSION_PROFILE_ID: profile.id, ANTHROPIC_AUTH_TOKEN: 'profile-token' },
+    });
   });
 
   it('fills missing profile values while retaining explicit caller environment', async () => {

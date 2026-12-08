@@ -335,6 +335,10 @@ preferred-Agent model rather than adding another default field.
 
 ### Profile environment on daemon launch (development)
 
+`happier session create --launch-profile` resolves an ID or display name before
+dispatching the spawn. The request, tracked spawn options and session metadata
+carry the canonical profile ID. Renaming a profile leaves that identity intact.
+
 The daemon runtime snapshot restores the session's persisted `profileId` when a
 resume or respawn caller omits it. An explicit empty identity selects no profile.
 For fresh and resumed sessions with a profile ID, the child-environment owner

@@ -272,7 +272,7 @@ describe('McpServersSettingsScreen', () => {
         });
     });
 
-    it('refreshes detected servers when the user requests a detect pass with the current context', async () => {
+    it('preserves the current workspace path when detecting and previewing servers', async () => {
         machineMcpServersDetectSpy.mockResolvedValue({
             ok: true,
             servers: [{
@@ -294,8 +294,9 @@ describe('McpServersSettingsScreen', () => {
         const detectedRow = screen.findRow('mcp.detected.card.0');
         expect(detectedRow).toBeTruthy();
 
+        const directory = '/repo/project ';
         await act(async () => {
-            screen.changeTextByTestId('settings.mcpServers.detect.directoryInput', '/repo/project');
+            screen.changeTextByTestId('settings.mcpServers.detect.directoryInput', directory);
         });
         await flushHookEffects();
 
@@ -304,7 +305,13 @@ describe('McpServersSettingsScreen', () => {
 
         expect(machineMcpServersDetectSpy).toHaveBeenLastCalledWith('machine-1', {
             providers: listDetectedMcpProviderIds(),
-            directory: '/repo/project',
+            directory,
         });
+
+        await selectHeaderTab(screen, 'preview');
+        await act(async () => {
+            await screen.pressRow('settings.mcpServers.preview.refresh');
+        });
+        expect(machineMcpServersPreviewSpy).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({ directory }));
     });
 });

@@ -44,6 +44,23 @@ function connectedServices(serviceId = 'openai-codex'): ConnectedServiceBindings
 const noConnectedServiceDefaults: SessionAgentSpawnActionConnectedServicesDefaultResolver = vi.fn(async () => null);
 
 describe('normalizeSessionAgentSpawnActionRequest', () => {
+  it.each([
+    { input: { directory: '/work/explicit ', path: '/work/alias' }, expectedPath: '/work/explicit ', source: { kind: 'explicit', key: 'directory' } },
+    { input: { directory: '   ', path: '/work/alias ' }, expectedPath: '/work/alias ', source: { kind: 'explicit', key: 'path' } },
+    { input: {}, expectedPath: '/work/current ', source: { kind: 'currentSession', key: 'path' } },
+  ])('preserves the literal path chosen from $source', async ({ input, expectedPath, source }) => {
+    const result = await normalizeSessionAgentSpawnActionRequest({
+      credentials,
+      surface: 'cli',
+      input: { ...input, agentId: 'codex' },
+      parentMetadata: null,
+      currentSession: { path: '/work/current ', machineId: 'machine-1' },
+      resolveConnectedServicesDefaults: async () => null,
+    });
+
+    expect(result).toMatchObject({ ok: true, createParams: { directory: expectedPath }, sources: { directory: source } });
+  });
+
   it('builds createSpawnedSession params from current session fallback plus metadata inheritance', async () => {
     const result = await normalizeSessionAgentSpawnActionRequest({
       credentials,

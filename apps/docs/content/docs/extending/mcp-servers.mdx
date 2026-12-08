@@ -88,6 +88,10 @@ Today, Happier can detect provider-native MCP servers for:
 
 Detected servers are shown as **read-only**. You can use this view to understand what the selected backend already has configured, or import those definitions into Happier-managed MCP settings.
 
+In unreleased development builds, Claude Code detection reads your user configuration and can also find shared and private project definitions. Choose a directory on the selected machine. Happier looks for shared `.mcp.json` files in that directory and its parents. It looks up private definitions for the current Git workspace, or for the selected directory outside Git. A linked Git worktree reads the main checkout’s private definitions and imports them into the selected worktree.
+
+When a project import creates a binding, it binds the server to the source workspace on that machine. Claude Code’s disabled status for the selected directory affects preview and stays in Claude Code’s settings. Update both the app and daemon to use the full set of project results.
+
 ### Preview
 
 Shows the effective tool picture for a specific combination of:
@@ -95,6 +99,8 @@ Shows the effective tool picture for a specific combination of:
 - backend/provider
 - machine
 - workspace or directory
+
+When starting a session in the selected directory, MCP preview and launch use the same path, including any trailing spaces in its name.
 
 Use this tab when you want to answer:
 

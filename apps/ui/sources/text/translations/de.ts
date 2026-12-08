@@ -3651,8 +3651,8 @@ export const de: TranslationStructure = {
     },
 
     settingsDesktop: {
-        windowControlsLoadFailed: 'Die Einstellungen für die Fenstersteuerung konnten nicht geladen werden.',
         nativeTitleBarTitle: 'Windows-Titelleiste verwenden',
+        windowControlsLoadFailed: 'Die Einstellungen für die Fenstersteuerung konnten nicht geladen werden.',
         nativeTitleBarSubtitle: 'Den standardmäßigen Windows-Rahmen und die Fenstersteuerung anzeigen.',
         nativeTitleBarChangeFailed: 'Die Titelleiste konnte nicht geändert werden. Versuche es erneut.',
         nativeTitleBarPersistenceFailed: 'Die Einstellung für die Titelleiste konnte nicht geladen oder gespeichert werden. Ändere sie erneut, um es noch einmal zu versuchen.',

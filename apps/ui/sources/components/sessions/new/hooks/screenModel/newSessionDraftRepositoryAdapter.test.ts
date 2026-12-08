@@ -65,7 +65,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
                         targetType: field('target-1', 'new_session'),
                         machineId: field('machine-1', 'machine-a'),
                         serverId: field('server-1', 'server-a'),
-                        directory: field('directory-1', '/repo/a'),
+                        directory: field('directory-1', '/repo/a\\literal '),
                         checkoutCreationDraft: field('checkout-1', null),
                         agentId: field('agent-1', 'codex'),
                         backendTarget: field('backend-1', { kind: 'builtInAgent', agentId: 'codex' }),
@@ -94,7 +94,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
             input: 'Ship the fix',
             launchUserAttemptId: 'attempt-a',
             selectedMachineId: 'machine-a',
-            selectedPath: '/repo/a',
+            selectedPath: '/repo/a\\literal ',
             targetServerId: 'server-a',
             agentType: 'codex',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -148,8 +148,9 @@ describe('newSessionDraftRepositoryAdapter', () => {
     });
 
     it('projects only the synchronized authoring catalog plus composer text', () => {
+        const directory = '/repo/b ';
         const patch = buildNewSessionDraftPatch({
-            authoringDraft: AUTHORING_DRAFT_B,
+            authoringDraft: { ...AUTHORING_DRAFT_B, directory },
             machineId: 'machine-b',
             serverId: 'server-b',
             text: 'Draft B',
@@ -158,7 +159,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
         expect(patch.text).toBe('Draft B');
         expect(patch.authoring).toEqual(expect.objectContaining({
             targetType: 'new_session',
-            directory: '/repo/b',
+            directory,
             machineId: 'machine-b',
             serverId: 'server-b',
         }));

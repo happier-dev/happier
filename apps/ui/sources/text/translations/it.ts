@@ -4279,8 +4279,8 @@ export const it: TranslationStructure = {
   },
 
   settingsDesktop: {
-    windowControlsLoadFailed: 'Impossibile caricare le impostazioni dei controlli della finestra.',
     nativeTitleBarTitle: 'Usa la barra del titolo di Windows',
+    windowControlsLoadFailed: 'Impossibile caricare le impostazioni dei controlli della finestra.',
     nativeTitleBarSubtitle: 'Mostra la cornice e i controlli della finestra standard di Windows.',
     nativeTitleBarChangeFailed: 'Impossibile modificare la barra del titolo. Riprova.',
     nativeTitleBarPersistenceFailed: 'Impossibile caricare o salvare la preferenza della barra del titolo. Modificala di nuovo per riprovare.',

@@ -132,7 +132,11 @@ for (const [file, jobId] of [
 ]) {
   test(`${file} compiles iOS with the same stable SDK as native validation`, () => {
     const release = parse(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'));
-    const job = release.jobs[jobId];
+    const caller = release.jobs[jobId];
+    const owner = caller.uses
+      ? parse(readFileSync(new URL(`../../${caller.uses}`, import.meta.url), 'utf8'))
+      : release;
+    const job = caller.uses ? owner.jobs.build_ios : caller;
     assert.equal(job['runs-on'], 'xcode-27');
     const xcode = job.steps.find(step => step.uses === './.github/actions/setup-xcode');
     assert.equal(xcode?.with.xcode_version, '27.1');

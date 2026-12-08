@@ -61,7 +61,7 @@ describe('runFullRuntimeMigration', () => {
                 HAPPIER_STACK_PRISMA_MIGRATE: '0',
             },
             processBoundary: {
-                spawn(command, args, options) {
+                async spawn(command, args, options) {
                     calls.push({ command, args, cwd: options.cwd, env: options.env });
                     return { pid: 123, output: [], stdout: null, stderr: null, status: 0, signal: null };
                 },
@@ -97,7 +97,7 @@ describe('runFullRuntimeMigration', () => {
                 },
             },
             processBoundary: {
-                spawn(_command, args, options) {
+                async spawn(_command, args, options) {
                     calls.push({ args, env: options.env });
                     return { status: 0, signal: null };
                 },
@@ -122,7 +122,7 @@ describe('runFullRuntimeMigration', () => {
             executablePath,
             env,
             processBoundary: {
-                spawn() {
+                async spawn() {
                     spawnCount += 1;
                     throw new Error('must not spawn');
                 },
@@ -140,7 +140,7 @@ describe('runFullRuntimeMigration', () => {
             executablePath,
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgres://artifact-test/database' },
             processBoundary: {
-                spawn() {
+                async spawn() {
                     return { pid: 123, output: [], stdout: null, stderr: null, ...completion };
                 },
             },
@@ -155,7 +155,7 @@ describe('runFullRuntimeMigration', () => {
         await expect(runFullRuntimeMigration({
             executablePath,
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgres://artifact-test/database' },
-            processBoundary: { spawn() {
+            processBoundary: { async spawn() {
                 spawnCount += 1;
                 return { status: 0, signal: null };
             } },

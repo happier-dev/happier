@@ -765,6 +765,25 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         ]);
     });
 
+    it('keeps snapshots for literal sibling repository paths separate', async () => {
+        const sibling = '/repo';
+        const selected = '/repo ';
+        vi.mocked(machineScmStatusSnapshot)
+            .mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: sibling } }) })
+            .mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: selected } }) });
+
+        const service = new ScmRepositoryService();
+        const fetch = (path: string) => service.fetchSnapshotForMachinePath({ machineId: 'machine-a', path });
+        const read = (path: string) => service.readCachedSnapshotForMachinePath({ machineId: 'machine-a', path });
+
+        await fetch(sibling);
+        expect.soft(read(selected)).toBeNull();
+
+        await fetch(`${selected}/src`);
+        expect(read(sibling)?.repo.rootPath).toBe(sibling);
+        expect(read(selected)?.repo.rootPath).toBe(selected);
+    });
+
     it('normalizes projectKey to the repo root when the request path is a subdirectory and the backend omits projectKey', async () => {
         vi.spyOn(storage, 'getState').mockReturnValue({
             machines: {

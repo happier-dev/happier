@@ -143,6 +143,31 @@ describe('machineScm', () => {
         );
     });
 
+    it('preserves the selected repository path when a new session creates a worktree', async () => {
+        const repositoryRootPath = '/repo ';
+        const worktreePath = `${repositoryRootPath}/.dev/worktree/feature-auth`;
+        getStateMock.mockReturnValue({ settings: {} });
+        machineRpcWithServerScopeMock.mockResolvedValue({
+            success: true,
+            branchName: 'feature-auth',
+            repositoryRootPath,
+            sourceRootPath: repositoryRootPath,
+            worktreePath,
+        });
+
+        const { materializeNewSessionCheckout } = await import('@/components/sessions/new/modules/materializeNewSessionCheckout');
+        const checkout = await materializeNewSessionCheckout({
+            machineId: 'machine-1',
+            selectedPath: repositoryRootPath,
+            checkoutCreationDraft: { kind: 'git_worktree', displayName: 'feature-auth', baseRef: 'main' },
+        });
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.SCM_WORKTREE_CREATE,
+            payload: expect.objectContaining({ cwd: repositoryRootPath }),
+        }));
+        expect(checkout).toMatchObject({ success: true, sessionPath: worktreePath });
+    });
+
     it('routes remote management and branch integration through canonical machine SCM RPCs', async () => {
         getStateMock.mockReturnValue({
             settings: {
