@@ -1,6 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 export * from './providerAccountUsagePageProjection.js';
-import { getProviderAccountUsageQuotaPageFactsV1, getProviderAccountUsageQuotaHistoryV1, type PackedProviderAccountUsagePageProjectionV1Schema } from './providerAccountUsagePageProjection.js';
+import { getProviderAccountUsageQuotaPageFactsV1, getProviderAccountUsageQuotaHistoryV1, type PackedProviderAccountUsagePageProjectionV1Schema,
+  type ProviderAccountUsagePageProjectionV1, type StoredProviderAccountUsagePageProjectionV1Schema } from './providerAccountUsagePageProjection.js';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { serializeProviderAccountUsageSnapshotMaterialV1 } from './providerAccountUsagePrimitives.js';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 export { ProviderAccountUsageHistoryCursorV1Schema, ProviderAccountUsageHistoryWitnessV1Schema } from './providerAccountUsagePrimitives.js';
@@ -14,7 +16,7 @@ import { createProviderAccountUsageEncryptedContentOpenerV4 } from './accountUsa
 import type { ProviderAccountSubscriptionMonthlyPriceV1 } from './accountSubscription.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 import {
-  ConnectedServiceQuotaGetResultV1Schema, OpenedProviderAccountUsageHistoryPageV1Schema,
+  ConnectedServiceQuotaGetResultV1Schema, OpenedProviderAccountUsageHistoryPageV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema,
   type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1,
   type ProviderAccountUsageWaitingWorkV1, type QualifiedProviderAccountUsageHistoryResponseV4Schema,
   type ProviderAccountUsageHistoryRangeV1Schema,
@@ -28,6 +30,27 @@ export {
   type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1,
   type ProviderAccountUsageWaitingWorkV1,
 } from './providerAccountUsageHistorySchemasV1.js';
+
+export function buildQualifiedProviderAccountUsageHistoryPathV4(query: z.infer<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema>): string {
+  const encoded = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema, query);
+  return `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: encoded })}`;
+}
+
+export function assertProviderAccountUsagePageProjectionIdentityV1(input: Readonly<{ recordId: string;
+  stored: z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema>; opened: ProviderAccountUsagePageProjectionV1 }>): void {
+  const { recordId, stored, opened } = input;
+  const last = opened.history.entries.at(-1);
+  if (stored.recordId !== recordId || opened.range.startAtMs !== stored.demand.range.startAtMs
+    || opened.range.endAtMs !== stored.demand.range.endAtMs || opened.history.entries.length !== stored.observationCount
+    || (last ? stored.frontier?.id !== last.id || stored.frontier.observedAtMs !== last.observedAtMs : stored.frontier !== null)) {
+    throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+  }
+}
+
+export function selectProviderAccountUsageHistoryEntriesV1(entries: ProviderAccountUsagePageProjectionV1['history']['entries'],
+  range: z.infer<typeof ProviderAccountUsageHistoryRangeV1Schema>): ProviderAccountUsagePageProjectionV1['history']['entries'] {
+  return entries.filter(entry => entry.observedAtMs >= range.startAtMs && entry.observedAtMs < range.endAtMs);
+}
 
 export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: ConnectedServiceQuotaGetInputV1; current: ProviderAccountUsageSnapshotV1 | null; history?: z.infer<typeof OpenedProviderAccountUsageHistoryPageV1Schema>; pageProjection?: z.infer<typeof PackedProviderAccountUsagePageProjectionV1Schema>; pageFacts?: ConnectedServiceQuotaGetResultV1['pageFacts']; daySummaries?: readonly ProviderAccountUsageDaySummaryV1[];
   /** Exact current-window operands and accepted reset witnesses, independent of the displayed chart range. */
@@ -44,7 +67,8 @@ export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: 
   const requestedSnapshots = history?.entries.map(entry => entry.snapshot);
   const detailSnapshots = exactHistory === history ? requestedSnapshots : exactHistory?.entries.map(entry => entry.snapshot);
   const range = input.input.projection?.range ?? input.input.history?.range;
-  const retainedSnapshots = input.daySummaries?.flatMap(day => day.windows.map(window => window.lastSnapshot));
+  const retainedSnapshots = input.daySummaries?.flatMap(day => day.windows.flatMap(window =>
+    window.counterDropWitnesses ? [window.lastSnapshot, ...window.counterDropWitnesses] : [window.lastSnapshot]));
   const selectedRetained = range ? retainedSnapshots?.filter(snapshot => snapshot.fetchedAtMs >= range.startAtMs && snapshot.fetchedAtMs < range.endAtMs) : retainedSnapshots;
   const selectedDetails = recentRead && range ? detailSnapshots?.filter(snapshot => snapshot.fetchedAtMs >= range.startAtMs && snapshot.fetchedAtMs < range.endAtMs) : detailSnapshots;
   const snapshots = mergeRetainedUsageSnapshots(selectedDetails, selectedRetained);

@@ -48,27 +48,15 @@ export function UsageResetCelebration(
 ) {
   const motion = useMotionPreferences();
   const [burstId, setBurstId] = React.useState<string | null>(null);
-  const readingsKey = JSON.stringify(
-    props.windows.map((entry) => [
-      entry.key,
-      entry.resetAtMs,
-      entry.remainingFraction,
-    ]),
-  );
-  const windowsRef = React.useRef(props.windows);
-  windowsRef.current = props.windows;
   const animate = props.burst && motion.level !== 'minimal';
   useHostActivelyViewedEffect((viewed) => {
     const witnessed = usageWitnessedResetWatch.observe(
-      windowsRef.current,
+      props.windows,
       viewed,
+      Date.now(),
     );
     if (witnessed.length === 0) return;
-    for (const reading of witnessed) {
-      const entry = windowsRef.current.find(
-        (candidate) => candidate.key === reading.key,
-      );
-      if (!entry) continue;
+    for (const entry of witnessed) {
       publishPresentationNotice({
         key: `usage-window-reset:${entry.key}`,
         severity: 'info',
@@ -78,7 +66,7 @@ export function UsageResetCelebration(
     // Reduced motion keeps the confirmation and the haptic; only the burst goes.
     if (Platform.OS !== 'web') void hapticsSuccess();
     if (animate) setBurstId(`${witnessed[0]!.key}:${witnessed[0]!.resetAtMs}`);
-  }, [readingsKey, animate]);
+  }, [props.windows, animate]);
   const finish = React.useCallback(() => setBurstId(null), []);
   if (!burstId) return null;
   return <ResetBurst key={burstId} onDone={finish} testID={props.testID} />;

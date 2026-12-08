@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 
-import { resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, providerAccountUsagePaceWindowIdentityKey } from './deriveProviderAccountUsagePace.js';
+import { findProviderAccountUsageCounterDropWitnesses, resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, providerAccountUsagePaceWindowIdentityKey } from './deriveProviderAccountUsagePace.js';
 import type { PackedProviderAccountUsageDaySummaryV1Schema } from './providerAccountUsageDaySummaryEncoding.js';
 
 const Time = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -12,6 +12,8 @@ export const ProviderAccountUsageDaySummaryWindowV1Schema = lazyZodSchema(() => 
   lastSnapshot: ProviderAccountUsageSnapshotV1Schema, peakUsed: z.nullable(z.number()),
   firstObservedAtMs: Time, lastObservedAtMs: Time,
   resets: z.array(z.strictObject({ resetAtMs: Time, usedBeforeReset: z.nullable(z.number()) })),
+  /** The in-day side(s) of one witnessed drop. The preceding day's endpoint stays in its own summary. */
+  counterDropWitnesses: z.optional(z.array(ProviderAccountUsageSnapshotV1Schema).check(z.minLength(1), z.maxLength(2))),
 }));
 export const ProviderAccountUsageDaySummaryV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), recordId: ProviderAccountUsageRecordIdSchema, dayStartAtMs: Day,
@@ -31,7 +33,8 @@ export function matchesProviderAccountUsageDaySummaryIdentityV1(
   if (value.recordId !== identity.recordId || value.dayStartAtMs !== identity.dayStartAtMs) return false;
   return 'encoding' in value
     ? value.snapshots.recordId === identity.recordId && value.snapshots.bases.every(base => base.recordId === identity.recordId)
-    : value.lastSnapshot.recordId === identity.recordId && value.windows.every(window => window.lastSnapshot.recordId === identity.recordId);
+    : value.lastSnapshot.recordId === identity.recordId && value.windows.every(window => window.lastSnapshot.recordId === identity.recordId
+      && (window.counterDropWitnesses?.every(snapshot => snapshot.recordId === identity.recordId) ?? true));
 }
 /** Quota counters describe distinct canonical windows; same-second reset jitter shares one identity. */
 export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
@@ -49,6 +52,7 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
   const lastSnapshot = candidates.reduce<ProviderAccountUsageSnapshotV1 | undefined>((last, next) => !last || next.fetchedAtMs >= last.fetchedAtMs ? next : last, undefined);
   if (!lastSnapshot) throw new Error('provider_account_usage_summary_empty');
   const windows = new Map<string, ProviderAccountUsageDaySummaryV1['windows'][number]>();
+  const paceSamples = new Map<string, ProviderAccountUsageSnapshotV1[]>();
   const key = (meterId: string, start: number | null, reset: number | null) => {
     if (start === null || reset === null) return JSON.stringify([meterId, start, reset]);
     return providerAccountUsagePaceWindowIdentityKey({ recordId: input.recordId, meterId, windowStartAtMs: start, resetAtMs: reset,
@@ -59,6 +63,9 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
       ? String(at) : key(window.meterId, at - (window.resetAtMs - window.windowStartAtMs), at);
   for (const window of previous?.windows ?? []) {
     const identity = key(window.meterId, window.windowStartAtMs, window.resetAtMs);
+    if (window.counterDropWitnesses) {
+      paceSamples.set(identity, [...(paceSamples.get(identity) ?? []), ...window.counterDropWitnesses]);
+    }
     const retained = windows.get(identity);
     if (!retained) {
       windows.set(identity, { ...window, resets: window.resets.map(reset => ({ ...reset })) });
@@ -74,9 +81,10 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
       resets.set(id, { ...reset, usedBeforeReset: reset.usedBeforeReset ?? prior?.usedBeforeReset ?? null });
     }
     const peaks = [older.peakUsed, newer.peakUsed].filter(peak => peak !== null);
+    const counterDropWitnesses = newer.counterDropWitnesses ?? older.counterDropWitnesses;
     windows.set(identity, { ...newer, resets: [...resets.values()],
       firstObservedAtMs: Math.min(older.firstObservedAtMs, newer.firstObservedAtMs),
-      peakUsed: peaks.length ? Math.max(...peaks) : null });
+      peakUsed: peaks.length ? Math.max(...peaks) : null, ...(counterDropWitnesses ? { counterDropWitnesses } : {}) });
   }
   // Retained last samples allow a late detail row to advance a previous peak
   // after the original detail was removed, without fabricating observations.
@@ -84,14 +92,21 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
     ...(previous?.windows.map(window => window.lastSnapshot) ?? []), ...snapshots]
     .sort((left, right) => left.fetchedAtMs - right.fetchedAtMs);
   const lastByMeter = new Map<string, ProviderAccountUsageSnapshotV1>();
+  const inDay = (snapshot: ProviderAccountUsageSnapshotV1) => snapshot.fetchedAtMs >= input.dayStartAtMs
+    && snapshot.fetchedAtMs < input.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS;
   for (const snapshot of observations) for (const meter of snapshot.meters) {
     const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId);
     const id = window ? providerAccountUsagePaceWindowIdentityKey(window) : key(meter.meterId, null, null);
+    if (window) {
+      const samples = paceSamples.get(id);
+      if (samples) samples.push(snapshot);
+      else paceSamples.set(id, [snapshot]);
+    }
     const before = lastByMeter.get(meter.meterId);
     const reset = before && window && hasProviderAccountUsageWitnessedReset({ previous: before, current: snapshot, meterId: meter.meterId, nowMs: snapshot.observedAtMs })
       ? resolveProviderAccountUsagePaceWindow(before, meter.meterId) : null;
     lastByMeter.set(meter.meterId, snapshot);
-    if (snapshot.fetchedAtMs < input.dayStartAtMs || snapshot.fetchedAtMs >= input.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS) continue;
+    if (!inDay(snapshot)) continue;
     const retained = windows.get(id);
     const used = meter.used;
     if (!retained) windows.set(id, { meterId: meter.meterId, windowStartAtMs: window?.windowStartAtMs ?? null, resetAtMs: window?.resetAtMs ?? null,
@@ -110,11 +125,20 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
         usedBeforeReset: before?.meters.find(value => value.meterId === meter.meterId)?.used ?? null });
     }
   }
-  for (const window of windows.values()) for (const reset of window.resets) {
-    // The terminal used value follows the latest witnessed pre-reset sample,
-    // including a newly backfilled sample earlier than the next window.
-    if (window.resetAtMs !== null && resetKey(window, reset.resetAtMs) === resetKey(window, window.resetAtMs)) {
-      reset.usedBeforeReset = window.lastSnapshot.meters[0]?.used ?? reset.usedBeforeReset;
+  for (const [id, window] of windows) {
+    const basis = resolveProviderAccountUsagePaceWindow(window.lastSnapshot, window.meterId);
+    if (basis) {
+      const retained = findProviderAccountUsageCounterDropWitnesses(basis, paceSamples.get(id) ?? []).filter(inDay);
+      if (retained.length) window.counterDropWitnesses = retained.map(snapshot => ({ ...snapshot,
+        meters: snapshot.meters.filter(meter => meter.meterId === window.meterId),
+      }));
+    }
+    for (const reset of window.resets) {
+      // The terminal used value follows the latest witnessed pre-reset sample,
+      // including a newly backfilled sample earlier than the next window.
+      if (window.resetAtMs !== null && resetKey(window, reset.resetAtMs) === resetKey(window, window.resetAtMs)) {
+        reset.usedBeforeReset = window.lastSnapshot.meters[0]?.used ?? reset.usedBeforeReset;
+      }
     }
   }
   let observedAtRange = previous?.observedAtRange;

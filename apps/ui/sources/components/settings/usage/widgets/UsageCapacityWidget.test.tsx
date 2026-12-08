@@ -1108,6 +1108,7 @@ it('names the window of a cell figure whenever its caption names another window 
 function pooledLimitsSlice(
   meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>,
   selectionResult?: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>,
+  timing?: Readonly<{ staleAfterMs: number; resetAfterMs: number }>,
 ) {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
@@ -1119,10 +1120,11 @@ function pooledLimitsSlice(
       source: { ref: { service, accountId }, bindingKind: 'account' },
       current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
         providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
-        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: timing?.staleAfterMs ?? 600_000,
         source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
         meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: limit === null ? null : used, limit,
-          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, resetAtMs: now + 86_400_000, windowDurationMs: 7 * 86_400_000,
+          unit: 'count', status: 'ok', resetsAt: now + (timing?.resetAfterMs ?? 86_400_000),
+          resetAtMs: now + (timing?.resetAfterMs ?? 86_400_000), windowDurationMs: 7 * 86_400_000,
           details: { limitCategory: 'usage_limit' } }] },
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
@@ -1224,6 +1226,35 @@ it('leads Limits with the pool\'s remaining over its summed caps, across its cou
   expect(String(screen.findHostByTestId('capacity.others')?.props.children)).toBe(t('usage.board.plans.limitsOthers', { count: 1, usedUp: 0 }));
 });
 
+it.each([
+  { reason: 'observation expiry', staleAfterMs: 1_000, resetAfterMs: 3_000 },
+  { reason: 'window reset', staleAfterMs: 3_000, resetAfterMs: 1_000 },
+])('replaces an idle pooled headline with its member count at $reason without rereading (B10)', async (timing) => {
+  const { installTimerCensus } = await import('@/dev/testkit/performance/timerCensus');
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const census = installTimerCensus(stack => stack.includes('/sessionListRuntimeClock.ts:') ? 'runtime deadline' : null);
+  try {
+    const fixture = pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 } }, undefined, timing);
+    const refresh = vi.spyOn(fixture.model, 'refresh');
+    const { screen } = await renderPooledLimits(fixture, 900);
+    const hasHeadline = () => screen.findHostByTestId('capacity.pooledHeadline') !== null;
+    const runtimeTimers = () => census.read().filter(timer => timer.consumer === 'runtime deadline');
+    expect(hasHeadline()).toBe(true);
+    const untilExpiry = Math.min(timing.staleAfterMs, timing.resetAfterMs);
+    expect(runtimeTimers()).toEqual([{ kind: 'timeout', delayMs: untilExpiry, consumer: 'runtime deadline' }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(untilExpiry - 1); });
+    expect(hasHeadline()).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(hasHeadline()).toBe(false);
+    expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+    expect(runtimeTimers()).toEqual([]);
+    expect(refresh).not.toHaveBeenCalled();
+  } finally {
+    census.stop();
+    vi.useRealTimers();
+  }
+});
+
 it('draws the pooled bar without labels where a segment cannot hold one, each segment naming its account on press (lab d2top at 390)', async () => {
   const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 } }), 200);
   expect(screen.getTextContent()).toContain('41%');
@@ -1302,6 +1333,30 @@ it('shows the borrowed rows and the selector’s next account only on Plans', as
   expect(screen.getTextContent()).toContain(`Weekly · ${formatPlanResetPhrase(resetsAt, now)}`);
   const elsewhere = await renderPooledLimits(borrowed, 390, 'overview');
   expect(elsewhere.screen.findHostByTestId('capacity.nextAccount')).toBeNull();
+
+  const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
+  const renderSchedule = (resetsAt: number | null) => {
+    const pool = slice.pools[0]!;
+    const selection = pool.selection;
+    const value = selection.value;
+    if (!value || !('selection' in value)) throw new Error('Expected admitted borrowed quota');
+    const scheduleSlice = { ...slice, pools: [{ ...pool, selection: { ...selection,
+      value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+        ...value, borrowedQuota: value.borrowedQuota?.map(row => ({ ...row,
+          windows: row.windows.map(window => ({ ...window, resetsAt })),
+        })),
+      }),
+    } }] };
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageResetPlannerWidget id="usage_resets" model={borrowed.model} slice={scheduleSlice}
+        query={borrowed.query} serverId="home" testID="borrowedReset" />
+    </InjectedAuthProvider>);
+  };
+  const scheduled = await renderSchedule(resetsAt);
+  expect(scheduled.findByTestId('borrowedReset.list.0')).toBeTruthy();
+  await scheduled.unmount();
+  const settledEmpty = await renderSchedule(null);
+  expect(settledEmpty.findByTestId('borrowedReset.noResets')).toBeTruthy();
 });
 
 it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reported" once when every account reported none, with no track and no per-cell copy (%s, C93-1, C93-10)', async (size, width) => {
@@ -1338,6 +1393,41 @@ it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reporte
   expect(screen.findHostByTestId('capacity.cell.studio.meterRoom')).toBeNull();
   // A screen reader on one cell still hears its state.
   expect(screen.findHostByTestId('capacity.cell.studio')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+});
+
+it('qualifies the unreported pool once beside a metered pool', async () => {
+  const { query, slice, model } = pooledLimitsSlice({
+    max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 },
+    studio: { used: 0, limit: 100 }, research: { used: 0, limit: 100 },
+  });
+  const firstPool = slice.pools![0]!;
+  const quota = slice.quota!.map(read => firstPool.memberAccountIds.includes(read.source.ref.accountId)
+    ? read : ConnectedServiceQuotaGetResultV1Schema.parse({ ...read, current: { ...read.current, meters: [] } }));
+  storage.setState(state => ({ profile: { ...state.profile,
+    connectedAccountGroupsV4: [...state.profile.connectedAccountGroupsV4, QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { ...firstPool.group, groupId: 'unreported' }, displayName: 'Unreported pool',
+      incarnation: 'unreported:1', policy: { strategy: 'priority' }, generation: 1, runtimeStateRevision: 1,
+      state: {}, members: [], activeConnectedAccountId: null, createdAt: 1, updatedAt: 1,
+    })],
+  } }));
+  const withTwoPools = { ...slice, quota, pools: [firstPool, {
+    group: { ...firstPool.group, groupId: 'unreported' }, memberAccountIds: ['studio', 'research'],
+    activeAccountId: null, selection: { status: 'pending' as const },
+  }] };
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 580, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model}
+        slice={withTwoPools} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  const qualifier = t('usage.board.plans.cellNoAllowance');
+  expect(screen.getTextContent()).toContain('74%');
+  expect(screen.findHostByTestId('capacity.pool.unreported')).not.toBeNull();
+  expect(screen.getTextContent().toLowerCase().split(qualifier.toLowerCase())).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.cell.studio')?.props.accessibilityLabel).toContain(qualifier);
+  expect(screen.findHostByTestId('capacity.cell.research')?.props.accessibilityLabel).toContain(qualifier);
 });
 
 it('still says "no allowance reported" once when those readings are old (reload 308: cut to "no allowance report…" per cell at 390)', async () => {

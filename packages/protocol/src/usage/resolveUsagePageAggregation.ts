@@ -1006,9 +1006,12 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const branchEvidence = readableWork ? workSnapshot?.branchEvidence : undefined;
     // Retained links are witnesses, but only this read establishes PR coverage.
     const readSessions = currentWork ? workSnapshot.pullRequestReadSessions : undefined;
+    const workPeriod = query.workProjection === 'summary' && endMs !== undefined && endMs >= startMs
+      ? { startMs, endMs } : undefined;
     const workFacts = projectAdmittedUsageInputs(admitted?.work, {
       accounting: accountingValue, evidence: workEvidence, branchEvidence, readSessions,
       readable: readableWork, retaining: retainWork, pendingRetention: pendingWorkRetention,
+      workPeriodStartMs: workPeriod?.startMs, workPeriodEndMs: workPeriod?.endMs,
       retained: retainedWork === admitted?.work.value.work && admitted?.work.inputs.retaining ? admitted.work.inputs.retained : retainedWork,
     }, (): UsageWorkReadProjection => {
       const retainSessions = pendingWorkRetention && new Set(pendingWorkRetention);
@@ -1024,9 +1027,9 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       const admittedTurns = readableWork && query.includeWorkEvidence ? readUsageWorkSessionTurns(accountingValue) : undefined;
       const pullRequestsRead = hasUsagePullRequestRead(admittedTurns, readSessions);
       const summary = work && accountingValue?.contributions && (readableWork || retainWork)
-        ? projectUsageWorkSummary(work.outcomes, pullRequestsRead, { work, contributions: accountingValue.contributions })
+        ? projectUsageWorkSummary(work.outcomes, pullRequestsRead, { work, contributions: accountingValue.contributions }, workPeriod)
         : admittedTurns ? projectUsageWorkSummary(resolveUsageWorkOutcomeAdmissions({ turns: admittedTurns, evidence: workEvidence ?? [] }).outcomes,
-          pullRequestsRead) : undefined;
+          pullRequestsRead, undefined, workPeriod) : undefined;
       const profileLenses = query.population === 'public_eligible_personal' && query.includeWorkEvidence && accountingValue
         && (workEvidence !== undefined || readSessions !== undefined)
         ? projectUsagePublicWorkLenses(accountingValue, workEvidence ?? [], readSessions) : [];

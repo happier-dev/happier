@@ -11,7 +11,7 @@ import { backoff } from '@/utils/timing/time';
 import { ProviderAccountUsageRecordIdSchema, type ProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { z } from 'zod/mini';
-import { ConnectedServiceQuotaGetInputV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4, createProviderAccountUsageHistoryEntryOpenerV4, projectProviderAccountUsageEnteredPriceV1, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { assertProviderAccountUsagePageProjectionIdentityV1, buildQualifiedProviderAccountUsageHistoryPathV4, ConnectedServiceQuotaGetInputV1Schema, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4, createProviderAccountUsageHistoryEntryOpenerV4, projectProviderAccountUsageEnteredPriceV1, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { QualifiedConnectedServiceUsageSourceResolveV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -664,12 +664,7 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                             material: options.material, content: read.projection.content });
                     }
                     const stored = read.projection;
-                    if (stored && opened && (stored.recordId !== recordId || opened.range.startAtMs !== stored.demand.range.startAtMs
-                        || opened.range.endAtMs !== stored.demand.range.endAtMs || opened.history.entries.length !== stored.observationCount
-                        || opened.range.startAtMs > demand.range.startAtMs
-                        || JSON.stringify(opened.history.entries.length ? (({ id, observedAtMs }) => ({ id, observedAtMs }))(opened.history.entries.at(-1)!) : null) !== JSON.stringify(stored.frontier))) {
-                        throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
-                    }
+                    if (stored && opened) assertProviderAccountUsagePageProjectionIdentityV1({ recordId, stored, opened });
                     if (stored && opened && held?.projection === stored) {
                         admitted = sameCustody ? prior : { accountMode: options.accountMode, credentialScope,
                             materialType: options.material?.type, materialBytes: materialBytes?.slice(), opened };
@@ -751,7 +746,7 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                     if (!active) return;
                     assertCurrent();
                     const view = admitted?.view;
-                    const selected = entries.filter(entry => entry.observedAtMs >= demand.range.startAtMs && entry.observedAtMs < demand.range.endAtMs);
+                    const selected = selectProviderAccountUsageHistoryEntriesV1(entries, demand.range);
                     history = view && selected.length === view.history.entries.length
                         && selected.every((entry, index) => entry === view.history.entries[index])
                         ? view.history : { entries: selected, nextCursor: null };
@@ -802,10 +797,7 @@ async function requestProviderAccountUsageProjection(credentials: AuthCredential
     const held = documents?.get(query.recordId)?.exact;
     const heldCoverage = held ? { demand: held.projection.demand, frontier: held.projection.frontier,
         observationCount: held.projection.observationCount, contentMode: held.projection.content.t } : undefined;
-    const path = `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({
-        query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
-            { ...query, ...(heldCoverage ? { heldProjection: heldCoverage } : {}) }),
-    }).toString()}`;
+    const path = buildQualifiedProviderAccountUsageHistoryPathV4({ ...query, ...(heldCoverage ? { heldProjection: heldCoverage } : {}) });
     const response = await (!held ? options.readBatchProjection?.(query) : undefined) ?? await acquireProviderUsageHttp(credentials, path, {
         method: 'GET', signal: options.signal, headers: {
             Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
@@ -1061,9 +1053,7 @@ async function drainProviderAccountUsageHistory(credentials: AuthCredentials,
     let history = input.history;
     do {
         throwIfAborted(options.signal); options.assertCurrent?.();
-        const path = `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query:
-            encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
-                { recordId: input.recordId, history }) }).toString()}`;
+        const path = buildQualifiedProviderAccountUsageHistoryPathV4({ recordId: input.recordId, history });
         const consume = async (response: Response) => {
             if (response.ok && response.headers.get('content-type')?.includes('application/x-ndjson')) {
                 await consumeProviderAccountUsageHistoryStream(response, onPage, options);
@@ -1089,7 +1079,7 @@ async function drainProviderAccountUsageHistory(credentials: AuthCredentials,
 }
 
 async function requestProviderAccountUsageHistoryPage(credentials: AuthCredentials, query: ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>, options: UsageReadTransportOptions, fresh = false) {
-    const read = await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema, query) }).toString()}`, options, fresh);
+    const read = await requestProviderAccountUsageRead(credentials, buildQualifiedProviderAccountUsageHistoryPathV4(query), options, fresh);
     return read === null ? null : QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(read.json);
 }
 

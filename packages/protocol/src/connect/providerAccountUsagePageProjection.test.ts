@@ -6,7 +6,7 @@ import { openProviderAccountUsagePageProjectionV1, openProviderAccountUsagePageP
 import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, deriveProviderAccountUsageEarlierWindowCurves, hasProviderAccountUsageWitnessedReset } from './deriveProviderAccountUsagePace.js';
 import { projectProviderAccountUsageQuotaReadV1 } from './providerAccountUsageHistory.js';
-import { buildProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
+import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 import * as pageProjection from './providerAccountUsagePageProjection.js';
 
 const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
@@ -65,6 +65,28 @@ describe('B page projection', () => {
     expect(ended.pageFacts?.earlierCurves[0]?.value).toMatchObject(reason
       ? { status: 'available', curves: [], excluded: [{ reason }] }
       : { status: 'available', curves: [{ points: [{ usedFraction: 0.1 }, { usedFraction: 0.34 }, { usedFraction: 0.4 }] }], excluded: [] });
+  });
+
+  it.each([false, true])('keeps a counter-drop witness in a compacted and rebuilt day (crosses midnight: %s)', crossesMidnight => {
+    const day = 86_400_000;
+    const previous = sample(crossesMidnight ? day - 400 : day + 50, 70, day + 500);
+    const trough = sample(day + 100, 40, day + 500);
+    const recovered = sample(day + 500, 80, day + 500);
+    const current = sample(day + 600, 10, day + 1500);
+    const first = crossesMidnight ? buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: 0, snapshots: [previous] }) : undefined;
+    const second = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: day,
+      precedingSnapshot: first?.lastSnapshot, snapshots: crossesMidnight ? [trough, recovered] : [previous, trough, recovered] });
+    const stored = openProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: day, accountMode: 'plain',
+      content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(second) } });
+    const rebuilt = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: day,
+      previous: stored, precedingSnapshot: first?.lastSnapshot, snapshots: [current] });
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const project = (startAtMs: number) => projectProviderAccountUsageQuotaReadV1({ input: { source, history: {
+      range: { startAtMs, endAtMs: day + 601 }, pageSize: 10 } }, current,
+      history: { entries: [], nextCursor: null }, daySummaries: [...(first ? [first] : []), rebuilt], nowMs: current.observedAtMs });
+
+    expect(project(day - 500).unusedCapacity?.windows).toMatchObject([{ value: { status: 'insufficient_basis', reason: 'counter_reset' } }]);
+    expect(project(day + 75).unusedCapacity?.windows).toMatchObject([{ value: { status: 'available', unusedFraction: 1 - .8 } }]);
   });
 
   it('joins retained and exact reset witnesses without dropping the next second or rounding display clocks', () => {

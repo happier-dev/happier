@@ -1413,17 +1413,19 @@ describe('resolveUsagePageAggregation', () => {
         selection: { status: 'error' as const, errorCode: 'permission_denied', value } },
     ];
     const nowMs = 100;
-    function quotaRead(accountId: string, limit: number, used: number) {
+    function quotaRead(accountId: string, limit: number, used: number, meter?: {
+      utilizationPct?: number; resetsAt?: number | null; windowDurationMs?: number;
+    }) {
       const recordKey = { providerId: 'codex', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
       return ConnectedServiceQuotaGetResultV1Schema.parse({ source: { ref: { service, accountId }, bindingKind: 'account' },
         current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
           accountSubject: { kind: 'providerSubject', id: accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
           staleAfterMs: 300_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
           meters: [{ meterId: 'weekly', label: 'Weekly', used, limit, utilizationPct: used / limit * 100,
-            unit: 'count', status: 'ok', resetsAt: 604_800_000, windowDurationMs: 604_800_000 }] }, pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
+            unit: 'count', status: 'ok', resetsAt: 604_800_000, windowDurationMs: 604_800_000, ...meter }] }, pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
     }
     const result = resolveUsagePageAggregation({ queries: [query], nowMs, pools: [{ query, value: pools }],
-      quota: { status: 'available', value: [quotaRead('work', 100, 26), quotaRead('personal', 200, 150)] } }, bundledUsageModelPriceCatalog);
+      quota: { status: 'available', value: [quotaRead('work', 100, 26, { utilizationPct: 60 }), quotaRead('personal', 200, 150)] } }, bundledUsageModelPriceCatalog);
     expect(result.results[0]).toMatchObject({ pools: [pools[0], {
       group: pools[1]!.group, memberAccountIds: ['work'], activeAccountId: null,
       selection: { status: 'error', errorCode: 'permission_denied' },
@@ -1431,7 +1433,14 @@ describe('resolveUsagePageAggregation', () => {
     const headline = UsageQueryBatchResultSchema.parse(result).results[0]!.pooledHeadline;
     expect(headline).toMatchObject({ kind: 'available', accountCount: 2, windowLabel: 'Weekly',
       segments: [{ accountId: 'work', meterId: 'weekly' }, { accountId: 'personal', meterId: 'weekly' }] });
-    expect(headline?.kind === 'available' ? headline.remainingFraction : undefined).toBeCloseTo(124 / 300);
+    expect.soft(headline?.kind === 'available' ? headline.remainingFraction : undefined).toBeCloseTo(124 / 300);
+    for (const meter of [{ resetsAt: null }, { windowDurationMs: undefined }]) {
+      const missingClock = resolveUsagePageAggregation({ queries: [query], nowMs, pools: [{ query, value: pools }],
+        quota: { status: 'available', value: [quotaRead('work', 100, 26, meter), quotaRead('personal', 200, 150, meter)] },
+      }, bundledUsageModelPriceCatalog);
+      expect.soft(missingClock.results[0]!.pooledHeadline, JSON.stringify(meter))
+        .toEqual({ kind: 'member_count', accountCount: 2 });
+    }
     expect(UsageQueryBatchResultSchema.safeParse({ ...result, results: [{ ...result.results[0], pools: [pools[1]] }] }).success).toBe(false);
   });
   it('retains exact admitted pool decisions through repeated failed reads and replaces them on recovery', () => {
@@ -1863,6 +1872,29 @@ describe('resolveUsagePageAggregation', () => {
         nightShift: { recordedActivityCount: 2 } } });
     expect(settled.results[0]?.sources).toContainEqual({ source: 'how_you_work', status: 'available', asOfMs: nextEnd + 10 });
     expect(UsageQueryBatchResultSchema.safeParse(settled).success).toBe(true);
+  });
+
+  it('answers Personal Records from admitted turns with no contribution rows', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeWorkEvidence: true,
+      workProjection: 'summary', includeCoach: false });
+    const merges = [100, 199, 200, undefined];
+    const turns = merges.map((_, index) => ({ sessionId: 'session', turnId: `turn-${index}`, executions: ['happier' as const] }));
+    const evidence: UsageWorkEvidence[] = turns.map(({ sessionId, turnId }, index) => ({
+      sessionId, turnId, repositoryKey: 'repo', checkpointRef: 'checkpoint',
+      checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
+      pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
+        nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } },
+        number: index + 1, title: turnId, url: `https://github.com/owner/repo/pull/${index + 1}`,
+        baseBranch: 'main', headBranch: turnId, state: 'merged', mergedAtMs: merges[index] },
+    }));
+    const resolve = (readSessions: string[]) => resolveUsagePageAggregation({ queries: [query], nowMs: 250,
+      accounting: [{ query, value: { ...accounting, sessionIds: ['session'], sessionMembership: { turns } }, status: 'available' }],
+      work: [{ query, status: readSessions.length ? 'available' : 'partial', evidence, pullRequestReadSessions: readSessions }],
+    }, bundledUsageModelPriceCatalog);
+    const complete = UsageQueryBatchResultSchema.parse(resolve(['session'])).results[0]!;
+    expect(complete.accounting?.contributions).toBeUndefined();
+    expect(complete.workSummary).toMatchObject({ mergedPrCount: 4, mergedInPeriodCount: 2 });
+    expect(UsageQueryBatchResultSchema.parse(resolve([])).results[0]?.workSummary?.mergedInPeriodCount).toBeUndefined();
   });
 
   it('delivers merged outcomes for an all-time Session with a witnessed end and no lower bound', () => {

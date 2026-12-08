@@ -40,11 +40,14 @@ export function hasConnectedServiceQuotaFreshnessExpired(freshUntilMs: number | 
   return freshUntilMs !== null && freshUntilMs <= nowMs;
 }
 
-export function isConnectedServiceQuotaObservationFresh(input: Readonly<{
+type ConnectedServiceQuotaObservationFreshness = Readonly<{
   observedAtMs: number;
   nowMs: number;
   maxAgeMs: number;
-}>): boolean {
+}>;
+
+/** When a currently fresh observation loses its authority, or null if already unavailable. */
+export function readFreshConnectedServiceQuotaObservationUntilMs(input: ConnectedServiceQuotaObservationFreshness): number | null {
   const observedAtMs = normalizeTimestamp(input.observedAtMs);
   const nowMs = normalizeTimestamp(input.nowMs);
   const freshUntilMs = resolveConnectedServiceQuotaFreshUntilMs(observedAtMs, input.maxAgeMs);
@@ -52,7 +55,11 @@ export function isConnectedServiceQuotaObservationFresh(input: Readonly<{
     && nowMs !== null
     && freshUntilMs !== null
     && observedAtMs <= nowMs
-    && !hasConnectedServiceQuotaFreshnessExpired(freshUntilMs, nowMs);
+    && !hasConnectedServiceQuotaFreshnessExpired(freshUntilMs, nowMs) ? freshUntilMs : null;
+}
+
+export function isConnectedServiceQuotaObservationFresh(input: ConnectedServiceQuotaObservationFreshness): boolean {
+  return readFreshConnectedServiceQuotaObservationUntilMs(input) !== null;
 }
 
 /**

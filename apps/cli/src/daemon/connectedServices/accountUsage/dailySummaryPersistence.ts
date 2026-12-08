@@ -1,5 +1,5 @@
 import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1,
-  packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+  computeProviderAccountUsageDaySummaryBasisDigest, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
   PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { openProviderAccountUsageHistoryPageV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -72,7 +72,9 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
         : sealProviderAccountUsageDaySummaryV1({ summary, material: input.material!, randomBytes: input.randomBytes! });
       operation = 'put';
       const result = await writeQualifiedProviderAccountUsageDaySummaryV4({ ...input, write: { recordId: input.recordId,
-        dayStartAtMs: missing.dayStartAtMs, payload: { v: 1, coverage: missing.coverage, content, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+        dayStartAtMs: missing.dayStartAtMs,
+        ...(existing ? { baseSummaryDigest: computeProviderAccountUsageDaySummaryBasisDigest(existing.payload) } : {}),
+        payload: { v: 1, coverage: missing.coverage, content, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
           ...(summary.observedAtRange ? { clockBoundsVersion: 1 as const } : {}) } } });
       if (result.status === 'conflict') {
         logger.warnLocalFile('Provider account usage daily summary write conflict',

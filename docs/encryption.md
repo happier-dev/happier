@@ -1744,11 +1744,15 @@ remain separate; this encoding introduces no rounding or history cap.
 Readers also open retained full-body summaries. The outer `encoding` hint lets
 normal maintenance select an old encoding once with `requireCompact:true`.
 For a selected day without pending observations, the server marks `rewriteOnly`;
-the key-holding writer reuses its opened summary when clock bounds are proven,
-then seals and publishes through the existing coverage CAS without rereading
-raw history. Pending days and unproven clock bounds keep the complete-day path.
-Matching development Protocol, server and daemon sources deploy together;
-the recent exact-history NDJSON wire and pace semantics are unchanged.
+the key-holding writer reuses its opened summary when clock bounds are proven
+and publishes without rereading raw history. Pending days and unproven clock
+bounds keep the complete-day path. When replacing a day, the writer sends a
+digest of the retained envelope and encoding metadata it opened. Home compares
+that digest and the current exact coverage under the existing record lock.
+Pruning can restore an earlier count and frontier, so the digest prevents a
+delayed write from erasing newer retained observations. A conflict uses the
+existing readback to recover the winning summary. Matching development Protocol,
+server and daemon sources deploy together.
 
 The existing server retention registry owns `providerAccountUsageHistory` and
 the `HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE` / `__DAYS`

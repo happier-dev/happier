@@ -31,6 +31,7 @@ import type { UsagePlanAccount, UsagePlanPool, UsagePlanWindow } from './plans/u
 import {
   accountKeyOf,
   useUsagePlans,
+  useUsagePooledHeadline,
   useUsagePoolSelections,
   type UsagePlanAccountName,
   type UsagePoolSelectionState,
@@ -257,6 +258,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const fillOf = useCapacityFill();
   const plans = useUsagePlans(props.slice, props.model.refresh);
   const { projection, selectionPools, nameOf, nowMs } = plans;
+  const qualifiedPooledHeadline = useUsagePooledHeadline(props.slice, projection.pooledHeadline);
   const selections = useUsagePoolSelections(props.slice, projection.accounts);
   const router = useRouter();
   const pooled = POOLED_SIZES.has(presentation?.size ?? '');
@@ -270,7 +272,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // still in flight is said by the reading line.
   const drawn = React.useMemo(() => projection.accounts.filter(isUsagePlanAccountDrawn), [projection.accounts]);
   const unreadNames = projection.accounts.filter(isUsagePlanAccountSettledUnread).map(account => nameOf(account).title);
-  const { runs, exhaustedByAccount, poolExhaustion } = React.useMemo(
+  const { runs, exhaustedByAccount, poolExhaustion, everyUnreported, unreportedPools } = React.useMemo(
     () => {
       const poolExhaustion = new Map<string, UsagePoolExhaustion>();
       for (const pool of selectionPools) {
@@ -292,22 +294,31 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           exhaustedByAccount.set(key, (exhaustedByAccount.get(key) ?? true) && cell.quotaExhausted);
         }
       }
-      return { runs: pooled ? built : joinRunsOutsidePools(built), exhaustedByAccount, poolExhaustion };
+      const runs = pooled ? built : joinRunsOutsidePools(built);
+      const everyUnreported = everyCellUnreported(runs.flatMap(run => run.cells));
+      const unreportedPools = new Set(everyUnreported ? [] : runs.flatMap(run =>
+        run.pool && everyCellUnreported(run.cells) ? [run.pool.key] : []));
+      return { runs, exhaustedByAccount, poolExhaustion, everyUnreported, unreportedPools };
     },
     [drawn, projection.accounts, projection.pools, selectionPools, selections, nowMs, pooled],
   );
   // Every window's latest reading, for the one witnessed-reset moment (lab `kitmotion` reset).
   const resetWindows = React.useMemo(
     (): readonly UsageResetCelebrationWindow[] =>
-      projection.accounts.flatMap((account) =>
-        account.windows.map((window) => ({
+      projection.accounts.flatMap((account) => {
+        const snapshot = account.read?.current;
+        if (!snapshot) return [];
+        const name = nameOf(account).title;
+        return account.windows.map((window) => ({
           key: window.key,
+          meterId: window.meterId,
+          snapshot,
           resetAtMs: window.resetAtMs,
           remainingFraction: window.remainingFraction,
-          name: nameOf(account).title,
+          name,
           window: window.label,
-        })),
-      ),
+        }));
+      }),
     [projection.accounts, nameOf],
   );
   const routing = new Map(projection.pools.map(pool => [pool.key,
@@ -318,12 +329,12 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const next = nextPoolAccount ?? (selections !== null && solo
     && !selectionPools.some(pool => pool.accountKeys.includes(solo.key))
     && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null);
-  const nextLine = (account: UsagePlanAccount) => {
+  const nextLine = (account: UsagePlanAccount, showPoolQualifier = false) => {
     const fraction = account.headline?.remainingFraction;
     // "Next: Studio" reads as a sentence; what the accounts line already says for every account is not said again.
     return [t('usage.board.plans.capacityNextAccount', { name: nameOf(account).title }), fraction != null
       ? t('usage.board.plans.cellLeft', { percent: formatPlanPercent(fraction) })
-      : everyUnreported ? null : t('usage.board.plans.cellUnknown')].filter(Boolean).join(' · ');
+      : everyUnreported || showPoolQualifier ? null : t('usage.board.plans.cellUnknown')].filter(Boolean).join(' · ');
   };
   const retryLine = (retry: NonNullable<ReturnType<typeof readPoolRouting>['firstBack']>) =>
     [t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(retry.account).title }),
@@ -339,10 +350,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // `d2top-A` "47% left across 7 accounts"): the figure, then one segment per counted member. The selector's pick does
   // not change the pooled figure, so it leads before the selector answers too. Only "first back at" (every route used
   // up) says more than it.
-  const pooledHeadline = projection.pooledHeadline?.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
+  const pooledHeadline = qualifiedPooledHeadline?.kind === 'available' && spentRetry === null ? qualifiedPooledHeadline : null;
   // Quota can arrive before switching order. Plans keeps Next in place while the selector for this headline answers.
   const nextReading = isPlans && pooledHeadline !== null && deciding;
-  const memberCount = projection.pooledHeadline?.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
+  const memberCount = qualifiedPooledHeadline?.kind === 'member_count' ? qualifiedPooledHeadline.accountCount : null;
   const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
@@ -374,7 +385,6 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   })();
   const tightestName = tightest ? nameOf(tightest.account) : null;
   const cellCount = drawn.length;
-  const everyUnreported = everyCellUnreported(runs.flatMap((run) => run.cells));
   const accountsLine = (count: number) => [t('connectedServices.purposeTargets.poolAccounts', { count }),
     everyUnreported ? t('usage.board.plans.cellNoAllowance') : null].filter(Boolean).join(' · ');
   // One cause is said once: when every drawn account's reading is old, "last read" joins the headline's line (the
@@ -470,7 +480,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     .some(count => count > 0 && width / count < CELL_MIN_WIDTH_PX);
   // Pools whose outline carries their head (name, rule, Why): the order below lists only the others.
   const headedPools = new Set(pooled ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
-  const renderCells = (run: Run) => run.cells.map((cell) => (
+  const renderCells = (run: Run, showPoolQualifier: boolean) => run.cells.map((cell) => (
     <CapacityCell
       key={cell.account.key}
       cell={cell}
@@ -478,7 +488,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       nowMs={nowMs}
       lone={lone}
       staleSaidOnce={everyStale}
-      unreportedSaidOnce={everyUnreported}
+      unreportedSaidOnce={everyUnreported || showPoolQualifier}
       {...(listed ? { listed } : {})}
       testID={`${props.testID}.cell.${cell.account.accountId}`}
     />
@@ -620,12 +630,14 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             stale={tightest.account.stale} testID={`${props.testID}.nextMeter.bar`} />
         </View> : null
       ) : pooled && runs.length > 0 ? (
-        <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} lone={lone} testID={props.testID} />
+        <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale}
+          everyUnreported={everyUnreported} unreportedPools={unreportedPools} lone={lone} testID={props.testID} />
       ) : runs.length > 0 ? (
       <View style={listed ? styles.list : styles.bar} accessibilityRole="list" testID={listed ? `${props.testID}.accounts` : undefined}>
         {runs.map((run) => {
           const route = singlePool === undefined && run.pool ? routing.get(run.pool.key) : undefined;
-          const summary = route?.next ? nextLine(route.next) : route?.firstBack ? retryLine(route.firstBack) : undefined;
+          const showPoolQualifier = run.pool !== null && unreportedPools.has(run.pool.key);
+          const summary = route?.next ? nextLine(route.next, showPoolQualifier) : route?.firstBack ? retryLine(route.firstBack) : undefined;
           return (
             <View
               key={runKey(run)}
@@ -656,7 +668,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
                   )}
                 </View>
               ) : null}
-              {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run)}</View> : renderCells(run)}
+              {showPoolQualifier ? <Text style={[styles.subline, text.detail]}>
+                {t('usage.board.plans.cellNoAllowance')}
+              </Text> : null}
+              {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run, showPoolQualifier)}</View>
+                : renderCells(run, showPoolQualifier)}
             </View>
           );
         })}
@@ -766,6 +782,8 @@ function CapacityPooledBar(props: Readonly<{
   runs: readonly Run[]; nameOf: (account: UsagePlanAccount) => UsagePlanAccountName; nowMs: number;
   /** Every reading is old and the headline says so once; no segment repeats "last read". */
   staleSaidOnce: boolean; testID: string;
+  everyUnreported?: boolean;
+  unreportedPools?: ReadonlySet<string>;
   /** The only account: the headline says its figure and reset (see {@link CapacityCell}). */
   lone: boolean;
   /**
@@ -776,19 +794,20 @@ function CapacityPooledBar(props: Readonly<{
 }>) {
   const fillOf = useCapacityFill();
   const cells = props.runs.flatMap((run) => run.cells);
-  const unreportedSaidOnce = everyCellUnreported(cells);
+  const text = usePlanText();
   // One state, one rendering (C93-1): an account with nothing to meter gets no track here either, as on Plans. When
   // no account has one the bar is not drawn at all; beside metered accounts its segment keeps its room, empty, so
   // every label stays under its own column.
   const metered = cells.some((cell) => (cell.window ?? cell.account.headline)?.remainingFraction != null);
-  const label = (run: Run, cell: Cell) => (
+  const label = (run: Run, cell: Cell, showPoolQualifier: boolean) => (
     <CapacityCell key={`${runKey(run)}:${cell.account.key}`} cell={cell} name={props.nameOf(cell.account)} nowMs={props.nowMs}
-      pooled staleSaidOnce={props.staleSaidOnce} unreportedSaidOnce={unreportedSaidOnce} lone={props.lone} testID={`${props.testID}.cell.${cell.account.accountId}`} />
+      pooled staleSaidOnce={props.staleSaidOnce} unreportedSaidOnce={props.everyUnreported || showPoolQualifier} lone={props.lone} testID={`${props.testID}.cell.${cell.account.accountId}`} />
   );
   return (
     <View style={styles.pooledBar} accessibilityRole={props.unlabelled ? undefined : 'list'} testID={`${props.testID}.pooled`}>
-      {props.runs.map((run) => (
-        <View key={runKey(run)}
+      {props.runs.map((run) => {
+        const showPoolQualifier = run.pool !== null && props.unreportedPools?.has(run.pool.key) === true;
+        return <View key={runKey(run)}
           testID={run.pool && isFramedRun(run, props.runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
           style={[styles.pooledRun, { flexGrow: run.cells.length, minWidth: props.unlabelled ? 0 : run.cells.length * POOLED_SEGMENT_MIN_WIDTH_PX }]}>
           {/* A pool's outline joins its members' meters; around a member with none it drew an empty outlined track
@@ -820,9 +839,12 @@ function CapacityPooledBar(props: Readonly<{
               );
             })}
           </View>}
-          {props.unlabelled ? null : <View style={styles.pooledLabels}>{run.cells.map((cell) => label(run, cell))}</View>}
-        </View>
-      ))}
+          {showPoolQualifier ? <Text style={[styles.subline, text.detail]}>
+            {t('usage.board.plans.cellNoAllowance')}
+          </Text> : null}
+          {props.unlabelled ? null : <View style={styles.pooledLabels}>{run.cells.map((cell) => label(run, cell, showPoolQualifier))}</View>}
+        </View>;
+      })}
     </View>
   );
 }

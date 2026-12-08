@@ -9,7 +9,7 @@ import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef } fro
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
 import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
-import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
+import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
 import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
@@ -26,7 +26,7 @@ import {
   type ConnectedServiceConfigurationActionIdV1,
   type ConnectedServiceSetupCatalog,
 } from './configurationActionsV1.js';
-import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
+import { ConnectedServiceQuotaGetResultV1Schema, ProviderAccountUsageReadErrorV1, type ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
 import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ConnectedServicePoolSelectionGetRequestV1 } from './connectedServicePoolSelection.js';
 import { classifyHomeDomainHttpMutationFailureV1 } from '../actions/homeDomainHttpBinding.js';
@@ -789,7 +789,15 @@ export async function executeConnectedServiceConfigurationActionV1(
         }
         throw error;
       }
-      QualifiedConnectedAccountSuccessV4Schema.parse(await host.request({ method: 'POST', path: '/v4/connect/qualified/quotas/refresh', body: { ref: account } }));
+      try {
+        QualifiedConnectedAccountSuccessV4Schema.parse(await host.request({ method: 'POST', path: '/v4/connect/qualified/quotas/refresh', body: { ref: account } }));
+      } catch (error) {
+        if (error instanceof Error && 'code' in error) {
+          const failure = QualifiedConnectedAccountQuotaNotFoundV4Schema.safeParse({ error: error.code });
+          if (failure.success) return { ok: false, errorCode: failure.data.error, error: failure.data.error };
+        }
+        throw error;
+      }
       break;
     }
     case 'connectedServices.identityPrivacy.set': {
@@ -823,6 +831,9 @@ export async function executeConnectedServiceConfigurationActionV1(
   host.assertCurrent();
   return { applied: true };
   } catch (error) {
+    if (actionId === 'connectedServices.quota.get' && error instanceof ProviderAccountUsageReadErrorV1) {
+      return { ok: false, errorCode: error.code, error: error.code };
+    }
     if (error instanceof Error && 'code' in error && typeof error.code === 'string'
       && (actionId === 'connectedServices.accounts.credentials.save' || actionId === 'connectedServices.pools.get'
         || error.code === 'qualified_connected_accounts_inconsistent_peer')) {

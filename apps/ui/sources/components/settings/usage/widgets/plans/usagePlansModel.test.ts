@@ -116,7 +116,7 @@ function quotaRead(
 
 describe('Pooled Limits headline', () => {
   const weekly = { meterId: 'weekly', label: 'Weekly', windowDurationMs: 7 * DAY };
-  const counted = { ...weekly, used: 0, limit: 20, usedPct: null };
+  const counted = { ...weekly, used: 0, limit: 20, usedPct: null, resetAtMs: NOW + DAY };
   const group = { service, groupId: 'pool' };
   const pool = (memberAccountIds: string[]) => ({
     group, memberAccountIds, activeAccountId: null, selection: { status: 'pending' as const },

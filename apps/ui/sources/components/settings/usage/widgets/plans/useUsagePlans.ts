@@ -3,6 +3,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import type { UsageWidgetBodyModel } from '../../useUsageWidgetResource';
 import { useShallow } from 'zustand/react/shallow';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { qualifyUsagePoolHeadline } from '@happier-dev/protocol/usage/usagePoolHeadline';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { useConnectedServiceAccountIdentities } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
@@ -16,6 +17,9 @@ import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveConnectedServiceRegistryEntryDisplayName, resolveQualifiedConnectedServiceRegistryDisplayName, resolveQualifiedConnectedServiceRegistryEntry } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -171,6 +175,20 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
     nowMs,
     projectionNowMs,
   };
+}
+
+/** Keep a displayed percentage current from the admitted evidence without refreshing it. */
+export function useUsagePooledHeadline(slice: UsageQueryResultSlice, admittedHeadline: UsageQueryResultSlice['pooledHeadline']) {
+  const presented = useLayoutPresentationActive();
+  const viewed = useHostActivelyViewed();
+  const { pools, quota, sources } = slice;
+  const timed = admittedHeadline?.kind === 'available';
+  const read = React.useCallback((nowMs: number) => timed
+    ? qualifyUsagePoolHeadline(pools, quota, sources, nowMs)
+    : null, [pools, quota, sources, timed]);
+  const readNextExpiry = React.useCallback((nowMs: number) => read(nowMs)?.nextExpiryAtMs ?? null, [read]);
+  const nowMs = useSessionListRuntimeDeadlineNowMs(readNextExpiry, timed && presented && viewed);
+  return React.useMemo(() => timed ? read(nowMs)?.headline : admittedHeadline, [admittedHeadline, nowMs, read, timed]);
 }
 
 /** An online machine of this Home: the daemon whose selector the read projects. */

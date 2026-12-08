@@ -77,6 +77,16 @@ export function deriveQuotaMeterValues(meter: QuotaUtilizationMeterLike): Readon
   return { usedPct, remainingPct, used: available ? meter.used : null, limit: available ? meter.limit : null };
 }
 
+/** A provider-reported balance, or the difference of two measured amounts. */
+export function deriveQuotaMeterAmounts(meter: Pick<ConnectedServiceQuotaMeterV1, 'status' | 'used' | 'limit' | 'remaining'>) {
+    const finite = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    if (meter.status === 'unavailable') return { used: null, limit: null, remaining: null };
+    const used = finite(meter.used);
+    const limit = finite(meter.limit);
+    const remaining = finite(meter.remaining) ?? (limit !== null && used !== null ? finite(limit - used) : null);
+    return { used, limit, remaining };
+}
+
 function readRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
@@ -99,7 +109,7 @@ export function readConnectedServiceQuotaMeterLimitCategory(meter: ConnectedServ
     );
 }
 
-export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
+function isConnectedServiceQuotaAllowanceRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
     if (meter.status === 'unavailable' || isConnectedServiceQuotaCreditMeter(meter)) return false;
 
     const category = readConnectedServiceQuotaMeterLimitCategory(meter);
@@ -119,7 +129,11 @@ export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServ
         return false;
     }
 
-    return deriveQuotaUtilizationPct(meter) !== null;
+    return true;
+}
+
+export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
+    return isConnectedServiceQuotaAllowanceRankable(meter) && deriveQuotaUtilizationPct(meter) !== null;
 }
 
 type ConnectedServiceQuotaComparableFamily = Readonly<{
@@ -141,6 +155,15 @@ function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): Connected
         category: categoryRaw,
         key: `${categoryRaw}:${unit}:${familyId}`,
     };
+}
+
+/** Weighted capacity needs a measurable cap and balance in a known allowance family. */
+export function resolveComparableConnectedServiceQuotaAmount(meter: ConnectedServiceQuotaMeterV1) {
+    if (!isConnectedServiceQuotaAllowanceRankable(meter) || (meter.unit === 'unknown' && !meter.currency)) return null;
+    const family = resolveComparableFamily(meter);
+    const { limit, remaining } = deriveQuotaMeterAmounts(meter);
+    if (!family || limit === null || limit <= 0 || remaining === null) return null;
+    return { family: family.key, limit, remaining: Math.max(0, Math.min(limit, remaining)) };
 }
 
 export function selectComparableConnectedServiceQuotaMeters(

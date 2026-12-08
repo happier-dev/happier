@@ -1,6 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
 import { PackedProviderAccountUsageDaySummaryV1Schema, packProviderAccountUsageDaySummaryV1,
   unpackProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
@@ -97,7 +99,16 @@ export type ProviderAccountUsageDaySummaryBatchFrameV1 = z.infer<typeof Provider
 export type ProviderAccountUsageDaySummaryBatchQueryV1 = z.infer<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>['queries'][number];
 export const ProviderAccountUsageDaySummaryWriteV1Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema, dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema,
+  /** Omit for a new day. A replacement must identify the retained summary it opened. */
+  baseSummaryDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
 }));
+
+export function computeProviderAccountUsageDaySummaryBasisDigest(payload: StoredProviderAccountUsageDaySummaryV1): string {
+  // Pruning changes exact coverage independently of the retained summary body.
+  return computeCanonicalDomainSeparatedDigest('provider-account-usage-day-summary-basis-v1', [
+    createCanonicalJsonSigningInput([payload.content, payload.clockBoundsVersion ?? null, payload.encoding ?? null]),
+  ]);
+}
 
 export function sealProviderAccountUsageDaySummaryV1(input: Readonly<{ summary: ProviderAccountUsageDaySummaryV1; material: AccountScopedCryptoMaterial; randomBytes: (length: number) => Uint8Array }>) {
   return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material: input.material,

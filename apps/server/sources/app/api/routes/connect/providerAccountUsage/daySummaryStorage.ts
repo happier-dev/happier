@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { getDbProviderFromEnv, prismaRuntime, type TransactionClient } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readOwnedPendingResetWitnesses } from '@/app/session/pending/pendingResetCustody';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, StoredProviderAccountUsageDaySummaryV1Schema,
-    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, matchesProviderAccountUsageDaySummaryIdentityV1,
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, computeProviderAccountUsageDaySummaryBasisDigest, matchesProviderAccountUsageDaySummaryIdentityV1,
     type StoredProviderAccountUsageDaySummaryV1,
     type ProviderAccountUsageDaySummaryReadV1Schema, type ProviderAccountUsageDaySummaryResponseV1Schema,
     type ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -198,7 +199,12 @@ export async function writeProviderAccountUsageDaySummary(params: Readonly<{ acc
     const row = await storage.providerAccountUsageDaySummary.findUnique({ where, select: { payload: true } });
     const retained = row && StoredProviderAccountUsageDaySummaryV1Schema.safeParse(row.payload);
     // The current-record lock serializes accepted history, replacement and retention.
-    // Another producer may seal the same coverage with different ciphertext.
+    // An exact replay has already published. A different body must identify
+    // its basis because append and prune can restore an earlier coverage pair.
+    if (retained?.success && isDeepStrictEqual(retained.data, value.payload)) return 'noop';
+    const retainedBasis = retained?.success ? computeProviderAccountUsageDaySummaryBasisDigest(retained.data) : undefined;
+    if (value.baseSummaryDigest !== retainedBasis) return 'summary_conflict';
+    // With the same basis and coverage, another producer may reseal the same facts.
     if (retained?.success && retained.data.encoding === value.payload.encoding
         && retained.data.clockBoundsVersion === value.payload.clockBoundsVersion
         && sameProviderAccountUsageHistoryCoverage(retained.data.coverage, coverage)

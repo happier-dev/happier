@@ -130,6 +130,7 @@ export type UsagePlansProjection = Readonly<{
     provisional: boolean;
   }> | null;
   events: readonly UsagePlanEvent[];
+  hasSettledEmptySchedule: boolean;
 }>;
 
 const serviceKey = (service: UsagePlanAccount['service']) =>
@@ -363,7 +364,11 @@ export function projectUsagePlans(
   const unreadAccounts = accounts.filter(account => account.observedAtMs === null);
   const noPlansConnected = accounts.length === 0 && !qualifiedPools?.some(pool => pool.accountKeys.length > 0) && sourceStates?.some(state => state.source === 'quota'
     && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
-  return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
+  const hasSettledEmptySchedule = events.length === 0 && accounts.length > 0
+    && accounts.every(account => account.source === null
+      ? account.state.status === 'available'
+      : account.read?.current?.state === 'loaded_data');
+  return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected, hasSettledEmptySchedule,
     projectionReading: projectUsageProjectionReading(accounts),
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
 }

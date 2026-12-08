@@ -1,8 +1,9 @@
-import { ConnectedServiceQuotaGetInputV1Schema, openProviderAccountUsageRecordV4, openProviderAccountUsageHistoryPageV4, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { assertProviderAccountUsagePageProjectionIdentityV1, ConnectedServiceQuotaGetInputV1Schema, openProviderAccountUsageRecordV4, openProviderAccountUsageHistoryPageV4, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { openProviderAccountUsagePageProjectionReadV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
-import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, requestQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -65,8 +66,18 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
         return openProviderAccountUsageHistoryPageV4({ recordId, accountMode: options.accountMode, material, page });
       };
       if (request.history) return readPage(request.history);
-      // The exact projection consumes all accepted observations in its range.
-      // Use the ordinary history transport, without publishing a stored projection.
+      const projection = request.projection!;
+      const response = await requestQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, projection } });
+      await options.assertCurrent?.();
+      if (!response) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+      const stored = openProviderAccountUsagePageProjectionReadV1({ recordId, accountMode: options.accountMode, material, value: response.data });
+      if (stored.projection && stored.opened) {
+        assertProviderAccountUsagePageProjectionIdentityV1({ recordId, stored: stored.projection, opened: stored.opened });
+        if (stored.complete && stored.opened.range.startAtMs <= range.startAtMs) {
+          return { entries: selectProviderAccountUsageHistoryEntriesV1(stored.opened.history.entries, range), nextCursor: null };
+        }
+      }
+      // The exact range is still needed when the Home has no covering projection.
       const demand = { range, pageSize: 100 };
       const history = await readPage(demand);
       while (history.nextCursor) {

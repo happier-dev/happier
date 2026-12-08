@@ -21,6 +21,7 @@ import type { ConnectedServiceConfigurationCatalogWriteV1 } from './connectedSer
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { openQualifiedConnectedAccountContentEnvelope, resolveQualifiedConnectedAccountCredentialValuesV1, sealQualifiedConnectedAccountContentEnvelope } from './qualifiedConnectedAccountContentEnvelope.js';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
+import { ProviderAccountUsageReadErrorV1 } from './providerAccountUsageHistory.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const agent = { agentId: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, connectedAccounts: [{ purpose: 'model', service }] };
@@ -819,6 +820,20 @@ describe('connected-service configuration Action owner', () => {
         await expect(executeConnectedServiceConfigurationActionV1({ ...host, async readQuota() { current = false; return output; } }, 'connectedServices.quota.get', input))
             .rejects.toThrow('account_changed');
     });
+    it('returns the typed B content refusal from a qualified quota Action', async () => {
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {}, async request() { throw new Error('read_must_not_write'); }, async mutatePurposeBindings() {},
+            async resolveAgent() { return null; }, async resetQuota() { throw new Error('read_must_not_reset'); },
+            async readQuota() { throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const input = { source: { bindingKind: 'account', ref: { service, accountId: 'default' } } };
+        expect(await executor.execute('connectedServices.quota.get', input, { surface: 'cli' })).toMatchObject({
+            ok: false, errorCode: 'provider_account_usage_content_unavailable', error: 'provider_account_usage_content_unavailable',
+        });
+    });
     it('rejects a read-only selector response for a different qualified pool', async () => {
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {}, async request() { throw new Error('read_must_not_write'); }, async mutatePurposeBindings() {},
@@ -1274,7 +1289,11 @@ describe('connected-service configuration Action owner', () => {
         let admission: unknown = describedAdmission;
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {},
-            async request(request) { requests.push(request); return response; },
+            async request(request) {
+                requests.push(request);
+                if (response instanceof Error) throw response;
+                return response;
+            },
             async mutatePurposeBindings() { throw new Error('unexpected_purpose_mutation'); },
             async resolveAgent() { throw new Error('unexpected_catalog'); },
             async resetQuota() { throw new Error('unexpected_reset'); },
@@ -1290,6 +1309,10 @@ describe('connected-service configuration Action owner', () => {
             { method: 'POST', path: '/v4/connect/qualified/quotas/refresh', body: { ref: account } }]);
         response = { success: false };
         expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false });
+        response = Object.assign(new Error('connect_quotas_not_found'), { code: 'connect_quotas_not_found' });
+        expect(await executor.execute(actionId, input, context)).toMatchObject({
+            ok: false, errorCode: 'connect_quotas_not_found', error: 'connect_quotas_not_found',
+        });
         admission = { status: 'unavailable', code: 'quota_refresh_unavailable' };
         response = { success: true };
         expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'quota_refresh_unavailable' });
@@ -1301,7 +1324,7 @@ describe('connected-service configuration Action owner', () => {
             admission = invalidAdmission;
             expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'connected_account_v4_operation_unsupported' });
         }
-        expect(requests.filter((request) => typeof request === 'object' && request !== null && 'method' in request)).toHaveLength(2);
+        expect(requests.filter((request) => typeof request === 'object' && request !== null && 'method' in request)).toHaveLength(3);
         const beforeInvalid = requests.length;
         expect(await executor.execute(actionId, { ...input, accountId: 'foreign' }, context)).toMatchObject({ ok: false });
         expect(requests).toHaveLength(beforeInvalid);

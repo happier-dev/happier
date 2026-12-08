@@ -4,7 +4,7 @@ import axios from '@/api/client/credentialAxios';
 import { readTracedExternalActionRootRequestId } from '@/daemon/externalActions/externalActionPhase';
 import { classifyActionTransportFailure } from './classifyServerEndpointError';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { buildQualifiedProviderAccountUsageHistoryPathV4, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { openSealedProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { serializeProviderAccountUsageSnapshotMaterialV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
@@ -1247,14 +1247,24 @@ export async function readQualifiedConnectedAccountQuotaBatchV4(params: Readonly
     }));
 }
 
-export async function readQualifiedProviderAccountUsageHistoryV4(params: Readonly<{ token: string; query: ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>; signal?: AbortSignal; requestPurpose?: QualifiedConnectedAccountReadRequestPurpose; authorizeRequest?: QualifiedProviderAccountUsageReadAuthorization }>) {
-    const query = QualifiedProviderAccountUsageHistoryRequestV4Schema.parse(params.query);
-    const path = `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema, query) }).toString()}`;
+type QualifiedProviderAccountUsageHistoryQuery = ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>;
+type QualifiedProviderAccountUsageHistoryRead<Query = QualifiedProviderAccountUsageHistoryQuery> = Readonly<{
+    token: string; query: Query; signal?: AbortSignal; requestPurpose?: QualifiedConnectedAccountReadRequestPurpose;
+    authorizeRequest?: QualifiedProviderAccountUsageReadAuthorization;
+}>;
+
+export async function requestQualifiedProviderAccountUsageHistoryV4(params: QualifiedProviderAccountUsageHistoryRead): Promise<{ data: unknown } | null> {
+    const path = buildQualifiedProviderAccountUsageHistoryPathV4(params.query);
     const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, { headers: providerUsageReadHeaders(params, path), timeout: resolveConnectedServicesServerApiTimeoutMs(), validateStatus: status => status === 200 || status === 404 || status === 409, ...(params.signal ? { signal: params.signal } : {}) });
     if (response.status === 404) return null;
     if (response.status === 409) throwQualifiedProviderAccountUsageReadConflict(response.data);
     if (response.status !== 200) throw new Error(`Qualified provider-account usage history read returned ${response.status}`);
-    return QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(response.data);
+    return { data: response.data };
+}
+
+export async function readQualifiedProviderAccountUsageHistoryV4(params: QualifiedProviderAccountUsageHistoryRead<Exclude<QualifiedProviderAccountUsageHistoryQuery, { projection: unknown }>>) {
+    const response = await requestQualifiedProviderAccountUsageHistoryV4(params);
+    return response && QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(response.data);
 }
 
 export async function readQualifiedProviderAccountUsageDaySummariesV4(params: Readonly<{ token: string;

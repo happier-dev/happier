@@ -267,7 +267,8 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
     ? slice.coach?.period ?? accountingPeriod
     : slice.shownQuery.period;
   const pullRequestsRead = slice.workSummary?.pullRequestsRead === true;
-  if (!pullRequestsRead && (slice.workSummary?.mergedPrCount !== undefined || slice.workSummary?.mergedSessionCount !== undefined)) {
+  if (!pullRequestsRead && (slice.workSummary?.mergedPrCount !== undefined || slice.workSummary?.mergedSessionCount !== undefined
+    || slice.workSummary?.mergedInPeriodCount !== undefined)) {
     context.addIssue({ code: 'custom', path: ['workSummary'], message: 'Exact merged counts require admitted PR coverage' });
   }
   // All-time accounting has a witnessed end and no lower bound. The Work

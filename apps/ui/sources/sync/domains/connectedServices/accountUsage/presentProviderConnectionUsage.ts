@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { ConnectedServiceQuotaMeterV1Schema, type ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { resolveQuotaMeterTone } from '@happier-dev/protocol/connect/accountHealth';
+import { deriveQuotaMeterAmounts } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
@@ -101,19 +102,10 @@ export function selectProviderConnectionUsageSummaryMeter(
     ?? selectLeastRemainingQuotaMeter(meters, meter => meter.remainingPct)?.meter ?? null;
 }
 
-function finite(value: number | null | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 function presentAmount(
   meter: ConnectedServiceQuotaMeterV1,
 ): ProviderUsageAmount | null {
-  if (meter.status === 'unavailable') return null;
-  const used = finite(meter.used);
-  const limit = finite(meter.limit);
-  const remaining =
-    finite(meter.remaining) ??
-    (limit !== null && used !== null ? limit - used : null);
+  const { used, limit, remaining } = deriveQuotaMeterAmounts(meter);
   if (limit !== null && remaining !== null)
     return { kind: 'remainingOfLimit', remaining, limit };
   // A reported negative balance stays negative: it is what the provider will bill against.

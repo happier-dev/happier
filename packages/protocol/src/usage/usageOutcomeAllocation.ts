@@ -86,6 +86,8 @@ export const UsageWorkSummarySchema = lazyZodSchema(() => z.strictObject({
   mergedPrCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** All Sessions admitted for this Work population answered the PR read. */
   pullRequestsRead: z.optional(z.literal(true)),
+  /** Exact count using witnessed merge dates within the admitted period. */
+  mergedInPeriodCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The funnel counts Sessions with a merged outcome, not distinct pull requests. */
   mergedSessionCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Distinct non-null Session identities in the admitted Work contributions. */
@@ -95,13 +97,27 @@ export const UsageWorkSummarySchema = lazyZodSchema(() => z.strictObject({
 }));
 export type UsageWorkSummary = z.infer<typeof UsageWorkSummarySchema>;
 
+function isUsageMergeInPeriod(mergedAtMs: number, period: Readonly<{ startMs: number; endMs: number }>): boolean {
+  return mergedAtMs >= period.startMs && mergedAtMs < period.endMs;
+}
+
 /** Project exact merged counts only when the admitted PR reads answered. */
 export function projectUsageWorkSummary(outcomes: readonly Pick<UsageWorkOutcome, 'pullRequest'>[],
-  pullRequestsRead: boolean, detail?: Readonly<{ work: Pick<UsageWorkProjection, 'allocations'>; contributions: readonly UsageWorkContribution[] }>): UsageWorkSummary | undefined {
-  const summary: UsageWorkSummary = pullRequestsRead ? {
-    pullRequestsRead: true,
-    mergedPrCount: outcomes.filter(outcome => outcome.pullRequest.state === 'merged').length,
-  } : {};
+  pullRequestsRead: boolean, detail?: Readonly<{ work: Pick<UsageWorkProjection, 'allocations'>; contributions: readonly UsageWorkContribution[] }>,
+  period?: Readonly<{ startMs: number; endMs: number }>): UsageWorkSummary | undefined {
+  const summary: UsageWorkSummary = {};
+  if (pullRequestsRead) {
+    let mergedPrCount = 0;
+    let mergedInPeriodCount = 0;
+    for (const { pullRequest } of outcomes) {
+      if (pullRequest.state !== 'merged') continue;
+      mergedPrCount++;
+      if (period && pullRequest.mergedAtMs != null && isUsageMergeInPeriod(pullRequest.mergedAtMs, period)) mergedInPeriodCount++;
+    }
+    summary.pullRequestsRead = true;
+    summary.mergedPrCount = mergedPrCount;
+    if (period) summary.mergedInPeriodCount = mergedInPeriodCount;
+  }
   if (!detail) return pullRequestsRead ? summary : undefined;
   const { work, contributions } = detail;
   const sessions = new Set<string>();
@@ -144,7 +160,7 @@ export function summarizeUsageMergedOutcomes(input: Readonly<{
     summary.linkedMergedCount += 1;
     const mergedAtMs = outcome.pullRequest.mergedAtMs ?? null;
     if (mergedAtMs === null) summary.undatedMergedCount += 1;
-    else if (mergedAtMs >= input.period.startMs && mergedAtMs < input.period.endMs) {
+    else if (isUsageMergeInPeriod(mergedAtMs, input.period)) {
       mergedInPeriodCount += 1;
       const bounds = resolveUsageBucketBounds('week', mergedAtMs, input.timeZoneOffsetMinutes);
       const bucketStartMs = Math.max(bounds.bucketStartMs, input.period.startMs);

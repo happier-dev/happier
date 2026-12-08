@@ -9025,14 +9025,22 @@ contribution ID. The outcome and branch tables carry their memberships.
 `workSummary` optionally retains `sessionCount`,
 `contributionCount` and `allocatedContributionCount`, including when rich Work
 is omitted. These counts describe admitted contributions, not unobserved history.
+Personal Records requests the compact Work summary. Its optional
+`mergedInPeriodCount` counts distinct PRs with witnessed merge dates inside the
+selected period and requires complete PR-read coverage for the admitted Sessions.
+The field belongs to the development Action result and uses the existing
+accounting Session membership response.
 The matching strict 0.3 producer and readers must reload together for the narrowed
 allocation shape; the inspected 0.2 predecessor has no such seam. There is no new request operand, persistence format,
 SDK ABI, released-client floor or compatibility adapter. The scoped-clean 0.2
 frontier above has no corresponding Usage Action result seam.
 
-A development `usage.query` slice can carry `pooledHeadline`. Plans reads the
-weighted remaining fraction from this same projection. It uses a member count
-when any member lacks a fresh compatible reading with a known capacity. Signed
+A development `usage.query` slice can carry `pooledHeadline`. The shared
+projection divides the sum of measured remaining amounts by the sum of known
+capacities. Every member needs a fresh reading for a compatible allowance with
+a known duration and reset. When no such window covers the roster, the
+projection returns a member count. An open Capacity widget applies that same
+qualification at reset or expiry using the readings it already holds. Signed
 plan insights carry `pooledUnusedValue` with status `insufficient_basis` and
 reason `meter_window_attribution_unavailable` while priced usage lacks attribution
 to a witnessed provider meter and reset window. These closed optional fields
@@ -12726,6 +12734,12 @@ pace and reset witnesses. An explicitly requested exact history or page projecti
 still supplies earlier curves and ended-window unused-capacity facts, including
 distinct sample counts and exclusion reasons. A summary-only read leaves these
 unrequested exact facts `not_loaded`; it never substitutes endpoint estimates.
+New day summaries can retain the observations that witness a counter drop in a
+quota window. They use optional references in the existing packed content. When
+an exact read is requested after retention prunes the intervening observations,
+pace and unused capacity consume the retained witnesses within the requested
+basis. Older summaries remain readable. A drop in history already pruned before
+the witness was recorded cannot be recovered from the day endpoint or peak.
 No migration, new store, wire epoch or predecessor adapter is added.
 
 Unreleased 0.3 Usage reads current records and requested day summaries for the selected provider accounts

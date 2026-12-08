@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { maintainProviderAccountUsageDaySummaries } from './dailySummaryPersistence';
-import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest, openProviderAccountUsageDaySummaryV1,
+  sealProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from './persistence';
 import { logger } from '@/ui/logger';
 
@@ -35,18 +36,20 @@ describe('key-holding quota summary maintenance', () => {
       const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
       const content = accountMode === 'plain' ? { t: 'plain' as const, v: previous }
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material, payload: previous, randomBytes }) };
+      const retained = { v: 1 as const, clockBoundsVersion: 1 as const, coverage, content };
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const query = JSON.parse(new URL(String(url)).searchParams.get('query')!);
         expect(query).toMatchObject({ includeMissingDays: true, requireClockBounds: true, requireCompact: true });
         if (!String(url).includes('/day-summaries')) throw new Error('covered_encoding_upgrade_must_not_read_history');
-        return { status: 200, data: { summaries: [{ dayStartAtMs: 0, payload: { v: 1, clockBoundsVersion: 1, coverage, content } }],
+        return { status: 200, data: { summaries: [{ dayStartAtMs: 0, payload: retained }],
           missingDays: [{ dayStartAtMs: 0, coverage, rewriteOnly: true }] } };
       });
       const put = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { success: true } });
       try {
         expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, randomBytes, nowMs: 200 }))
           .toEqual({ status: 'written', days: 1 });
-        const write = put.mock.calls[0]![1] as { payload: { encoding: string; content: typeof content } };
+        const write = ProviderAccountUsageDaySummaryWriteV1Schema.parse(put.mock.calls[0]![1]);
+        expect(write.baseSummaryDigest).toBe(computeProviderAccountUsageDaySummaryBasisDigest(retained));
         expect(write.payload.encoding).toBe('snapshot_table_v1');
         expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, accountMode, material, content: write.payload.content })).toEqual(previous);
       } finally { get.mockRestore(); put.mockRestore(); }

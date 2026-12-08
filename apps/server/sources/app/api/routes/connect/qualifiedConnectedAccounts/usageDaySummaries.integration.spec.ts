@@ -4,7 +4,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
-import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1,
+import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest, packProviderAccountUsageDaySummaryV1,
     PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryBatchFrameV1Schema,
     sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -364,9 +364,9 @@ describe('qualified usage day summaries', () => {
                 ...(packed ? { encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } : {}),
                 content: mode === 'plain' ? { t: 'plain', v: packed ? packProviderAccountUsageDaySummaryV1(summary) : summary } : sealProviderAccountUsageDaySummaryV1({ summary, material,
                     randomBytes: length => new Uint8Array(length).fill(5) }) };
-            const write = (value: unknown, writeHeaders = headers) => app.inject({ method: 'PUT',
+            const write = (value: unknown, { writeHeaders = headers, baseSummaryDigest }: { writeHeaders?: typeof headers; baseSummaryDigest?: string } = {}) => app.inject({ method: 'PUT',
                 url: '/v4/connect/qualified/provider-account-usage/day-summaries', headers: writeHeaders,
-                payload: { recordId: snapshot.recordId, dayStartAtMs, payload: value } });
+                payload: { recordId: snapshot.recordId, dayStartAtMs, payload: value, baseSummaryDigest } });
             const wrongCoverage = await write({ ...payload, coverage: { ...payload.coverage, observationCount: 2 } });
             expect(wrongCoverage.json()).toEqual({ error: 'provider_account_usage_day_summary_conflict' });
             const wrongMode = await write({ ...payload, content: mode === 'plain'
@@ -409,7 +409,7 @@ describe('qualified usage day summaries', () => {
             expect((await app.inject({ method: 'GET', url: coverageUrl, headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: allDaysUrl, headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: url(), headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
-            expect((await write(payload, { 'x-test-user-id': stranger.id })).statusCode).toBe(404);
+            expect((await write(payload, { writeHeaders: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
             const later = { ...snapshot, fetchedAtMs: snapshot.fetchedAtMs + 1000, observedAtMs: snapshot.observedAtMs + 1000, planLabel: 'changed plan' };
             const appended = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload: {
                 source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
@@ -444,7 +444,13 @@ describe('qualified usage day summaries', () => {
             const refreshed = { ...payload, coverage: missing.missingDays[0].coverage,
                 content: mode === 'plain' ? { t: 'plain', v: completeSummary }
                     : sealProviderAccountUsageDaySummaryV1({ summary: completeSummary, material, randomBytes: length => new Uint8Array(length).fill(6) }) };
-            expect((await write(refreshed)).statusCode).toBe(200);
+            const missingBasis = await write(refreshed);
+            expect(missingBasis.statusCode).toBe(409);
+            expect(missingBasis.json()).toEqual({ error: 'provider_account_usage_day_summary_conflict' });
+            const baseSummaryDigest = computeProviderAccountUsageDaySummaryBasisDigest(missing.summaries[0].payload);
+            const refreshedReply = await write(refreshed, { baseSummaryDigest });
+            expect(refreshedReply.statusCode, refreshedReply.body).toBe(200);
+            expect(refreshedReply.json()).toEqual({ success: true });
             const detail = await db.providerAccountUsageHistory.findMany({ where: { accountId: account.id }, orderBy: [{ observedAt: 'asc' }, { id: 'asc' }] });
             const projection = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range: query.range,
                 history: { entries: detail.map((row, index) => ({ id: row.id, observedAtMs: row.observedAt.getTime(), snapshot: index === 0 ? snapshot : later })), nextCursor: null } });
@@ -532,7 +538,9 @@ describe('qualified usage day summaries', () => {
             const merged = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot, later, reopened] });
             expect((await write({ ...payload, coverage: reopenedMissing.missingDays[0].coverage,
                 content: mode === 'plain' ? { t: 'plain', v: merged } : sealProviderAccountUsageDaySummaryV1({ summary: merged, material,
-                    randomBytes: length => new Uint8Array(length).fill(6) }) })).statusCode).toBe(200);
+                    randomBytes: length => new Uint8Array(length).fill(6) }) }, {
+                baseSummaryDigest: computeProviderAccountUsageDaySummaryBasisDigest(reopenedMissing.summaries[0].payload),
+            })).statusCode).toBe(200);
             expect((await sweep()).deleted).toBe(1);
             expect(await db.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(1);
         });

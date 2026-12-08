@@ -3,6 +3,8 @@ import axios from 'axios';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { buildProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createDeferred } from '@/testkit/async/deferred';
 import { readProviderAccountUsageQuotaV4 } from './readQuota';
 
@@ -62,6 +64,18 @@ describe('qualified quota read', () => {
     };
     const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: 0, snapshots: [first, snapshot] });
     const firstCursor = { id: 'first', observedAtMs: 125 };
+    const accepted = { id: 'accepted', observedAtMs: 250 };
+    const later = { id: 'outside-demand', observedAtMs: range.endAtMs };
+    const publishedRange = { ...range, endAtMs: range.endAtMs + 1 };
+    const projection = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range: publishedRange, history: { nextCursor: null, entries: [
+      { ...firstCursor, snapshot: first }, { ...accepted, snapshot },
+      { ...later, snapshot: { ...snapshot, fetchedAtMs: later.observedAtMs, observedAtMs: later.observedAtMs } },
+    ] } });
+    const published = { recordId: snapshot.recordId, demand: { range: publishedRange, resolution: 'accepted_observations' },
+      frontier: later, observationCount: projection.history.entries.length,
+      content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode, material, randomBytes }) };
+    let projectionAvailable = false;
+    let exactPageRequests = 0;
     let tailAvailable = true;
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const { pathname, searchParams } = new URL(String(url));
@@ -73,10 +87,12 @@ describe('qualified quota read', () => {
           : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes }),
       } }], missingDays: [] } };
       if (pathname.endsWith('/history')) {
-        const { history } = JSON.parse(searchParams.get('query')!);
+        const { history, projection } = JSON.parse(searchParams.get('query')!);
+        if (projection) return { status: 200, data: { projection: projectionAvailable ? published : null, complete: projectionAvailable } };
+        exactPageRequests++;
         if (!history.cursor) return { status: 200, data: { entries: [{ ...firstCursor, record: record(first) }], nextCursor: firstCursor } };
         return tailAvailable ? { status: 200, data: {
-          entries: [{ id: 'accepted', observedAtMs: 250, record: record(snapshot) }], nextCursor: null,
+          entries: [{ ...accepted, record: record(snapshot) }], nextCursor: null,
         } } : { status: 404, data: {} };
       }
       return { status: 200, data: record(snapshot) };
@@ -98,6 +114,11 @@ describe('qualified quota read', () => {
       }
       tailAvailable = false;
       await expect(readProviderAccountUsageQuotaV4(request, options)).rejects.toMatchObject({ code: 'provider_account_usage_content_unavailable' });
+      projectionAvailable = true;
+      exactPageRequests = 0;
+      // The exact tail is still unavailable. The covering B projection is sufficient.
+      await expect(readProviderAccountUsageQuotaV4(request, options)).resolves.toEqual(result);
+      expect(exactPageRequests).toBe(0);
     } finally { http.mockRestore(); }
   });
 

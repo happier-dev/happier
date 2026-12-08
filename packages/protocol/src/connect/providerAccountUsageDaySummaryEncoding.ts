@@ -22,7 +22,8 @@ export const PackedProviderAccountUsageDaySummaryV1Schema = lazyZodSchema(() => 
     diagnostics: z.array(z.strictObject({ diagnostics: z.array(diagnostic) })),
     diagnosticRefs: z.array(z.nullable(Index)),
     windows: z.array(z.tuple([window.meterId, window.windowStartAtMs, window.resetAtMs, Index,
-      window.peakUsed, window.firstObservedAtMs, window.lastObservedAtMs, window.resets])),
+      window.peakUsed, window.firstObservedAtMs, window.lastObservedAtMs, window.resets,
+      z.optional(z.array(Index).check(z.minLength(1), z.maxLength(2)))])),
   });
 });
 
@@ -36,8 +37,14 @@ export function packProviderAccountUsageDaySummaryV1(summary: ProviderAccountUsa
     const index = snapshots.length; snapshots.push(snapshot); indexes.set(key, index); return index;
   };
   const lastSnapshot = reference(summary.lastSnapshot);
-  const windows = summary.windows.map(window => [window.meterId, window.windowStartAtMs, window.resetAtMs, reference(window.lastSnapshot),
-    window.peakUsed, window.firstObservedAtMs, window.lastObservedAtMs, window.resets] satisfies z.infer<typeof PackedProviderAccountUsageDaySummaryV1Schema>['windows'][number]);
+  const windows = summary.windows.map(window => {
+    const packed: z.infer<typeof PackedProviderAccountUsageDaySummaryV1Schema>['windows'][number] = [
+      window.meterId, window.windowStartAtMs, window.resetAtMs, reference(window.lastSnapshot),
+      window.peakUsed, window.firstObservedAtMs, window.lastObservedAtMs, window.resets,
+    ];
+    if (window.counterDropWitnesses) packed[8] = window.counterDropWitnesses.map(reference);
+    return packed;
+  });
   const diagnostics: z.infer<typeof PackedProviderAccountUsageDaySummaryV1Schema>['diagnostics'] = [];
   const diagnosticIndexes = new Map<string, number>();
   const diagnosticRefs = snapshots.map(snapshot => {
@@ -66,6 +73,7 @@ export function unpackProviderAccountUsageDaySummaryV1(value: z.infer<typeof Pac
   });
   return ProviderAccountUsageDaySummaryV1Schema.parse({ v: value.v, recordId: value.recordId, dayStartAtMs: value.dayStartAtMs,
     ...(value.observedAtRange ? { observedAtRange: value.observedAtRange } : {}), lastSnapshot: snapshots[value.lastSnapshot],
-    windows: value.windows.map(([meterId, windowStartAtMs, resetAtMs, snapshot, peakUsed, firstObservedAtMs, lastObservedAtMs, resets]) => ({
-      meterId, windowStartAtMs, resetAtMs, lastSnapshot: snapshots[snapshot], peakUsed, firstObservedAtMs, lastObservedAtMs, resets })) });
+    windows: value.windows.map(([meterId, windowStartAtMs, resetAtMs, snapshot, peakUsed, firstObservedAtMs, lastObservedAtMs, resets, counterDropWitnesses]) => ({
+      meterId, windowStartAtMs, resetAtMs, lastSnapshot: snapshots[snapshot], peakUsed, firstObservedAtMs, lastObservedAtMs, resets,
+      ...(counterDropWitnesses ? { counterDropWitnesses: counterDropWitnesses.map(index => snapshots[index]) } : {}) })) });
 }

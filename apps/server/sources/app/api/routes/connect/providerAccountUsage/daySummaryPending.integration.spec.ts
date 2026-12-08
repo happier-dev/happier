@@ -6,7 +6,7 @@ import { inTx } from '@/storage/inTx';
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { writeProviderAccountUsageRecordWithPolicy } from './routeWritePolicy';
 import { pruneProviderAccountUsageSummaryDetail, readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from './daySummaryStorage';
-import { buildProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { writeProviderAccountUsagePageProjection } from './pageProjectionStorage';
@@ -182,6 +182,7 @@ it('clock-bound backfill selects legacy summaries even after their exact detail 
             const previous = upgrade.summaries.find(summary => summary.dayStartAtMs === day.dayStartAtMs)!;
             expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: {
                 recordId: first.recordId, dayStartAtMs: day.dayStartAtMs,
+                baseSummaryDigest: computeProviderAccountUsageDaySummaryBasisDigest(previous.payload),
                 payload: { ...previous.payload, coverage: day.coverage, clockBoundsVersion: 1 },
             } }, tx)).toBe('written');
         }

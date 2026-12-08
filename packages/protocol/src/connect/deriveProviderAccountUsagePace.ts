@@ -30,7 +30,7 @@ export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.
   ]) })),
 }));
 
-function readMeterPaceWindow(meter: ConnectedServiceQuotaMeterV1) {
+export function readProviderAccountUsageMeterWindow(meter: ConnectedServiceQuotaMeterV1) {
   const reset = meter.resetAtMs;
   const legacyReset = meter.resetsAt;
   const resetAtMs = reset ?? legacyReset;
@@ -48,14 +48,14 @@ function readSnapshotComparison(snapshot: ProviderAccountUsagePaceReading) {
 
 /** Operands for one derivation pass; never retained across quota reads or clock changes. */
 export class ProviderAccountUsageDerivationOperands {
-  private readonly windows = new Map<ConnectedServiceQuotaMeterV1, ReturnType<typeof readMeterPaceWindow>>();
+  private readonly windows = new Map<ConnectedServiceQuotaMeterV1, ReturnType<typeof readProviderAccountUsageMeterWindow>>();
   private readonly snapshots = new Map<ProviderAccountUsagePaceReading, ReturnType<typeof readSnapshotComparison>>();
   private readonly denominators = new Map<ConnectedServiceQuotaMeterV1, string>();
 
   readWindow(meter: ConnectedServiceQuotaMeterV1) {
     const value = this.windows.get(meter);
     if (value !== undefined) return value;
-    const window = readMeterPaceWindow(meter);
+    const window = readProviderAccountUsageMeterWindow(meter);
     this.windows.set(meter, window);
     return window;
   }
@@ -79,7 +79,7 @@ export class ProviderAccountUsageDerivationOperands {
 export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountUsagePaceReading, meterId: string, operands?: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceWindowV1 | null {
   const meter = snapshot.meters.find(value => value.meterId === meterId);
   if (!meter) return null;
-  const window = operands ? operands.readWindow(meter) : readMeterPaceWindow(meter);
+  const window = operands ? operands.readWindow(meter) : readProviderAccountUsageMeterWindow(meter);
   return window ? { recordId: snapshot.recordId, meterId, resetAtMs: window.resetAtMs,
     windowStartAtMs: window.windowStartAtMs, windowDurationMs: window.windowDurationMs } : null;
 }
@@ -215,16 +215,43 @@ function addUsageCurveObservation(observations: UsageCurveObservations, observed
   });
 }
 
-function readMonotonicUsageCurve(observations: UsageCurveObservations): { observedAtMs: number; usedFraction: number }[] | null {
-  const points = [];
+type UsageCurvePoint = Readonly<{ observedAtMs: number; usedFraction: number }>;
+
+function readUsageCurveEvidence(observations: UsageCurveObservations):
+  { points: UsageCurvePoint[] } | { counterDrop: readonly [UsageCurvePoint, UsageCurvePoint] } {
+  const points: UsageCurvePoint[] = [];
+  let priorObservedAtMs = 0;
   let priorHigh = Number.NEGATIVE_INFINITY;
   for (const [observedAtMs, observed] of [...observations].sort(([left], [right]) => left - right)) {
     // Equal provider clocks give no ordering, but each reading is evidence for later clocks.
-    if (observed.min < priorHigh) return null;
+    if (observed.min < priorHigh) return { counterDrop: [
+      { observedAtMs: priorObservedAtMs, usedFraction: priorHigh }, { observedAtMs, usedFraction: observed.min },
+    ] };
+    priorObservedAtMs = observedAtMs;
     priorHigh = observed.max;
     points.push({ observedAtMs, usedFraction: observed.usedFraction });
   }
-  return points;
+  return { points };
+}
+
+/** Preserve the actual observations establishing a drop when the day endpoint no longer shows it. */
+export function findProviderAccountUsageCounterDropWitnesses(window: ProviderAccountUsagePaceWindowV1,
+  samples: readonly ProviderAccountUsageSnapshotV1[]): ProviderAccountUsageSnapshotV1[] {
+  if (samples.length < 2) return [];
+  const observations: UsageCurveObservations = new Map();
+  const usedFraction = (snapshot: ProviderAccountUsageSnapshotV1) => {
+    const meter = snapshot.meters.find(value => value.meterId === window.meterId);
+    return meter ? fraction(meter) : null;
+  };
+  for (const sample of samples) {
+    if (sample.observedAtMs < window.windowStartAtMs || sample.observedAtMs > window.resetAtMs) continue;
+    const used = usedFraction(sample);
+    if (used !== null) addUsageCurveObservation(observations, sample.observedAtMs, used);
+  }
+  const evidence = readUsageCurveEvidence(observations);
+  if ('points' in evidence) return [];
+  return evidence.counterDrop.map(point => samples.find(sample =>
+    sample.observedAtMs === point.observedAtMs && usedFraction(sample) === point.usedFraction)!);
 }
 
 function hasInconsistentCounters(meter: ConnectedServiceQuotaMeterV1): boolean {
@@ -372,12 +399,12 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
   const pace = usedFraction / elapsedFraction;
   rates.set(JSON.stringify([snapshot.observedAtMs, usedFraction]), pace);
   addUsageCurveObservation(observations, snapshot.observedAtMs, usedFraction);
-  const observedCurve = readMonotonicUsageCurve(observations);
-  if (!observedCurve) return unavailable('counter_reset');
+  const curve = readUsageCurveEvidence(observations);
+  if ('counterDrop' in curve) return unavailable('counter_reset');
   const depletesAtMs = pace > 1 ? Math.round(window.windowStartAtMs + window.windowDurationMs / pace) : null;
   const values = [...rates.values()];
   return { status: 'available', window, usedFraction, elapsedFraction, evenPaceFraction: elapsedFraction, pace, projectedResetUtilizationFraction: pace, qualification: snapshot.confidence === 'confirmed' && meter.status === 'ok' ? 'confirmed' : 'estimated', sampleCount: values.length, ...(values.length > 1 ? { empiricalRange: { min: Math.min(...values), max: Math.max(...values) } } : {}),
-    observedCurve,
+    observedCurve: curve.points,
     depletesAtMs: depletesAtMs !== null && depletesAtMs < window.resetAtMs ? depletesAtMs : null,
   };
 }
@@ -460,8 +487,9 @@ export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ 
       addUsageCurveObservation(observations, sample.observedAtMs, used);
     }
     if (failure) { exclude(failure); continue; }
-    const points = readMonotonicUsageCurve(observations);
-    if (!points) { exclude('counter_reset'); continue; }
+    const curve = readUsageCurveEvidence(observations);
+    if ('counterDrop' in curve) { exclude('counter_reset'); continue; }
+    const { points } = curve;
     if (points.length < 2) { exclude('single_reading'); continue; }
     curves.push({ window, points: points.map(({ observedAtMs, usedFraction }) => ({
       elapsedFraction: (observedAtMs - window.windowStartAtMs) / window.windowDurationMs, usedFraction,

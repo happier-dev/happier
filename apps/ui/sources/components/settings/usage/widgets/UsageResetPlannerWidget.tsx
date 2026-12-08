@@ -165,10 +165,9 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
       </View>
     );
   });
-  const showNoResets = projection.events.length === 0 && projection.accounts.every(account => account.read?.current);
   return (
     <View style={styles.body} testID={`${props.testID}.resets`}>
-      {showNoResets ? (
+      {projection.hasSettledEmptySchedule ? (
         <UsageBodyInsufficient
           testID={`${props.testID}.noResets`}
           replacesContent={false}
@@ -256,7 +255,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
       ) : null}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
         onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={projection.events.length === 0}
-        promise={showNoResets ? undefined : t('usage.board.plans.resetsNoneConnected')} />
+        promise={projection.hasSettledEmptySchedule ? undefined : t('usage.board.plans.resetsNoneConnected')} />
     </View>
   );
 }
