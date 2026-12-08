@@ -5,8 +5,9 @@ import { listProviderDescriptorsInTx } from "@/app/auth/providers/identityProvid
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
-import { isAuthenticationEvidenceCurrentInTx, resolveCurrentAuthenticationEvidenceForTeamQualificationInTx } from "./authenticationEvidence";
+import { resolveCurrentAuthenticationEvidenceInTx } from "./authenticationEvidence";
 
 describe("authentication-evidence native method currentness", () => {
     let harness: LightSqliteHarness;
@@ -17,6 +18,7 @@ describe("authentication-evidence native method currentness", () => {
             initAuth: false,
             env: {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+                HAPPIER_SQL_TELEMETRY: "1",
                 HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "true",
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true",
                 HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "true",
@@ -33,11 +35,11 @@ describe("authentication-evidence native method currentness", () => {
     });
 
     const isCurrent = async (accountId: string, methodId: string): Promise<boolean> =>
-        await inTx((tx) => isAuthenticationEvidenceCurrentInTx(tx, {
+        (await inTx((tx) => resolveCurrentAuthenticationEvidenceInTx(tx, {
             env: process.env,
             accountId,
-            evidence: { kind: "home_method", methodId },
-        }));
+            evidence: [{ kind: "home_method", methodId }],
+        }))).length > 0;
 
     it("requires the exact Account to retain each native factor while ignoring session epoch changes", async () => {
         const emailAccount = await db.account.create({
@@ -130,6 +132,34 @@ describe("authentication-evidence native method currentness", () => {
         expect(await isCurrent(mtlsAccount.id, "mtls")).toBe(false);
     });
 
+    it("reads Home policy and Account factors once for a multi-factor credential", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        await db.accountIdentity.createMany({ data: [
+            { accountId, provider: "email", providerUserId: "multi-factor@example.test", profile: {} },
+            { accountId, provider: "mtls", providerUserId: "multi-factor-mtls", profile: {} },
+        ] });
+        await db.accountPasswordCredential.create({ data: {
+            accountId, credential: {
+                v: 1, kind: "plain_password_hash",
+                hash: await hashPasswordMaterial(new TextEncoder().encode("multi-factor password value")),
+            },
+        } });
+        const password = { kind: "home_method", methodId: "email_password" } as const;
+        const mtls = { kind: "home_method", methodId: "mtls" } as const;
+        const read = (evidence: readonly (typeof password | typeof mtls)[]) => captureSqlTelemetry(() =>
+            inTx(tx => resolveCurrentAuthenticationEvidenceInTx(tx, { env: process.env, accountId, evidence })));
+        const single = await read([password]);
+        const multiple = await read([password, mtls, password]);
+        expect(single.result).toEqual([password]);
+        expect(multiple.result).toEqual([password, mtls]);
+        expect(single.summary?.ormCount).toBeGreaterThan(0);
+        expect(multiple.summary?.ormCount).toBe(single.summary?.ormCount);
+        expect(single.summary?.sqlCount).toBeGreaterThan(0);
+        expect(multiple.summary?.sqlCount).toBe(single.summary?.sqlCount);
+        await db.accountPasswordCredential.delete({ where: { accountId } });
+        expect((await read([password, mtls])).result).toEqual([mtls]);
+    });
+
     async function createTeamConnectionEvidence(presentationStatus: string, scope: "team" | "home" = "team") {
         const team = await db.team.create({
             data: { name: `WorkOS Evidence Team ${presentationStatus}` },
@@ -216,20 +246,20 @@ describe("authentication-evidence native method currentness", () => {
             update: {},
         });
 
-        const isEvidenceCurrent = async (target: Awaited<ReturnType<typeof createTeamConnectionEvidence>>) =>
-            await inTx((tx) => isAuthenticationEvidenceCurrentInTx(tx, {
+        const readEvidence = (target: Awaited<ReturnType<typeof createTeamConnectionEvidence>>) =>
+            inTx((tx) => resolveCurrentAuthenticationEvidenceInTx(tx, {
                 env: process.env,
                 accountId: target.accountId,
-                evidence: target.evidence,
+                evidence: [target.evidence],
             }));
 
         // A live Team connection derives `connected` and keeps its evidence current.
         const live = await createTeamConnectionEvidence("active");
-        expect(await isEvidenceCurrent(live)).toBe(true);
-        expect(await inTx((tx) => resolveCurrentAuthenticationEvidenceForTeamQualificationInTx(tx, {
+        expect(await readEvidence(live)).toEqual([live.evidence]);
+        expect(await inTx((tx) => resolveCurrentAuthenticationEvidenceInTx(tx, {
             env: process.env,
             accountId: live.accountId,
-            evidence: [live.evidence],
+            evidence: [{ ...live.evidence, runtimeFingerprint: "obsolete" }, live.evidence],
         }))).toEqual([live.evidence]);
 
         // The same connection whose upstream presentation is no longer active
@@ -239,18 +269,11 @@ describe("authentication-evidence native method currentness", () => {
         // both rows carry byte-identical `enabled` values, so this case fails on
         // any implementation that re-derives usability from them.
         const stale = await createTeamConnectionEvidence("inactive");
-        expect(await isEvidenceCurrent(stale)).toBe(false);
+        expect(await readEvidence(stale)).toEqual([]);
 
         const home = await createTeamConnectionEvidence("active", "home");
         expect(home.evidence.runtimeFingerprint).not.toBe("no-descriptor");
-        expect({
-            single: await isEvidenceCurrent(home),
-            batch: await inTx((tx) => resolveCurrentAuthenticationEvidenceForTeamQualificationInTx(tx, {
-                env: process.env,
-                accountId: home.accountId,
-                evidence: [home.evidence],
-            })),
-        }).toEqual({ single: false, batch: [] });
+        expect(await readEvidence(home)).toEqual([]);
 
         harness.restoreEnv();
     });

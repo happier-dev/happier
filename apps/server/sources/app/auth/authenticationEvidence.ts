@@ -4,10 +4,7 @@ import {
     readAccountLoginViabilityFactsAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import {
-    isEffectiveHomeAuthMethodActionEnabledInTx,
-    resolveEffectiveHomeAuthMethodsInTx,
-} from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import {
     listProviderDescriptorsInTx,
@@ -38,113 +35,8 @@ export function parseAuthenticationEvidenceSnapshot(value: unknown): AuthTokenAu
     return parsed.success ? parsed.data : null;
 }
 
-export async function isAuthenticationEvidenceCurrentInTx(
-    tx: Tx,
-    input: Readonly<{
-        env: NodeJS.ProcessEnv;
-        accountId: string;
-        evidence: AuthTokenAuthenticationEvidenceV1;
-    }>,
-): Promise<boolean> {
-    if (input.evidence.kind === "home_method") {
-        const methodId = normalized(input.evidence.methodId);
-        if (!resolveAuthMethodRegistry(input.env).some((method) => normalized(method.id) === methodId)) return false;
-        const [effectiveHome, accountFacts] = await Promise.all([
-            resolveEffectiveHomeAuthMethodsInTx(tx, { env: input.env }),
-            readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, {
-                accountId: input.accountId,
-                env: input.env,
-                excludedProviderId: null,
-                identityEligibility: "current",
-            }),
-        ]);
-        if (effectiveHome.status !== "ready" || accountFacts === null) return false;
-        return resolveAvailableAccountAuthenticationMethodIdsForDecisions(
-            effectiveHome.decisions,
-            accountFacts,
-        ).includes(methodId);
-    }
-
-    const account = await tx.account.findUnique({
-        where: { id: input.accountId },
-        select: { status: true },
-    });
-    if (account?.status !== "active") return false;
-
-    const providerEvidence = input.evidence;
-
-    const identity = await tx.accountIdentity.findUnique({
-        where: { id: providerEvidence.identityId },
-        select: {
-            accountId: true,
-            provider: true,
-            eligibilityStatus: true,
-        },
-    });
-    if (identity?.accountId !== input.accountId
-        || normalized(identity.provider) !== normalized(providerEvidence.providerId)
-        || identity.eligibilityStatus === "ineligible") return false;
-
-    if (providerEvidence.teamConnectionId) {
-        // The row read resolves the exact Team only; usability is the connection
-        // lifecycle owner's derived `state`, which is also what qualification,
-        // policy resolution, admission finalization and the Home method gate
-        // compare. Reading the raw `enabled` column here would keep a second
-        // answer to one question, and the exact-connection descriptor is the
-        // same one the batch branch below consumes.
-        const connection = await tx.teamIdentityConnection.findUnique({
-            where: { id: providerEvidence.teamConnectionId },
-            select: { id: true, teamId: true },
-        });
-        if (!connection || connection.teamId === null) return false;
-        const read = (await readTeamAuthenticationConnectionDescriptorsInTx(tx, {
-            env: input.env,
-            references: [{ id: connection.id, teamId: connection.teamId }],
-        })).get(teamIdentityConnectionReferenceKey(connection));
-        if (read?.status !== "ready"
-            || read.connection.state !== "connected"
-            || normalized(read.connection.providerInstanceId) !== normalized(providerEvidence.providerId)
-            || read.descriptor?.reference.runtimeFingerprint !== providerEvidence.runtimeFingerprint) return false;
-        return (await resolveRuntimeInTx(tx, {
-            env: input.env,
-            reference: read.descriptor.reference,
-            purpose: "oauth_finalize",
-        })).ok;
-    }
-
-    const descriptors = await listProviderDescriptorsInTx(tx, input.env);
-    const exact = descriptors.find(({ reference }) =>
-        normalized(reference.id) === normalized(providerEvidence.providerId)
-        && reference.runtimeFingerprint === providerEvidence.runtimeFingerprint);
-    if (!exact || !(await resolveRuntimeInTx(tx, {
-        env: input.env,
-        reference: exact.reference,
-        purpose: "oauth_finalize",
-    })).ok) return false;
-    if (await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-        env: input.env,
-        methodId: providerEvidence.providerId,
-        actionId: "login",
-    })) return true;
-    // A successful authenticated connection is itself accepted Home
-    // authentication evidence even when that provider is not offered as a
-    // standalone sign-in route. This matches the canonical Account-method
-    // availability owner, which treats connect-only identities as usable for
-    // Team authentication qualification without making them login routes.
-    return await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-        env: input.env,
-        methodId: providerEvidence.providerId,
-        actionId: "connect",
-    });
-}
-
-/**
- * Resolves current evidence for one bounded Team-qualification batch while
- * consuming the same transaction-scoped descriptor facts the qualifier uses.
- * Other authentication flows retain the scalar API below and its narrower
- * read pattern; Team paging is the only caller that needs this set boundary.
- */
-export async function resolveCurrentAuthenticationEvidenceForTeamQualificationInTx(
+/** Reads current credential evidence once per Account, reusing facts already captured by Team qualification. */
+export async function resolveCurrentAuthenticationEvidenceInTx(
     tx: Tx,
     input: Readonly<{
         env: NodeJS.ProcessEnv;
@@ -156,8 +48,13 @@ export async function resolveCurrentAuthenticationEvidenceForTeamQualificationIn
     }>,
     readCapture?: TeamAuthenticationReadCapture,
 ): Promise<readonly AuthTokenAuthenticationEvidenceV1[]> {
+    const inputEvidence = input.evidence ?? [];
+    const registeredHomeMethods = inputEvidence.some((item) => item.kind === "home_method")
+        ? new Set(resolveAuthMethodRegistry(input.env).map((method) => normalized(method.id)))
+        : undefined;
     const seen = new Set<string>();
-    const evidence = (input.evidence ?? []).filter((item) => {
+    const evidence = inputEvidence.filter((item) => {
+        if (item.kind === "home_method" && !registeredHomeMethods?.has(normalized(item.methodId))) return false;
         const key = authTokenAuthenticationEvidenceIdentityV1(item);
         if (seen.has(key)) return false;
         seen.add(key);
@@ -235,9 +132,7 @@ export async function resolveCurrentAuthenticationEvidenceForTeamQualificationIn
     const current: AuthTokenAuthenticationEvidenceV1[] = [];
     for (const item of evidence) {
         if (item.kind === "home_method") {
-            const methodId = normalized(item.methodId);
-            if (resolveAuthMethodRegistry(input.env).some((method) => normalized(method.id) === methodId)
-                && availableHomeMethods.has(methodId)) current.push(item);
+            if (availableHomeMethods.has(normalized(item.methodId))) current.push(item);
             continue;
         }
         const identity = identityById.get(item.identityId);
@@ -275,27 +170,6 @@ export async function resolveCurrentAuthenticationEvidenceForTeamQualificationIn
         const decision = effectiveHomeById.get(normalized(item.providerId));
         if (decision?.actions.some((action) =>
             (action.id === "login" || action.id === "connect") && action.enabled)) current.push(item);
-    }
-    return current;
-}
-
-export async function resolveCurrentAuthenticationEvidenceInTx(
-    tx: Tx,
-    input: Readonly<{
-        env: NodeJS.ProcessEnv;
-        accountId: string;
-        evidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
-    }>,
-): Promise<readonly AuthTokenAuthenticationEvidenceV1[]> {
-    const current: AuthTokenAuthenticationEvidenceV1[] = [];
-    const seen = new Set<string>();
-    for (const evidence of input.evidence ?? []) {
-        const key = authTokenAuthenticationEvidenceIdentityV1(evidence);
-        if (seen.has(key)) continue;
-        if (await isAuthenticationEvidenceCurrentInTx(tx, { ...input, evidence })) {
-            current.push(evidence);
-            seen.add(key);
-        }
     }
     return current;
 }

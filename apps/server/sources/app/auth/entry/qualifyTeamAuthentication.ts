@@ -2,7 +2,7 @@ import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import type { TeamAcceptedAuthenticationV1 } from '@happier-dev/protocol/auth/entry';
 
-import { resolveCurrentAuthenticationEvidenceForTeamQualificationInTx } from "@/app/auth/authenticationEvidence";
+import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
 import { captureHomeAuthenticationAvailabilityInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { readTeamAuthenticationConnectionDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
@@ -150,7 +150,7 @@ export async function qualifyTeamAuthenticationsInTx(
             }, readCapture),
         ]);
         const { effectiveHome, providerDescriptors: homeDescriptors } = homeAvailability;
-        const currentEvidence = await resolveCurrentAuthenticationEvidenceForTeamQualificationInTx(tx, {
+        const currentEvidence = await resolveCurrentAuthenticationEvidenceInTx(tx, {
             env: input.env,
             accountId: input.accountId,
             evidence: input.verifiedCredentialEvidence,
