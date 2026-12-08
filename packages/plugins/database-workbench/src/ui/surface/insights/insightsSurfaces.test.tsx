@@ -1530,11 +1530,20 @@ describe('Database Insights surfaces', () => {
       key: `q-lower-${index + 1}`, shape: `select * from lower_ranked_${index + 1}` }));
     sample.data.push(...lowerRanked);
     let observation: DatabaseStatsObservationV1 = sample;
+    let installedVersion = '1.10';
+    let demandVersion = installedVersion;
     let pendingRead: Promise<void> | undefined;
-    const executeAction = daemon(() => observation);
+    const refreshedStatement = 'SELECT invoice_id FROM upgraded_invoice_stats';
+    const executeAction = daemon(() => {
+      if (observation.status !== 'available' || observation.group !== 'statements' || demandVersion === '1.10') return observation;
+      return { ...observation, data: observation.data.map(row => row.key === 'q-slow' ? { ...row, shape: refreshedStatement } : row) };
+    });
     const commits = vi.fn();
     const resources = resourceHandlers();
-    const watchResource = vi.fn(resources.watchResource);
+    const watchResource = vi.fn(async () => {
+      demandVersion = installedVersion;
+      return resources.watchResource();
+    });
     const rail = await createPluginUiTestkit({
       identity: { instanceId: 'rail', mountNonce: 'rail' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -1569,7 +1578,6 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(await rail.queryByText(SLOW)).toBeTruthy();
-      const [, firstStatement] = await rail.getAllByRole('button');
       await rail.press(await rail.getByRole('button', { name: 'Findings' }));
       expect(openSurface.mock.lastCall?.[0]).toMatchObject({
         view: expect.objectContaining({ localId: 'insights-session-details' }),
@@ -1583,12 +1591,15 @@ describe('Database Insights surfaces', () => {
         .toHaveLength(1);
       const watchesBeforeRefresh = watchResource.mock.calls.length;
       const commitsBeforeRefresh = commits.mock.calls.length;
+      installedVersion = '1.11';
       await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
       await settle();
       const availableRefreshCommits = commits.mock.calls.length - commitsBeforeRefresh;
-      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(await rail.queryByText(refreshedStatement)).toBeTruthy();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(2);
+      const [, firstStatement] = await rail.getAllByRole('button');
       await act(async () => {
         await rail.press(firstStatement!);
       });
@@ -1609,13 +1620,13 @@ describe('Database Insights surfaces', () => {
       observation = extensionMissing;
       const commitsBeforeDropRefresh = commits.mock.calls.length;
       await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
-      expect(await rail.getByText(SLOW)).toBeTruthy();
+      expect(await rail.getByText(refreshedStatement)).toBeTruthy();
       expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh);
       await act(async () => finishRead());
       await settle();
       expect(await rail.getByText('See which statements cost the most')).toBeTruthy();
-      expect(await rail.queryByText(SLOW)).toBeUndefined();
-      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(await rail.queryByText(refreshedStatement)).toBeUndefined();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 2);
       expect(availableRefreshCommits).toBeGreaterThan(0);
       expect(commits.mock.calls.length - commitsBeforeDropRefresh).toBe(availableRefreshCommits);
     } finally {

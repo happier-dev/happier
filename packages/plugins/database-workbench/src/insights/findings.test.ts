@@ -174,7 +174,7 @@ describe('selected native finding identity', () => {
                 .resolves.toEqual({ ok: true });
             expect(await list(alice)).toEqual(first.slice(1));
             expect(await list(bob)).toMatchObject(first.map(({ recordKey }) => ({ recordKey })));
-            expect(await list(alice, { ...target, savedSecretId: 'other-target' })).toEqual(first);
+            expect(await list(alice, { ...target, connectionId: 'other-target' })).toEqual(first);
             changedSize = '2048';
             const changed = await list(alice);
             expect(changed).toHaveLength(50);
