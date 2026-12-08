@@ -9,11 +9,11 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     presenceTimeoutMs: number;
     retention: RetentionV1;
     activity: ManagedActivityPresenceV1 | null;
-}>): Readonly<{ kind: 'retain'; nextAt?: number } | { kind: 'stop'; reason: 'quiet' | 'silent' | 'never_connected' }> {
+}>): Readonly<{ kind: 'retain'; nextAt?: number } | { kind: 'stop' | 'delete'; reason: 'quiet' | 'silent' | 'never_connected' }> {
     const { retention, now } = input;
     if (retention.kind === 'until-delete') return { kind: 'retain' };
     if (retention.kind === 'deadline') return now >= retention.at
-        ? { kind: 'stop', reason: 'quiet' }
+        ? { kind: retention.effect, reason: 'quiet' }
         : { kind: 'retain', nextAt: retention.at };
 
     const connected = input.active && input.lastActiveAt !== null
@@ -21,12 +21,12 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     if (!connected) {
         const nextAt = (input.lastActiveAt ?? input.createdAt) + retention.afterMs + input.presenceTimeoutMs;
         return now >= nextAt
-            ? { kind: 'stop', reason: input.lastActiveAt === null ? 'never_connected' : 'silent' }
+            ? { kind: retention.effect, reason: input.lastActiveAt === null ? 'never_connected' : 'silent' }
             : { kind: 'retain', nextAt };
     }
     if (input.activity?.kind !== 'idle') return { kind: 'retain',
         nextAt: input.lastActiveAt! + input.presenceTimeoutMs + retention.afterMs };
     const idleSince = Math.min(now, Math.max(input.createdAt, input.activity.since));
     const nextAt = idleSince + retention.afterMs;
-    return now >= nextAt ? { kind: 'stop', reason: 'quiet' } : { kind: 'retain', nextAt };
+    return now >= nextAt ? { kind: retention.effect, reason: 'quiet' } : { kind: 'retain', nextAt };
 }

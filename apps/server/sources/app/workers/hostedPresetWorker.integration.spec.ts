@@ -383,7 +383,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -491,7 +491,7 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
         };
         let recoverReads = 0;
         let deleted = false;
-        let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap';
+        let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap' || scenario === 'retention-delete';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
@@ -598,6 +598,18 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
                     expect(recoverReads).toBe(3);
                     expect(machine.allocation).toBe('may-exist');
                     expect(deleted).toBe(false);
+                    expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
+                    await worker.stop();
+                    const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                    try {
+                        await restarted.settled();
+                        expect(recoverReads).toBe(4);
+                        expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
+                        expect(deleted).toBe(true);
+                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                            .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled',
+                                desired: 'delete', desiredWhen: 'now' });
+                    } finally { await restarted.stop(); }
                 } else {
                     expect(deleted).toBe(false);
                     expect(machine.allocation).toBe('bound');
@@ -705,6 +717,32 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
                 }).toEqual({ cliReused: true, keysMatch: true });
                 return;
             }
+            if (scenario === 'retention-delete') {
+                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                expect(row.retention).toEqual({ kind: 'unused', afterMs: 60_000, effect: 'delete' });
+                expect(row.enrolledMachineId).not.toBeNull();
+                expect(deleted).toBe(false);
+                // A Machine row starts with a server timestamp even if no daemon has connected.
+                await db.machine.update({ where: { id: row.enrolledMachineId! }, data: {
+                    lastActiveAt: new Date(Date.now() - resolvePresenceTimeoutConfig().machineTimeoutMs - 120_000),
+                } });
+                worker.wake();
+                await worker.settled();
+                expect(deleted).toBe(false);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+                    .toMatchObject({ allocation: 'bound', desired: 'delete', desiredWhen: 'now' });
+                await worker.stop();
+
+                refuseDelete = false;
+                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try {
+                    await restarted.settled();
+                    expect(deleted).toBe(true);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+                        .toMatchObject({ allocation: 'confirmed-absent' });
+                } finally { await restarted.stop(); }
+                return;
+            }
             if (scenario !== 'consented' && scenario !== 'unreported' && scenario !== 'unresolved-transient'
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
@@ -773,7 +811,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
             headers: { 'x-test-user-id': account.id }, payload: {
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
                 wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Vercel sandbox',
                     hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
                     launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
@@ -1013,4 +1051,101 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
         await worker.settled();
         expect(scans).toHaveLength(1);
     } finally { stopObserving(); await worker.stop(); }
+});
+
+it('reaps a confirmed-absent may-exist orphan without acquiring again or looping', async () => {
+    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const resourceId = randomUUID();
+    const presetId = randomUUID();
+    await db.savedSecretResource.create({ data: {
+        id: resourceId, ownerAccountId: account.id, displayName: 'Railway', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { v: 1, name: 'Railway', kind: 'token', value: 'railway_hosted_secret',
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
+        }),
+    } });
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Railway sandbox',
+                    hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                    launch: { provider: { pluginId: 'happier.machine.railway', localId: 'railway' },
+                        schemaVersion: 1, name: 'Railway sandbox', choices: { environmentId: 'env-1' } },
+                } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2, templateVersion: 2, triggerEvidence: null,
+        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+        presetTarget: { homeId, presetId },
+    });
+    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Railway Run',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+    const now = new Date();
+    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+        recipeFeaturePolicy: { workflowsEnabled: true } }));
+    expect(admitted.kind).toBe('admitted');
+    if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+    const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+        homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
+    }));
+    const opened = await admitHostedPresetSandbox({ job });
+    expect((await submitManagedAcquire({ homeId, requestId: job.requestId, managedId: opened.machine.id,
+        expectedIntentRevision: opened.machine.intentRevision })).submitted).toBe(true);
+    const storedRow = await db.managedMachine.findUniqueOrThrow({ where: { id: opened.machine.id } });
+    const storedLaunch = readStoredOpaquePresetLaunch(storedRow.launch);
+    const storedContent = ManagedMachinePresetStoredContentV1Schema.parse(storedLaunch.content);
+    if (storedContent.t !== 'plain') throw new Error('Expected plain preset content');
+    await db.managedMachine.update({ where: { id: storedRow.id }, data: {
+        launch: { ...storedLaunch, content: { t: 'plain', v: { ...storedContent.v, nativeResult: {
+            kind: 'pending', nativeOperationRef: {
+                contributionRef: { pluginId: 'happier.machine.railway', localId: 'railway' },
+                schemaVersion: 1, value: { kind: 'acquire', environmentId: 'env-1', sandboxId: 'sbx-absent', managedId: storedRow.id },
+            },
+        } } } },
+    } });
+    await db.automationRun.update({ where: { id: admitted.run.id }, data: {
+        state: 'failed', errorCode: 'provider_unavailable', finishedAt: new Date(),
+    } });
+    let reconcileReads = 0;
+    let createCalls = 0;
+    const fakeRailwayFetch = vi.fn<typeof fetch>(async (url, init) => {
+        expect(String(url)).toBe('https://backboard.railway.com/graphql/v2');
+        const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as { query?: string };
+        if (body.query?.includes('sandboxCreate')) {
+            createCalls++;
+            throw new Error('Unexpected sandboxCreate during orphan reconciliation');
+        }
+        expect(body.query).toContain('sandbox(');
+        reconcileReads++;
+        return Response.json({ data: { sandbox: null } });
+    });
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeRailwayFetch, onError });
+    try {
+        await worker.settled();
+        expect(onError).not.toHaveBeenCalled();
+        expect(createCalls).toBe(0);
+        expect(reconcileReads).toBe(1);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: storedRow.id } }))
+            .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled',
+                desired: 'delete', desiredWhen: 'now' });
+        worker.wake();
+        await worker.settled();
+        expect(reconcileReads).toBe(1);
+    } finally { await worker.stop(); }
 });

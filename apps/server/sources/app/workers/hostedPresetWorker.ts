@@ -7,8 +7,10 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { ManagedMachineError, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, projectManagedMachine, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
 import { destroyHostedPresetMachine } from '@/app/machines/managed/hostedMachineCleanup';
+import { AcquireResultV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
@@ -25,6 +27,7 @@ import {
 } from '@/app/machines/managed/hostedPresetController';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { MachineProvisionerPowerResultV1Schema, MachineProvisionerRenewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
@@ -46,13 +49,18 @@ const hostedLifecyclePageSize = 32;
 
 function readHostedLifecyclePage(homeId: string, after?: string, machineId?: string) {
     return db.managedMachine.findMany({
-        where: { homeId, presetId: { not: null }, controllerMachineId: null,
-            creationState: 'active', archivedAt: null, allocation: 'bound', desired: 'start',
+        where: { homeId, presetId: { not: null }, controllerMachineId: null, controllerInstallationId: null,
+            creationState: 'active', archivedAt: null, allocation: 'bound',
+            OR: [
+                { desired: 'start' },
+                { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
+                { desired: 'delete', desiredWhen: 'now' },
+            ],
             enrolledMachineId: machineId ?? { not: null }, ...(after ? { id: { gt: after } } : {}) },
         orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
             launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
-            enrolledMachineId: true, observation: true,
+            enrolledMachineId: true, desired: true, intentRevision: true,
             enrolledMachine: { select: { active: true, lastActiveAt: true,
                 managedActivityKind: true, managedActivityIdleSince: true } } },
     });
@@ -100,7 +108,64 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     return 'stopped';
 }
 
-/** Reap only a reported allocation whose admission has ended without enrolling a guest. */
+/** Reconcile an unresolved acquisition after its Run ends without acquiring again. */
+async function reconcileMayExistHostedPresetOrphan(
+    row: StoredManagedMachine,
+    io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>,
+): Promise<boolean> {
+    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
+    const parsed = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
+    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+    const machine = projectManagedMachine(row);
+    if (!parsed.success || parsed.data.t !== 'plain' || !ref.success || ref.data.resourceRevision === undefined
+        || !isManagedOpaquePresetMachineV1(machine)) return false;
+    const opened = parsed.data.v;
+    const launch = opened.launch;
+    if (!launch || !isJsonObject(launch.choices)) return false;
+    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
+        pluginId: launch.provider.pluginId, localId: launch.provider.localId,
+        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
+    });
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+        signal: io.signal, fetch: io.fetch, ...policy,
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+    });
+    if (!provisioner.reconciliation?.action) return false;
+    const lookup = opened.nativeResult?.kind === 'pending'
+        ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
+        : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
+    const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
+    if (result.kind === 'unknown') return false;
+    const normalizedOpened = { ...opened, launch: { ...launch, provider: {
+        pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+    } } };
+    const normalizedContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened });
+    const prepared = prepareManagedOpaquePresetReportV1({
+        machine, content: normalizedContent, recipients, opened: normalizedOpened,
+        accountId: row.custodianAccountId, randomBytes, nativeResult: result,
+    });
+    if (!prepared) throw new ManagedMachineError('invalid_request');
+    const reported = await reportManagedAcquire({
+        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
+        expectedIntentRevision: row.intentRevision, presetContent: prepared.content,
+        result: projectManagedOpaquePresetAcquireResultV1(result),
+    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(content) });
+    if (result.kind === 'pending') return false;
+    if (result.kind === 'rejected') {
+        await cancelManagedCreation({
+            actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
+        }, { admittedCreationRecovery: true });
+        return true;
+    }
+    const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
+    if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
+    return await destroyHostedPresetMachine(bound, io);
+}
+
+/** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. */
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch;
 }>, onError: (error: unknown) => void): Promise<boolean> {
@@ -109,7 +174,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
     do {
         const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
             where: { homeId: input.homeId, controllerMachineId: null, controllerInstallationId: null,
-                presetId: { not: null }, archivedAt: null, allocation: 'bound', enrolledMachineId: null,
+                presetId: { not: null }, archivedAt: null, allocation: { in: ['bound', 'may-exist'] }, enrolledMachineId: null,
                 ...(input.managedId ? { id: input.managedId } : after ? { id: { gt: after } } : {}) },
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
@@ -122,7 +187,10 @@ async function reapHostedPresetOrphans(input: Readonly<{
         await Promise.all(rows.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
             try {
-                if (!await destroyHostedPresetMachine(row, input)) retry = true;
+                const reaped = row.allocation === 'may-exist'
+                    ? await reconcileMayExistHostedPresetOrphan(row, input)
+                    : await destroyHostedPresetMachine(row, input);
+                if (!reaped) retry = true;
             } catch (error) {
                 onError(error);
                 retry = true;
@@ -159,9 +227,22 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
                         ? { kind: machine.managedActivityKind } : null;
-                const decision = decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
-                    active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
-                    activity, retention, presenceTimeoutMs });
+                const decision = row.desired === 'delete' ? { kind: 'delete' as const }
+                    : decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
+                        active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
+                        activity, retention, presenceTimeoutMs });
+                if (decision.kind === 'delete') {
+                    const current = await db.managedMachine.findUnique({
+                        where: { id: row.id, intentRevision: row.intentRevision, allocation: 'bound', archivedAt: null },
+                    });
+                    if (current && !await destroyHostedPresetMachine(current, input)) consider(now + input.retryDelayMs);
+                    input.nextRenewAt.delete(row.id);
+                    return;
+                }
+                if (row.desired === 'stop') {
+                    if (decision.kind === 'retain') consider(decision.nextAt);
+                    return;
+                }
                 if (decision.kind === 'stop') {
                     await runHostedLifecycleNativeEffect({ row, effect: 'stop',
                         signal: input.signal, fetch: input.fetch });
@@ -378,8 +459,9 @@ export function startHostedPresetWorker(options: Readonly<{
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
                         now: new Date(),
                     }));
-                    if (failed.changed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
-                        signal: controller.signal, fetch: options.fetch ?? fetch }, onError)) {
+                    if (failed.changed && managedId && (error instanceof HostedPresetRecoveryExhausted
+                        || await reapHostedPresetOrphans({ homeId, managedId,
+                            signal: controller.signal, fetch: options.fetch ?? fetch }, onError))) {
                         retryPending = true;
                         scheduleRecovery();
                     }
