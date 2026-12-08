@@ -1002,13 +1002,17 @@ export function createAccountServerActionDeps(input: Readonly<{
             if (!result.ok) throw result.error;
             if (!result.value) return undefined;
             const { storage, settings, parsedSettings, profile } = result.value;
-            const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
+            const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
+            const [{ readCliUsageQuota }, { createCliConnectedServiceQuotaAccountRead }, { createProviderAccountUsageHistoryWitnessReader }] = await Promise.all([
+              import('@/usage/readCliUsageQuota'), import('@/session/actions/connectedServiceActionDeps'),
+              import('@/daemon/connectedServices/accountUsage/readQuota'),
+            ]);
             // Every quota child shares the Account inputs admitted for this invocation.
             // Signed children carry their own exact Home proofs for quota effects.
-            const quotaAccountRead = (await import('@/session/actions/connectedServiceActionDeps')).createCliConnectedServiceQuotaAccountRead({
+            const quotaAccountRead = createCliConnectedServiceQuotaAccountRead({
               credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
+              ...(signed ? {} : { readHistoryWitness: createProviderAccountUsageHistoryWitnessReader() }),
             });
-            const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
             return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
               readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
               readQuotaHeads: async refs => {

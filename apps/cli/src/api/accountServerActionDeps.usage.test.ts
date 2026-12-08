@@ -1674,6 +1674,8 @@ describe('CLI and MCP personal usage Account transport', () => {
     let noUsageObserved = false;
     let pagedHistory = true;
     let rangeHistoryReads = 0;
+    let pendingWitnessReads = 0;
+    let includePendingWitness = false;
     let quotaBatchAvailable = false;
     const quotaHeadReads = { batch: 0, source: 0, record: 0 };
     const cursor = { id: 'history', observedAtMs: 150 };
@@ -1766,6 +1768,11 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.get('/v4/connect/qualified/provider-account-usage/history', async (request, reply) => {
       if (ownershipRefusal === 'history') return reply.code(409).send({ error: 'ownership_unproven' });
       const requested = QualifiedProviderAccountUsageHistoryRequestV4Schema.parse(JSON.parse(z.object({ query: z.string() }).parse(request.query).query));
+      if ('witness' in requested) {
+        pendingWitnessReads++;
+        expect(requested).toEqual({ recordId: snapshot.recordId, witness: cursor });
+        return { entries: [{ id: cursor.id, observedAtMs: cursor.observedAtMs, record }], nextCursor: null };
+      }
       if (!('history' in requested)) throw new Error('Expected a range history read');
       rangeHistoryReads += 1;
       if (requested.history.cursor) {
@@ -1779,7 +1786,12 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(requested).toEqual({ recordId: snapshot.recordId, history: expectedHistoryRequest });
       return { entries: [{ id: 'history', observedAtMs: 150, record }], nextCursor: pagedHistory ? cursor : null };
     });
-    app.post('/v2/pending/reset-starts/read', async () => ({ entries: [] }));
+    app.post('/v2/pending/reset-starts/read', async () => {
+      return { entries: includePendingWitness ? ['pending-a', 'pending-b'].map(localId => ({
+        sessionId: 'session', localId, authorityCurrent: true,
+        reset: { source, recordId: snapshot.recordId, meterId: snapshot.meters[0]!.meterId, witness: cursor },
+      })) : [] };
+    });
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
     const credentials = { token: 'owner-token', encryption: null };
     const executor = createActionExecutor({
@@ -1894,18 +1906,29 @@ describe('CLI and MCP personal usage Account transport', () => {
     // A head-only sibling neither suppresses the later full clause nor widens
     // its history range (the real HTTP route above requires exactly 100–200).
     const beforeMixed = { ...quotaAccountReads };
+    includePendingWitness = true;
     const mixed = await executor.execute('usage.query', { queries: [
       normalizeUsageQuery({ ...query, period: { startMs: 0, endMs: 300 }, includeQuotaHistory: false }), query,
     ] }, { surface: 'cli', serverId: 'home' });
     expect(mixed.ok).toBe(true);
-    expect(UsageQueryBatchResultSchema.parse(mixed.ok ? mixed.result : undefined).results
-      .find(result => result.key === slice.key)?.quota).toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
+    const mixedRows = UsageQueryBatchResultSchema.parse(mixed.ok ? mixed.result : undefined).results;
+    expect(mixedRows.find(result => result.key === slice.key)?.quota)
+      .toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
+    for (const row of mixedRows) {
+      expect(row.quota?.[0]?.waitingWork).toMatchObject({ status: 'available', entries: [
+        { localId: 'pending-a' }, { localId: 'pending-b' },
+      ] });
+    }
+    expect.soft(pendingWitnessReads).toBe(1);
     expect(rangeHistoryReads).toBe(beforeHead + 2);
     expect.soft(quotaAccountReads.settings - beforeMixed.settings).toBe(1);
     // Settings and Coach share the query's admission. Price disclosure checks currentness.
     expect.soft(quotaAccountReads.currentness - beforeMixed.currentness).toBe(2);
     expect.soft(quotaAccountReads.presentation - beforeMixed.presentation).toBe(1);
     expect.soft(quotaAccountReads.acknowledgements - beforeMixed.acknowledgements).toBe(1);
+    expect((await read(normalizeUsageQuery({ ...query, includeQuotaHistory: false }))).quota?.[0]?.waitingWork?.status).toBe('available');
+    expect.soft(pendingWitnessReads).toBe(2);
+    includePendingWitness = false;
     // Named All has an open accounting start; quota history still spans all
     // retained observations through its existing numeric range contract.
     try {

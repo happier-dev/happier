@@ -46,11 +46,13 @@ export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
   settings: ReturnType<typeof accountSettingsParse>;
   signal?: AbortSignal;
+  readHistoryWitness?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readHistoryWitness'];
 }>) {
   let admittedCatalog: Promise<ConnectedMetadataCatalogV1> | undefined;
   return {
     mode: input.storage.mode,
     targets: input.settings.usagePacingTargetsV1,
+    readHistoryWitness: input.readHistoryWitness,
     async readEnteredMonthlyPrice(ref: QualifiedConnectedAccountRef,
       boundary: Readonly<{ assertCurrent(): Promise<void>; authorizeRequest: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null }>) {
       await boundary.assertCurrent();
@@ -473,6 +475,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
           return await readProviderAccountUsageQuotaV4(input, {
             credentials: params.credentials, accountMode: admitted.mode,
             ...(params.quotaHead ? { head: params.quotaHead } : {}),
+            readHistoryWitness: admitted.readHistoryWitness,
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
             targets: admitted.targets,
             readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),

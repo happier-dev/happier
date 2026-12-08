@@ -31,6 +31,7 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   head?: QualifiedProviderAccountUsageHeadV4;
   /** Reset admission needs B evidence, without an Account-wide Pending read. */
   includePendingWork?: boolean;
+  readHistoryWitness?: typeof readProviderAccountUsageHistoryWitnessV4;
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
   authorizePendingReadRequest?: (request: Readonly<{ method: 'POST'; path: string; body: PendingResetStartsReadInputV1 }>) => Readonly<Record<string, string>> | null;
 }>;
@@ -127,17 +128,11 @@ async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnTyp
   }
   await options.assertCurrent?.();
   const pending = pendingRead.value;
-  const witnessReads = new Map<string, ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>>();
+  const readWitness = options.readHistoryWitness ?? createProviderAccountUsageHistoryWitnessReader();
   const witnessedEntries = await Promise.all(pending.entries.map(async entry => {
     if (!entry.authorityCurrent) return { entry, witness: null };
     const { recordId, witness } = entry.reset;
-    const key = JSON.stringify([recordId, witness.id, witness.observedAtMs]);
-    let read = witnessReads.get(key);
-    if (!read) {
-      read = readProviderAccountUsageHistoryWitnessV4({ recordId, witness }, options);
-      witnessReads.set(key, read);
-    }
-    return { entry, witness: await read };
+    return { entry, witness: await readWitness({ recordId, witness }, options) };
   }));
   await options.assertCurrent?.();
   // One post-read instant qualifies waiting work and pace; explicit as-of time
@@ -149,6 +144,21 @@ async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnTyp
     readiness: evaluatePendingResetStartReadinessV1({ reset: entry.reset, witness, current, nowMs, authorityCurrent: entry.authorityCurrent }),
   }));
   return finish({ status: 'available', entries, ...(pending.unboundEntries ? { unboundEntries: pending.unboundEntries } : {}) }, nowMs);
+}
+
+/** Share exact evidence within one already admitted Account operation. */
+export function createProviderAccountUsageHistoryWitnessReader(): typeof readProviderAccountUsageHistoryWitnessV4 {
+  const reads = new Map<string, ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>>();
+  return (input, options) => {
+    const { recordId, witness } = input;
+    const key = JSON.stringify([recordId, witness.id, witness.observedAtMs]);
+    let read = reads.get(key);
+    if (!read) {
+      read = readProviderAccountUsageHistoryWitnessV4(input, options);
+      reads.set(key, read);
+    }
+    return read;
+  };
 }
 
 export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>, options: ProviderAccountUsageReadOptions) {
