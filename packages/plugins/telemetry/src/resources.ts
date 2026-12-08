@@ -69,13 +69,18 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
         ...await admit({ serverId: input.serverId, environmentId }), environmentId, partition: telemetryPartition(environmentId),
     })));
     context.signal.throwIfAborted();
-    const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal,
-        services: { storage: { daemon: { ...context.daemonStorage, database: databaseService } } } });
+    const hasMetrics = admitted.some(row => row.capabilities?.metrics === true);
+    const lease = hasMetrics
+        ? await localCaptureBackground.acquireRuntime({ signal: context.signal,
+            services: { storage: { daemon: { ...context.daemonStorage, database: databaseService } } } })
+        : null;
     let invalidate: Parameters<PluginDynamicResourceRuntime['observe']>[0] | undefined;
     let snapshot: readonly ServiceColumnItem[] = [];
-    const stop = subscribe(admitted.map(({ partition }) => partition), partitions => {
-        invalidate?.(partitions.map(partition => ({ partition, purpose: serviceColumnPurpose })));
-    }, { kinds: ['metric', 'span'] });
+    const stop = hasMetrics
+        ? subscribe(admitted.filter(row => row.capabilities?.metrics === true).map(({ partition }) => partition), partitions => {
+            invalidate?.(partitions.map(partition => ({ partition, purpose: serviceColumnPurpose })));
+        }, { kinds: ['metric', 'span'] })
+        : undefined;
     return {
         async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
             invocation.signal.throwIfAborted();
@@ -87,7 +92,7 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
             const items = await Promise.all(admitted.map(async (row, index) => {
                 const current = snapshot[index];
                 if (current && changed && !changed.has(row.partition)) return current;
-                return projectServiceColumnItem(await readTelemetryEnvironmentMetrics(lease.runtime, selection, row, until));
+                return projectServiceColumnItem(await readTelemetryEnvironmentMetrics(lease?.runtime ?? null, selection, row, until));
             }));
             invocation.signal.throwIfAborted();
             snapshot = items;
@@ -99,8 +104,8 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
         },
         async dispose() {
             invalidate = undefined;
-            stop();
-            await lease.release();
+            stop?.();
+            await lease?.release();
         },
     };
 }
@@ -113,13 +118,14 @@ async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exc
     const read = (actionId: database.DatabaseActionIdV1, input: JsonValue) => readResourceAction(context, {
         pluginId: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(actionId),
     }, input, signal);
+    // Each registered capture Action validates its output against its canonical resultSchema.
     switch (demand.view) {
-        case 'costs': return { view: demand.view, result: database.DatabaseCaptureCostsReadResultV1Schema.parse(await read(database.TELEMETRY_COSTS_READ_ACTION_ID_V1, input)) };
-        case 'status': return { view: demand.view, result: database.DatabaseCaptureStatusResultV1Schema.parse(await read(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input)) };
-        case 'queries': return { view: demand.view, result: database.DatabaseCaptureQueriesListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input)) };
-        case 'traces': return { view: demand.view, result: database.DatabaseCaptureTracesListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input)) };
-        case 'logs': return { view: demand.view, result: database.DatabaseCaptureLogsListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, input)) };
-        case 'endpoints': return { view: demand.view, result: database.DatabaseCaptureEndpointsListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, input)) };
+        case 'costs': return { view: demand.view, result: await read(database.TELEMETRY_COSTS_READ_ACTION_ID_V1, input) as database.DatabaseCaptureCostsReadResultV1 };
+        case 'status': return { view: demand.view, result: await read(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input) as database.DatabaseCaptureStatusResultV1 };
+        case 'queries': return { view: demand.view, result: await read(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input) as database.DatabaseCaptureQueriesListResultV1 };
+        case 'traces': return { view: demand.view, result: await read(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input) as database.DatabaseCaptureTracesListResultV1 };
+        case 'logs': return { view: demand.view, result: await read(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, input) as database.DatabaseCaptureLogsListResultV1 };
+        case 'endpoints': return { view: demand.view, result: await read(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, input) as database.DatabaseCaptureEndpointsListResultV1 };
     }
 }
 

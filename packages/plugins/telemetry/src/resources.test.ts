@@ -733,4 +733,83 @@ describe('capture demanded Resource through real public Actions', () => {
             lifetime.abort(); await lease.release(); fixture.close();
         }
     });
+
+    it('skips SQLite runtime acquisition for Services column when all admitted environments have metrics disabled', async () => {
+        const databaseOpens = vi.fn(async () => { throw new Error('SQLite runtime should not open when metrics are disabled'); });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        try {
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const options = createTestResourceInvocationContext({
+                daemonStorage: { database: databaseOpens } as unknown as NonNullable<PluginDynamicResourceInvocationOptionsV1['daemonStorage']>,
+                deploymentDatabases: {
+                    admitTelemetryRead: async ({ serverId, environmentId }) => ({
+                        environment: { serverId, environmentId, revision: 1 },
+                        collectorMachineId: 'collector',
+                        capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: false },
+                    }),
+                } as unknown as NonNullable<PluginDynamicResourceInvocationOptionsV1['deploymentDatabases']>,
+                context: {
+                    kind: 'surface', mountInstanceKey: 'services-disabled',
+                    launchInput: { entity: 'service', serverId: 'home', environmentIds: ['env-a', 'env-b'], includeTrend: false },
+                },
+            });
+            const producer = await resource.createProducer(options);
+            try {
+                const raw = await producer.read(options);
+                const snapshot = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(raw)));
+                expect(snapshot.items.map(item => item.environmentId)).toEqual(['env-a', 'env-b']);
+                expect(snapshot.items.every(item => item.value === null)).toBe(true);
+                expect(databaseOpens).toHaveBeenCalledTimes(0);
+            } finally {
+                await producer.dispose();
+            }
+        } finally {
+            await host.dispose();
+        }
+    });
+
+    it('does not re-parse finite capture snapshot pages already validated by the registered Action', async () => {
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: source.machineId, installationId: 'installation' } };
+        let enabledReads = 0;
+        const statusResult = {
+            ok: true as const,
+            source,
+            active: false,
+            coverage: { lostObservations: 0, reason: null },
+        };
+        Object.defineProperty(statusResult, 'enabled', {
+            enumerable: true,
+            get() {
+                enabledReads += 1;
+                return true;
+            },
+        });
+        try {
+            const options = createTestResourceInvocationContext({
+                ...caller,
+                context: {
+                    kind: 'surface', mountInstanceKey: 'worktree-status-finite',
+                    launchInput: { view: 'status', input: { source } },
+                },
+                async readAction() {
+                    return { ok: true, result: statusResult };
+                },
+            });
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const producer = await resource.createProducer(options);
+            try {
+                const raw = await producer.read(options);
+                expect(JSON.parse(String(raw))).toMatchObject({ view: 'status', result: { ok: true, enabled: true } });
+                // JSON.stringify reads each field once; a redundant schema.parse() doubles every field read.
+                expect(enabledReads).toBe(1);
+            } finally {
+                await producer.dispose();
+            }
+        } finally {
+            await host.dispose();
+        }
+    });
 });

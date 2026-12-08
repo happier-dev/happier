@@ -74,7 +74,12 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             const retained = summaries.length > 0 || (databaseMember !== undefined && await store.hasRetainedTrace(worktree, traceId));
             const { spans: visibleSpans, queries } = evidence(summaries);
             // Unattributed request ancestry can correlate the selected queries. It never enters the result.
-            const spans = databaseMember && queries.length ? await store.requestSpans(worktree, traceId, pageSize) : visibleSpans;
+            const needRequestSpans = Boolean(databaseMember && queries.length);
+            const needWireKeys = Boolean(input.includeWorktreeRepetitions && queries.some(query => query.source === 'wire'));
+            const [spans, wireMemberKeys] = await Promise.all([
+                needRequestSpans ? store.requestSpans(worktree, traceId, pageSize) : Promise.resolve(visibleSpans),
+                needWireKeys ? store.traceDatabaseMemberKeys(worktree, traceId, 'wire') : Promise.resolve(undefined),
+            ]);
             const spanObservations = new Map<string, string>();
             const slowChildSpans: CaptureSummary[] = [];
             for (const summary of summaries) {
@@ -90,8 +95,8 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
                 spanObservationId: log.spanId ? spanObservations.get(log.spanId) ?? null : null,
             }));
             const worktreeRepetitions = input.includeWorktreeRepetitions
-                ? queries.some(query => query.source === 'wire')
-                    ? analyzeWorktreeQueryRepetitions(spans, queries, await store.traceDatabaseMemberKeys(worktree, traceId, 'wire'))
+                ? wireMemberKeys
+                    ? analyzeWorktreeQueryRepetitions(spans, queries, wireMemberKeys)
                     : []
                 : undefined;
             return { worktree: input.worktree, traceId: input.traceId, retained, summaries, repeatedQueries: analyzeRequestQueries(spans, queries),

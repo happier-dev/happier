@@ -391,4 +391,35 @@ describe('published selected key-flow reads', () => {
             finally { await host.dispose(); await lease.release(); fixture.close(); }
         }
     });
+
+    it('skips SQLite runtime acquisition and endpoint discovery when metrics capability is disabled', async () => {
+        const databaseOpens = vi.fn(async () => { throw new Error('runtime should not be acquired when metrics are disabled'); });
+        const host = await createPluginTestkit({
+            manifest: DATABASE_CAPTURE_PLUGIN.manifest,
+            module: DATABASE_CAPTURE_PLUGIN,
+            services: {
+                storage: { daemon: { database: databaseOpens } } as unknown as PluginServices['storage'],
+                deploymentDatabases: {
+                    admitTelemetryRead: async ({ serverId, environmentId }) => ({
+                        environment: { serverId, environmentId, revision: 1 },
+                        collectorMachineId: 'collector',
+                        capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: false },
+                    }),
+                } as unknown as PluginServices['deploymentDatabases'],
+            },
+        });
+        try {
+            const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                serverId: 'home', environmentId: 'env', since: 1000, until: 2000,
+                measure: { kind: 'http', statistic: 'p95' },
+            });
+            expect(result).toMatchObject({
+                result: { status: 'unknown', cause: { reason: 'metrics_disabled' } },
+                routes: [], trend: [],
+            });
+            expect(databaseOpens).toHaveBeenCalledTimes(0);
+        } finally {
+            await host.dispose();
+        }
+    });
 });

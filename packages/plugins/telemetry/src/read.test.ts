@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { createCaptureReader, observedEndpointErrorRate } from './read.js';
 import { captureMigrations, createCaptureStore, type CaptureEvent } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
@@ -225,6 +226,52 @@ describe('selected capture reads through SQLite', () => {
             const shadow = await reader.endpoints({ worktree, since: 10, limit: 1, pageSize: 2, before: { serviceName: 'api', method: 'GET', route: '/widgets/:id' } });
             expect(shadow).toEqual([expect.objectContaining({ route: '/zz-shadow', databaseTimeMs: 0 })]);
             expect([...expected.values()]).toEqual([2, 26]);
+        } finally { f.close(); }
+    });
+
+    it('starts traceDatabaseMemberKeys concurrently while requestSpans is in flight', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const store = createCaptureStore(f.db, () => {});
+            const target = {
+                kind: 'worktree' as const,
+                accountId: 'acc',
+                installationId: 'inst',
+                projectKey: 'proj',
+                workspace: { serverId: 'home', machineId: 'm1', workspaceId: 'ws1', rootPath: '/workspace' },
+                source: { kind: 'service' as const, serviceId: 'web', variable: 'DATABASE_URL' },
+            };
+            const targetKey = createCanonicalJsonSigningInput(target);
+            await store.write([
+                root('request-a', 'trace-a', 10),
+                { ...query('wire-a', 'a'), source: 'wire', spanId: 'wire-a', spanKind: null, databaseMemberKey: targetKey },
+                { ...query('wire-b', 'b'), source: 'wire', spanId: 'wire-b', spanKind: null, databaseMemberKey: targetKey },
+            ]);
+            let releaseSpans!: () => void;
+            const spansGate = new Promise<void>(resolve => { releaseSpans = resolve; });
+            let spansPending = false;
+            let overlapped = 0;
+            const instrumented: typeof store = {
+                ...store,
+                async requestSpans(...args) {
+                    spansPending = true;
+                    const value = await store.requestSpans(...args);
+                    await spansGate;
+                    spansPending = false;
+                    return value;
+                },
+                async traceDatabaseMemberKeys(...args) {
+                    if (spansPending) overlapped += 1;
+                    releaseSpans();
+                    return store.traceDatabaseMemberKeys(...args);
+                },
+            };
+            const trace = await createCaptureReader(instrumented).trace({
+                worktree, traceId: 'trace-a', databaseMember: target, pageSize: 10, includeWorktreeRepetitions: true,
+            });
+            expect(overlapped).toBe(1);
+            expect(trace.worktreeRepetitions).toHaveLength(1);
         } finally { f.close(); }
     });
 });

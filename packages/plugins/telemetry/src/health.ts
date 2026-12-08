@@ -361,6 +361,14 @@ export const telemetryHealthActions = {
                 throw new PluginError({ code: 'unsupported_action', message: 'Read App calls spend through the Account Usage query.' });
             }
             const measure = input.measure;
+            const disabled = keyFlowCapabilityDisabledReason(measure, admitted.capabilities);
+            if (disabled) {
+                const selected = { measurements: unknown(input, disabled), routes: [], trend: [] };
+                return projectTelemetryMetricsActionReadResultV1({
+                    result: evaluateKeyFlowWindow(selected, undefined, context.invokedAtMs, admitted.collectorMachineId),
+                    routes: [], trend: [],
+                });
+            }
             const lease = input.serviceName === undefined ? await localCaptureBackground.acquireRuntime(context) : undefined;
             try {
                 const availableRuntime = lease?.runtime ?? runtime;
@@ -370,8 +378,7 @@ export const telemetryHealthActions = {
                     worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until, limit: 1, route,
                 }))[0]?.serviceName : undefined;
                 const serviceName = input.serviceName ?? automaticService;
-                const reason = keyFlowCapabilityDisabledReason(measure, admitted.capabilities)
-                    ?? (!availableRuntime ? 'collector_unavailable' : !serviceName ? 'measurement_unavailable' : undefined);
+                const reason = !availableRuntime ? 'collector_unavailable' : !serviceName ? 'measurement_unavailable' : undefined;
                 const selected = reason ? { measurements: unknown(input, reason), routes: [], trend: [] }
                     : await readKeyFlowWindow(availableRuntime!, { ...input, serviceName, measure });
                 const evaluate = (measurement: KeyFlowMeasurements) => evaluateKeyFlow(
