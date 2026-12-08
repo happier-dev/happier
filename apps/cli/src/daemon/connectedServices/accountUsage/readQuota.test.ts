@@ -157,7 +157,9 @@ describe('qualified quota read', () => {
     });
     const pendingHttp = vi.spyOn(axios, 'post').mockImplementation(async () => {
       if (held === 'pending') await waitAtBoundary();
-      return { status: 200, data: { entries: [{ sessionId: 'session', localId: 'held', reset: { source, recordId: witness.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: 500 } }, authorityCurrent: true }] } };
+      return { status: 200, data: { entries: ['held', 'same-witness'].map(localId => ({
+        sessionId: 'session', localId, reset: { source, recordId: witness.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: 500 } }, authorityCurrent: true,
+      })) } };
     });
     const options = { credentials: { token: 'token', encryption: null }, accountMode: 'plain' as const };
     try {
@@ -168,10 +170,17 @@ describe('qualified quota read', () => {
       const result = await reading;
       expect(result.current).toEqual(current);
       expect(result.pace).toMatchObject([{ value: { status: 'unavailable', reason: 'stale' } }]);
-      expect(result.waitingWork).toMatchObject({ status: 'available', entries: [{ readiness: { status: 'waiting', reason: 'quota_stale' } }] });
+      expect(result.waitingWork).toMatchObject({ status: 'available', entries: [
+        { localId: 'held', readiness: { status: 'waiting', reason: 'quota_stale' } },
+        { localId: 'same-witness', readiness: { status: 'waiting', reason: 'quota_stale' } },
+      ] });
       const deterministic = await readProviderAccountUsageQuotaV4({ source }, { ...options, nowMs: 1250 });
       expect(deterministic.pace).toMatchObject([{ value: { status: 'available', pace: 2 } }]);
-      expect(deterministic.waitingWork).toMatchObject({ status: 'available', entries: [{ readiness: { status: 'ready' } }] });
+      expect(deterministic.waitingWork).toMatchObject({ status: 'available', entries: [
+        { localId: 'held', readiness: { status: 'ready' } },
+        { localId: 'same-witness', readiness: { status: 'ready' } },
+      ] });
+      expect(http.mock.calls.filter(([url]) => String(url).includes('/history'))).toHaveLength(2);
     } finally { release(); http.mockRestore(); pendingHttp.mockRestore(); clock.mockRestore(); }
   });
   it('distinguishes an unavailable requested history route from a successfully read empty history', async () => {

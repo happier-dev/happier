@@ -3560,7 +3560,7 @@ export class ConnectedServiceQuotasCoordinator {
   private async resolveQualifiedProfileForScalarQuotaPersistence(input: Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
-  }>): Promise<QualifiedConnectedAccountProfileV4> {
+  }>) {
     const runtime = this.qualifiedConnectedAccountRuntime;
     const service =
       resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput(
@@ -3581,7 +3581,11 @@ export class ConnectedServiceQuotasCoordinator {
     ) {
       throw new Error('Qualified provider-account usage persistence target is not current');
     }
-    return profile;
+    return {
+      ref: profile.ref,
+      credentialRevision: profile.credentialRevision,
+      configurationRevision: profile.configurationRevision,
+    };
   }
 
   /** Merge accepted Home observations through the usage store's recency owner; no provider or credential work. */

@@ -291,6 +291,19 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     sources,
     resolve: async (params) => await input.api.resolveSource(params),
   });
+  const resolveAccountIdentity = input.resolveCurrentProviderAccountIdentityForSource;
+  const identitiesByAccount = new Map<string, ReturnType<ProviderAccountUsageCurrentSourceIdentityResolver>>();
+  const resolveSourceIdentity: ProviderAccountUsageCurrentSourceIdentityResolver | undefined = resolveAccountIdentity
+    ? (source) => {
+        const key = qualifiedAccountKey(source.ref);
+        let identity = identitiesByAccount.get(key);
+        if (!identity) {
+          identity = resolveAccountIdentity(source);
+          identitiesByAccount.set(key, identity);
+        }
+        return identity;
+      }
+    : undefined;
   const stagingStore = createProviderAccountUsageStore();
   const hydration = await hydrateProviderAccountUsageStoreFromCurrentSources({
     sources,
@@ -304,7 +317,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     store: stagingStore,
     nowMs: input.nowMs,
     resolveUsageIdentity: input.resolveUsageIdentity,
-    resolveCurrentProviderAccountIdentityForSource: input.resolveCurrentProviderAccountIdentityForSource,
+    resolveCurrentProviderAccountIdentityForSource: resolveSourceIdentity,
   });
   const currentSources = await listCurrentSources({ accounts, api: input.api });
   if (!inventoriesMatch(sources, currentSources.sources)) {

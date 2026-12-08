@@ -126,9 +126,17 @@ async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnTyp
   }
   await options.assertCurrent?.();
   const pending = pendingRead.value;
+  const witnessReads = new Map<string, ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>>();
   const witnessedEntries = await Promise.all(pending.entries.map(async entry => {
-    const witness = entry.authorityCurrent ? await readProviderAccountUsageHistoryWitnessV4({ recordId: entry.reset.recordId, witness: entry.reset.witness }, options) : null;
-    return { entry, witness };
+    if (!entry.authorityCurrent) return { entry, witness: null };
+    const { recordId, witness } = entry.reset;
+    const key = JSON.stringify([recordId, witness.id, witness.observedAtMs]);
+    let read = witnessReads.get(key);
+    if (!read) {
+      read = readProviderAccountUsageHistoryWitnessV4({ recordId, witness }, options);
+      witnessReads.set(key, read);
+    }
+    return { entry, witness: await read };
   }));
   await options.assertCurrent?.();
   // One post-read instant qualifies waiting work and pace; explicit as-of time

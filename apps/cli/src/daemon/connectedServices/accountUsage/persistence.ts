@@ -1,6 +1,6 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema, type QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { AcquiredProviderAccountUsageSnapshot } from './acquiredSnapshot';
 import { ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -62,7 +62,7 @@ export function isProviderAccountUsageOwnershipRefusalCode(code: unknown): boole
 /** One publication owner for all key-holding CLI quota producers. A failed
  * summary leaves accepted detail intact for the next maintenance pass. */
 export async function persistProviderAccountUsageWithDaySummaries(input: Readonly<{
-  token: string; write: Parameters<typeof writeQualifiedProviderAccountUsageV4>[0]['write'];
+  token: string; write: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>;
   material?: AccountScopedCryptoMaterial; signal?: AbortSignal; nowMs: number;
   randomBytes?: (length: number) => Uint8Array;
   writer?: typeof writeQualifiedProviderAccountUsageV4;
@@ -75,7 +75,7 @@ export async function persistProviderAccountUsageWithDaySummaries(input: Readonl
     logger.warnLocalFile('Provider account usage source link skipped', { phase: 'source_link', reason: result.source.reason });
     throw new ProviderAccountUsageSourceLinkError(result.source.reason);
   }
-  const write = QualifiedProviderAccountUsageWriteV4Schema.parse(input.write);
+  const { write } = input;
   const nowMs = Math.max(input.nowMs, write.fetchedAt ?? 0);
   if (input.stageDaySummaries) {
     input.stageDaySummaries(write.recordId, nowMs);

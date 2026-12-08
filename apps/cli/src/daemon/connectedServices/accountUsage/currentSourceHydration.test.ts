@@ -250,7 +250,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     }
   });
 
-  it('hydrates owned sources in a mixed pool through both atomic passes', async () => {
+  it('hydrates both owned sources in a mixed pool with one credential identity read per account', async () => {
     const snapshot = createSnapshot();
     const accountSource: QualifiedConnectedServiceUsageSourceV4 = {
       ref: { service: qualifiedService, accountId: 'work' },
@@ -301,6 +301,9 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     }));
     const store = createProviderAccountUsageStore();
 
+    const resolveCurrentProviderAccountIdentityForSource = vi.fn(async () => ({
+      providerAccountId: 'acct-work', providerOrganizationId: null,
+    }));
     const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
       accounts: [{ service: qualifiedService, accountId: 'work' }],
       api: {
@@ -313,6 +316,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
       credentials: { token: 'token', encryption: null },
       store,
       nowMs: 1_001,
+      resolveCurrentProviderAccountIdentityForSource,
     });
 
     // Canonical source identity: the exact qualified contribution key the current
@@ -352,6 +356,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     expect(listGroups).toHaveBeenCalledTimes(2);
     expect(resolveSource).toHaveBeenCalledTimes(4);
     expect(readProviderAccountUsageRecord).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentProviderAccountIdentityForSource).toHaveBeenCalledTimes(1);
   });
 
   it('hydrates only the accounts the live quota path may read', async () => {

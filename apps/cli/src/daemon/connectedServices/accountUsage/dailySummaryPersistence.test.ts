@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { maintainProviderAccountUsageDaySummaries } from './dailySummaryPersistence';
 import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest, openProviderAccountUsageDaySummaryV1,
   sealProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -290,7 +291,7 @@ describe('key-holding quota summary maintenance', () => {
       expect(randomBytes).not.toHaveBeenCalled();
     } finally { get.mockRestore(); put.mockRestore(); }
   });
-  it('keeps an accepted detail write successful and reports summary failure without credentials or content', async () => {
+  it('parses a quota write once and keeps its acknowledged outcome when summary maintenance fails', async () => {
     const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
     const recordId = buildProviderAccountUsageRecordId(recordKey);
     const snapshot: ProviderAccountUsageSnapshotV1 = { v: 1, recordId, recordKey, providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'account' },
@@ -298,6 +299,7 @@ describe('key-holding quota summary maintenance', () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, source: { status: 'linked' } } });
     const get = vi.spyOn(axios, 'get').mockRejectedValue({ response: { status: 403, data: { error: 'denied' } } });
     const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const parse = vi.spyOn(QualifiedProviderAccountUsageWriteV4Schema, 'parse');
     try {
       const result = await persistProviderAccountUsageWithDaySummaries({ token: 'secret-token', nowMs: 200,
         daySummaryMaintenance: createProviderAccountUsageDaySummaryAdmission().maintain, write: {
@@ -307,9 +309,10 @@ describe('key-holding quota summary maintenance', () => {
       } });
       expect(result).toMatchObject({ success: true, dailySummary: { status: 'unavailable', reason: 'authority_unavailable' } });
       expect(post.mock.calls).toHaveLength(1);
+      expect(parse).toHaveBeenCalledTimes(1);
       expect(warning.mock.calls).toEqual([['Provider account usage daily summary maintenance unavailable',
         { phase: 'daily_summary', reason: 'authority_unavailable', writtenDays: 0 }]]);
-    } finally { post.mockRestore(); get.mockRestore(); warning.mockRestore(); }
+    } finally { post.mockRestore(); get.mockRestore(); warning.mockRestore(); parse.mockRestore(); }
   });
   it('retains an unreadable old day while summarizing later days that can be opened', async () => {
     const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };

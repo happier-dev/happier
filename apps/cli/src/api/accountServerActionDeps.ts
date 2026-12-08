@@ -634,9 +634,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           const result = await quotaAction({ actionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, input: request,
             context, ...(context.signal ? { signal: context.signal } : {}) });
           context.signal?.throwIfAborted();
+          if (typeof result === 'object' && result !== null && 'ok' in result) {
+            const refused = ActionExecuteFailureSchema.safeParse(result);
+            if (refused.success) return refused.data;
+          }
           const parsed = ConnectedServiceQuotaGetResultV1Schema.safeParse(result);
-          const refused = ActionExecuteFailureSchema.safeParse(result);
-          if (refused.success) return refused.data;
           return parsed.success ? parsed.data : failure('usage_quota_result_invalid');
         } catch (error) {
           if (context.signal?.aborted || axios.isCancel(error)) return failure('cancelled');
