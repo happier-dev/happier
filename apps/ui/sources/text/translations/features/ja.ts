@@ -8625,6 +8625,7 @@ const ja: typeof en = {
         refused: {
             invalidValues: 'この Home はこれらの上限を受け付けませんでした。何も適用されていません。値を確認して、もう一度確認してください。',
             invalidDate: 'その日は UTC ですでに始まっています。もっと後の日を選んでください。',
+            loweringNotice: 'Cloud プランの上限を引き下げるには、30 日以上先の日付を選んでください。',
         },
         locked: {
             title: 'これらの上限はデプロイで設定されています',

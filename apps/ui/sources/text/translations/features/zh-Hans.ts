@@ -8565,6 +8565,7 @@ const zhHans: typeof en = {
         refused: {
             invalidValues: '此 Home 未接受这些限额。未应用任何更改；请检查数值后重新检查。',
             invalidDate: '这一天在 UTC 已经开始。请选择更晚的日期。',
+            loweringNotice: '要降低 Cloud 套餐的限额，请选择至少 30 天后的日期。',
         },
         locked: {
             title: '这些限额由你的部署设置',

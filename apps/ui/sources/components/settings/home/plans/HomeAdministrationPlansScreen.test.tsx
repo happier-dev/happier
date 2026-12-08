@@ -622,6 +622,23 @@ describe('HomeAdministrationPlansScreen', () => {
     await sheet.unmount();
   });
 
+  it('keeps the review open to schedule a reduction after the Home requires notice', async () => {
+    const home = await addHome();
+    harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture({ overrides: OVERRIDES }) });
+    harness.answer(home, PREVIEW_PATH, { body: COUNTED });
+    harness.answer(home, APPLY_PATH, { status: 400, body: { error: 'plan_lowering_notice_required' } });
+    const screen = await renderLoaded(home);
+    await type(screen, PRO_MONITORS, '20');
+
+    const { sheet, onClose, primary } = await openReview(screen);
+    await waitForHomeGovernance(() => expect(ids(sheet)).toContain('home-plans-review-reach:pro'));
+    await primary();
+    await waitForHomeGovernance(() => expect(textOf(sheet, 'home-plans-review-message'))
+      .toBe('homeGovernance.plansEditor.refused.loweringNotice'));
+    expect(onClose).not.toHaveBeenCalled();
+    await sheet.unmount();
+  });
+
   it('says the deployment fixes the limits, with only Close, when the Home refuses Apply for that reason', async () => {
     const home = await addHome();
     harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture({ overrides: OVERRIDES }) });

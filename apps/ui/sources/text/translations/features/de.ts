@@ -8680,6 +8680,7 @@ const de: typeof en = {
         refused: {
             invalidValues: 'Dieses Home hat diese Limits nicht angenommen. Nichts wurde angewendet; prüfe die Werte und prüfe erneut.',
             invalidDate: 'Dieser Tag hat in UTC bereits begonnen. Wähle einen späteren.',
+            loweringNotice: 'Wähle ein Datum, das mindestens 30 Tage in der Zukunft liegt, um die Limits des Cloud-Tarifs zu senken.',
         },
         locked: {
             title: 'Diese Limits werden von deinem Deployment festgelegt',

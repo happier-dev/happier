@@ -8565,6 +8565,7 @@ const zhHant: typeof en = {
         refused: {
             invalidValues: '此 Home 未接受這些限額。未套用任何變更；請檢查數值後重新檢查。',
             invalidDate: '這一天在 UTC 已經開始。請選擇更晚的日期。',
+            loweringNotice: '若要降低 Cloud 方案的上限，請選擇至少 30 天後的日期。',
         },
         locked: {
             title: '這些限額由你的部署設定',

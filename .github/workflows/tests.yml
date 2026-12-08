@@ -429,6 +429,11 @@ jobs:
         # Protocol's build runs this generator first; run it independently so a
         # compiler failure in an earlier package cannot remove it from unit suites.
         run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+      - name: Refuse Cloud plan catalog reductions
+        if: steps.baseline.outputs.base_sha != ''
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+        run: node --import tsx scripts/ci/checkCloudPlanCatalogReductions.mts "$BASE_SHA"
       - name: Build workspace packages for the compiler and artifact gates
         id: workspace-build
         # A package compiler error fails gate-compiler and gate-build-artifacts

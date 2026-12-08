@@ -100,6 +100,18 @@ describe("startServer DB provider selection", () => {
         })).rejects.toThrow("voice_provider_dollar_cap_required");
     });
 
+    it("refuses Cloud billing startup when a configured provider has no product mapping", async () => {
+        await expect(startServerHarness.start("full", {
+            SERVER_ROLE: "api",
+            HAPPIER_DB_PROVIDER: "postgres",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            HAPPIER_PLANS__PROVIDER_PRODUCTS: undefined,
+            POLAR_ACCESS_TOKEN: "fixture-token",
+            POLAR_WEBHOOK_SECRET: "fixture-webhook",
+        })).rejects.toMatchObject({ code: "cloud_provider_products_missing" });
+        expect(initializeServerIdentityCache).not.toHaveBeenCalled();
+    });
+
     it("opens the API without reading or converting any historical turn pages", async () => {
         await startServerHarness.start("full", {
             SERVER_ROLE: "api",

@@ -8669,6 +8669,7 @@ const ca: typeof en = {
         refused: {
             invalidValues: 'Aquest Home no ha acceptat aquests límits. No s’ha aplicat res; comprova els valors i torna a revisar.',
             invalidDate: 'Aquest dia ja ha començat en UTC. Tria’n un de posterior.',
+            loweringNotice: 'Tria una data d’aquí a 30 dies com a mínim per reduir els límits dels plans Cloud.',
         },
         locked: {
             title: 'Aquests límits els fixa el teu desplegament',

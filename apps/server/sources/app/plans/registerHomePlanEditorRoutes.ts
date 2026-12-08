@@ -61,14 +61,14 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
             });
             if (authorization.status === 'rejected') return { status: 'forbidden' as const };
             const read = readPlanEditorState(env, now);
-            if (!read.ok) return { status: 'invalid' as const };
+            if (!read.ok) return { status: 'invalid' as const, error: 'invalid_plan_change' };
             const prepared = preparePlanEditorChange(read.state, request.body, now);
-            if (!prepared.ok) return { status: 'invalid' as const };
+            if (!prepared.ok) return { status: 'invalid' as const, error: prepared.error };
             const impact = await previewPlanConfigImpactInTx(tx, { env, candidate: prepared.candidate, now });
             return { status: 'ok' as const, candidate: prepared.candidate, impact };
         });
         if (result.status === 'forbidden') return reply.code(403).send({ error: 'home_governance_forbidden' });
-        if (result.status === 'invalid') return reply.code(400).send({ error: 'invalid_plan_change' });
+        if (result.status === 'invalid') return reply.code(400).send({ error: result.error });
         return reply.send({ candidate: result.candidate, impact: result.impact });
     });
 

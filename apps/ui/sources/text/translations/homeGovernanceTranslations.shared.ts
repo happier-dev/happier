@@ -945,6 +945,7 @@ export const en = {
         refused: {
             invalidValues: 'This Home didn’t accept these limits. Nothing was applied; check the values and review again.',
             invalidDate: 'That day has already started in UTC. Pick a later one.',
+            loweringNotice: 'Choose a date at least 30 days from now to lower Cloud plan limits.',
         },
         locked: {
             title: 'These limits are set by your deployment',

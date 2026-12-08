@@ -69,6 +69,8 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_plan_limit',
   /** A scheduled Plans change must start in the future. */
   'invalid_effective_at',
+  /** A Cloud plan reduction must be scheduled at least 30 days ahead. */
+  'plan_lowering_notice_required',
   /** The target Account is not active and cannot receive this authority. */
   'home_account_inactive',
   /** Replacement would collide with an existing membership of the same Team. */
@@ -162,6 +164,7 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'invalid_plan_field':
     case 'invalid_plan_limit':
     case 'invalid_effective_at':
+    case 'plan_lowering_notice_required':
       return 400;
     case 'home_governance_forbidden':
     case 'home_claim_refused':

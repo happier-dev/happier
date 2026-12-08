@@ -8676,6 +8676,7 @@ const it: typeof en = {
         refused: {
             invalidValues: 'Questo Home non ha accettato questi limiti. Non è stato applicato nulla; controlla i valori e rivedi di nuovo.',
             invalidDate: 'Quel giorno è già iniziato in UTC. Scegline uno successivo.',
+            loweringNotice: 'Scegli una data tra almeno 30 giorni per ridurre i limiti del piano Cloud.',
         },
         locked: {
             title: 'Questi limiti sono fissati dal tuo deployment',

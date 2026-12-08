@@ -8663,6 +8663,7 @@ const pt: typeof en = {
         refused: {
             invalidValues: 'Este Home não aceitou estes limites. Nada foi aplicado; verifique os valores e reveja de novo.',
             invalidDate: 'Esse dia já começou em UTC. Escolha um posterior.',
+            loweringNotice: 'Escolha uma data com pelo menos 30 dias de antecedência para reduzir os limites do plano Cloud.',
         },
         locked: {
             title: 'Estes limites são definidos pela sua implementação',

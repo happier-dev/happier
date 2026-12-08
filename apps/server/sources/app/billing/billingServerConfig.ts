@@ -6,6 +6,10 @@ const restartBillingSetting = {
 } as const;
 
 export const BILLING_SERVER_CONFIG = defineServerConfigRegistry({
+    HAPPIER_PLANS__PROVIDER_PRODUCTS: {
+        ...restartBillingSetting, editable: 'internal', type: 'string', sensitivity: 'plain',
+        description: 'Deployment-only provider product and offering IDs for the canonical Cloud plans catalog.',
+    },
     HAPPIER_PROVIDER_OFFERS__CONFIG: {
         type: 'string', sensitivity: 'secret', apply: 'live', editable: 'home', section: 'server', group: 'billing',
         normalizeStringValue: normalizeProviderOffersConfig,

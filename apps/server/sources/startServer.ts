@@ -75,6 +75,8 @@ import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWork
 import { startInstanceHeartbeat } from '@/app/monitoring/instanceHeartbeat';
 import { startVoiceProviderIdentityBackfillWorker } from '@/app/voice/providerIdentityBackfill/worker';
 import { readHostedVoiceProviderDollarCapSeconds } from '@/app/voice/hostedVoiceQuota';
+import { assertCloudBillingStartup, verifyCloudPolarPrices } from '@/app/plans/assertCloudBillingStartup';
+import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { startSessionMessageContentByteUpgrade } from '@/app/session/messages/sessionMessageContentByteUpgrade';
 import { startEnterpriseIdentitySyncWorker } from '@/app/teams/directory/runtime/worker';
@@ -335,10 +337,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
-        if (process.env.HAPPIER_PLANS__CONFIG?.trim() === 'cloud'
-            && isServerFeatureEnabledForRequest('voice.happierVoice', process.env)
-            && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
-            throw new Error('voice_provider_dollar_cap_required');
+        if (isCloudPlansCatalog(process.env)) {
+            if (isServerFeatureEnabledForRequest('voice.happierVoice', process.env)
+                && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
+                throw new Error('voice_provider_dollar_cap_required');
+            }
+            const billing = assertCloudBillingStartup(process.env, deploymentEnv);
+            await verifyCloudPolarPrices(process.env, billing);
         }
         initializeServerLogging(process.env);
         initializeServerSentry(process.env);

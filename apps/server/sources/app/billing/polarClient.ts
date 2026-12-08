@@ -41,6 +41,24 @@ export class PolarRequestError extends Error {
 
 const MetadataSchema = z.nullish(z.record(z.string(), z.unknown()));
 const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
+const PolarCatalogProductSchema = z.object({
+    id: z.string(),
+    is_archived: z.boolean(),
+    recurring_interval: z.nullable(z.string()),
+    recurring_interval_count: z.nullable(z.number()),
+    prices: z.array(z.object({
+        amount_type: z.string(),
+        is_archived: z.boolean(),
+        price_currency: z.optional(z.nullable(z.string())),
+        price_amount: z.optional(z.number()),
+        minimum_amount: z.optional(z.number()),
+        tiers: z.optional(z.object({
+            tiers: z.array(z.object({ bound: z.nullable(z.number()), unit_amount: z.string() })),
+        })),
+    })),
+});
+export type PolarCatalogProduct = z.infer<typeof PolarCatalogProductSchema>;
+
 
 const PolarSubscriptionSchema = z.object({
     id: z.string(),
@@ -160,6 +178,7 @@ export type PolarTeamClient = Readonly<{
 }>;
 
 type PolarAccountSessionClient = Readonly<{
+    getProduct(productId: string): Promise<PolarCatalogProduct>;
     getOrder(orderId: string): Promise<PolarOrder>;
     getCheckoutReceipt(checkoutId: string): Promise<z.infer<typeof PolarCheckoutReceiptSchema>>;
     createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number; affonsoReferral?: string }>): Promise<string>;
@@ -246,6 +265,12 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         async getCheckoutReceipt(checkoutId) {
             const parsed = PolarCheckoutReceiptSchema.safeParse(await request(`/v1/checkouts/${encodeURIComponent(checkoutId)}`, { version: POLAR_API_VERSION }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout receipt", null);
+            return parsed.data;
+        },
+        async getProduct(productId) {
+            const response = await request(`/v1/products/${encodeURIComponent(productId)}`, { version: POLAR_API_VERSION });
+            const parsed = PolarCatalogProductSchema.safeParse(response);
+            if (!parsed.success) throw new PolarRequestError("Invalid Polar product response", null);
             return parsed.data;
         },
         async getOrder(orderId: string): Promise<PolarOrder> {

@@ -8564,6 +8564,7 @@ const es: typeof en = {
         refused: {
             invalidValues: 'Este Home no aceptó estos límites. No se aplicó nada; comprueba los valores y revisa de nuevo.',
             invalidDate: 'Ese día ya ha empezado en UTC. Elige uno posterior.',
+            loweringNotice: 'Elige una fecha a partir de 30 días desde hoy para reducir los límites del plan Cloud.',
         },
         locked: {
             title: 'Estos límites los fija tu despliegue',

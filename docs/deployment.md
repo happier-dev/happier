@@ -6200,6 +6200,35 @@ and restart the Home.
 - Sentry native CPU profiling (development source): `SENTRY_PROFILE_SESSION_SAMPLE_RATE` defaults to `0`. A positive rate enables the native integration on Node. Bun-based servers cannot load the V8 profiler; they emit a `profiling-unavailable` warning and retain Sentry error capture. Native profiling is not available in Bun-compiled server binaries.
 - Debug logging: `DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING` (enables file logging + dev log endpoint).
 
+## Happier Cloud billing product IDs (0.3 development)
+
+Set `HAPPIER_PLANS__CONFIG=cloud` to use the canonical prices, billing
+intervals, and entitlements. Put the deployment's product IDs in
+`HAPPIER_PLANS__PROVIDER_PRODUCTS` and restart the server. Home Settings
+cannot edit this value.
+
+- Set `POLAR_ACCESS_TOKEN` and `POLAR_WEBHOOK_SECRET` for Cloud billing.
+- Cloud startup checks the active Polar product prices and billing intervals against the catalog. Keep the product IDs and prices aligned before deploying.
+- Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
+  Supply `polar.planPrices` with one
+  `{ planId, interval, productId }` per paid price. Supply the Polar UUIDs in
+  `polar.teamSeat`, `polar.supporter.monthly`, `polar.supporter.once`,
+  `polar.alwaysOn.managedServers`, and `polar.alwaysOn.serverMonitors`.
+- If `REVENUECAT_SECRET_KEY` is set, supply `store.planPrices` with one
+  `{ planId, interval, productId, offeringId }` per paid price. Supply the
+  store Supporter offering as `store.supporterOfferingId`.
+- Omit the store section if RevenueCat is unconfigured. Voice Packs and Backup Vault
+  still use their respective provider settings. Their configured Polar IDs,
+  including legacy Vault IDs, must be distinct from the plan and add-on IDs.
+
+Startup refuses incomplete Polar credentials, missing, duplicate, unknown,
+or malformed mappings, and configured add-ons whose amounts or entitlements
+differ from the Cloud catalog.
+Use the reported reason to correct the deployment values before restarting.
+When moving an existing Cloud deployment from a copied JSON catalog, carry
+forward its existing product IDs so the same provider products stay attached
+to the canonical offers.
+
 ## Happier Cloud as the default Account Service (0.3)
 
 Official 0.3 builds select Happier Cloud (`https://api.happier.dev`) as the default Account Service

@@ -106,17 +106,17 @@ describe("Home settings routes", () => {
         try {
             const app = createTestApp();
             const owner = await createAccount('owner');
-            const path = 'plans.pro.limits.pinnedSessions';
+            const path = 'graceDays';
             const readPath = '/v1/home/plans/editor/read';
             const applyPath = '/v1/home/plans/editor/apply';
-            let race: { url: string; expectedRevision: number; pinLimit: number } | undefined;
+            let race: { url: string; expectedRevision: number; graceDays: number } | undefined;
             app.addHook('preHandler', async request => {
                 if (!race || request.url !== race.url) return;
-                const { expectedRevision, pinLimit } = race;
+                const { expectedRevision, graceDays } = race;
                 race = undefined;
                 await readRequestHomeEnv(request);
                 const apply = await post(app, applyPath, owner.token, {
-                    expectedRevision, changes: [{ path, value: pinLimit }],
+                    expectedRevision, changes: [{ path, value: graceDays }],
                 });
                 expect(apply.statusCode, apply.body).toBe(200);
             });
@@ -126,21 +126,21 @@ describe("Home settings routes", () => {
                 return HomePlansEditorReadV1Schema.parse(read.json());
             };
             const initial = await readRevision();
-            race = { url: readPath, expectedRevision: initial.revision, pinLimit: 700 };
+            race = { url: readPath, expectedRevision: initial.revision, graceDays: 100 };
             const captured = await readRevision();
             expect(captured.fields.find(field => field.path === path)).toEqual(initial.fields.find(field => field.path === path));
             const latest = await readRevision();
             expect(latest.revision).toBe(initial.revision + 1);
-            expect(latest.fields.find(field => field.path === path)?.effectiveValue).toBe(700);
+            expect(latest.fields.find(field => field.path === path)?.effectiveValue).toBe(100);
             expect(captured.revision).toBe(initial.revision);
 
-            race = { url: applyPath, expectedRevision: latest.revision, pinLimit: 800 };
+            race = { url: applyPath, expectedRevision: latest.revision, graceDays: 110 };
             const staleApply = await post(app, applyPath, owner.token, {
-                expectedRevision: latest.revision + 1, changes: [{ path: 'graceDays', value: 12 }],
+                expectedRevision: latest.revision + 1, changes: [{ path, value: 120 }],
             });
             expect(staleApply.statusCode, staleApply.body).toBe(409);
             expect(staleApply.json()).toEqual({ error: 'home_settings_revision_conflict' });
-            expect((await readRevision()).fields.find(field => field.path === path)?.effectiveValue).toBe(800);
+            expect((await readRevision()).fields.find(field => field.path === path)?.effectiveValue).toBe(110);
         } finally { vi.unstubAllEnvs(); }
     });
 
@@ -233,29 +233,98 @@ describe("Home settings routes", () => {
             const effective = readPlansConfig(await readHomeConfigEnv());
             expect(effective.ok && effective.config?.plans.find(plan => plan.id === 'pro')?.limits.includedManagedServers).toBe(next);
             expect(effective.ok && effective.config?.plans.find(plan => plan.id === 'pro')?.prices).toEqual(pro.prices);
+            const tooSoon = new Date(Date.now() + 29 * 86_400_000).toISOString();
+            const effectiveAt = new Date(Date.now() + 30 * 86_400_000 + 60_000).toISOString();
+            const resetChange = { path, reset: true };
+            const refusedPreview = await post(app, '/v1/home/plans/editor/preview', owner.token,
+                { changes: [resetChange], effectiveAt: tooSoon });
+            expect(refusedPreview.statusCode).toBe(400);
+            expect(refusedPreview.json()).toEqual({ error: 'plan_lowering_notice_required' });
             const reset = await post(app, '/v1/home/plans/editor/preview', owner.token,
-                { changes: [{ path, reset: true }] });
+                { changes: [resetChange] });
             expect(reset.statusCode).toBe(200);
             expect(reset.json().impact.plans).toEqual(expect.arrayContaining([
                 expect.objectContaining({ planId: 'pro', changedLimits: expect.arrayContaining(['includedManagedServers']) }),
             ]));
-            const resetApplied = await post(app, '/v1/home/plans/editor/apply', owner.token,
-                { expectedRevision: applied.json().revision, changes: [{ path, reset: true }] });
-            expect(resetApplied.statusCode).toBe(200);
-            expect(resetApplied.json().fields).toContainEqual({ path, protocolDefault: pro.limits.includedManagedServers,
-                effectiveValue: pro.limits.includedManagedServers, isOverridden: false });
-            const effectiveAt = new Date(Date.now() + 86_400_000).toISOString();
+            const revision = applied.json().revision;
+            const refusedNow = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: revision, changes: [resetChange] });
+            expect(refusedNow.statusCode).toBe(400);
+            expect(refusedNow.json()).toEqual({ error: 'plan_lowering_notice_required' });
+            const refusedApply = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: revision, changes: [resetChange], effectiveAt: tooSoon });
+            expect(refusedApply.statusCode).toBe(400);
+            expect(refusedApply.json()).toEqual({ error: 'plan_lowering_notice_required' });
             const scheduled = await post(app, '/v1/home/plans/editor/apply', owner.token,
-                { expectedRevision: resetApplied.json().revision, changes: [{ path, value: 0 }], effectiveAt });
+                { expectedRevision: revision, changes: [resetChange], effectiveAt });
             expect(scheduled.statusCode).toBe(200);
             expect(scheduled.json().scheduled?.effectiveAt).toBe(effectiveAt);
             expect(scheduled.json().fields).toContainEqual({ path, protocolDefault: pro.limits.includedManagedServers,
-                effectiveValue: pro.limits.includedManagedServers, isOverridden: false });
+                effectiveValue: next, overrideValue: next, isOverridden: true });
+            const env = await readHomeConfigEnv();
+            const atActivation = readPlansConfig(env, new Date(effectiveAt));
+            expect(atActivation.ok && atActivation.config?.plans.find(plan => plan.id === 'pro')?.limits.includedManagedServers)
+                .toBe(pro.limits.includedManagedServers);
             vi.stubEnv('HAPPIER_PLANS__CONFIG', '');
             const hidden = await post(app, '/v1/home/plans/editor/read', owner.token, {});
             expect(hidden.statusCode).toBe(404);
         } finally { vi.unstubAllEnvs(); }
     });
+    it('keeps a scheduled Cloud lowering when an owner applies an immediate increase', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const path = 'plans.pro.limits.includedManagedServers';
+            const catalog = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+            const pro = catalog.plans.find(plan => plan.id === 'pro');
+            if (!pro || pro.limits.includedManagedServers == null) throw new Error('missing Pro managed server limit');
+            const raised = pro.limits.includedManagedServers + 1;
+            const active = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: 0, changes: [{ path, value: raised }] });
+            expect(active.statusCode, active.body).toBe(200);
+            const effectiveAt = new Date(Date.now() + 31 * 86_400_000).toISOString();
+            const scheduled = await post(app, '/v1/home/plans/editor/apply', owner.token, {
+                expectedRevision: active.json().revision, changes: [{ path, reset: true }], effectiveAt,
+            });
+            expect(scheduled.statusCode, scheduled.body).toBe(200);
+
+            const graceDays = catalog.graceDays + 1;
+            const increased = await post(app, '/v1/home/plans/editor/apply', owner.token, {
+                expectedRevision: scheduled.json().revision,
+                changes: [{ path: 'graceDays', value: graceDays }, { path, value: raised + 1 }],
+            });
+            expect(increased.statusCode, increased.body).toBe(200);
+            const current = HomePlansEditorReadV1Schema.parse(increased.json());
+            expect(current.effective.plans.find(plan => plan.id === 'pro')?.limits.includedManagedServers).toBe(raised + 1);
+            expect(current.scheduled?.effectiveAt).toBe(effectiveAt);
+            const activated = readPlansConfig(await readHomeConfigEnv(), new Date(effectiveAt));
+            expect(activated.ok && activated.config?.graceDays).toBe(graceDays);
+            expect(activated.ok && activated.config?.plans.find(plan => plan.id === 'pro')?.limits.includedManagedServers)
+                .toBe(pro.limits.includedManagedServers);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('refuses to turn a scheduled Cloud increase into a short-notice lowering', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const path = 'graceDays';
+            const graceDays = HAPPIER_CLOUD_PLANS_CONFIG_V1.graceDays;
+            const effectiveAt = new Date(Date.now() + 86_400_000).toISOString();
+            const scheduled = await post(app, '/v1/home/plans/editor/apply', owner.token, {
+                expectedRevision: 0, changes: [{ path, value: graceDays + 1 }], effectiveAt,
+            });
+            expect(scheduled.statusCode, scheduled.body).toBe(200);
+            const refused = await post(app, '/v1/home/plans/editor/apply', owner.token, {
+                expectedRevision: scheduled.json().revision, changes: [{ path, value: graceDays + 2 }],
+            });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toEqual({ error: 'plan_lowering_notice_required' });
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('keeps public subpath links default-off and owner-controlled, with live values, revision safety and deployment locks', async () => {
         const key = 'HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH';
         vi.stubEnv(key, '');

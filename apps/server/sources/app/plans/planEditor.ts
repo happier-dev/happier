@@ -1,14 +1,17 @@
 import type { HomePlansEditorApplyInputV1, HomePlansEditorPreviewInputV1, HomePlansEditorReadV1 } from '@happier-dev/protocol/home/governance';
 import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
+import { findPlanReductions } from '@happier-dev/protocol/plans/planLowerings';
+
 import { readPlansFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
 import { capPinLimit } from './accountLimits';
-import { applyPlansOverrideValues, parsePlansOverrideDocument, readPlansBaselineConfig,
+import { applyPlansOverrideValues, isCloudPlansCatalog, parsePlansOverrideDocument, readPlansBaselineConfig,
     type PlansOverrideDocument, type PlansOverrideValues } from './plansConfig';
 
 type EditorChangeInput = HomePlansEditorPreviewInputV1 | HomePlansEditorApplyInputV1;
 type PlanEditorState = Readonly<{
+    cloud: boolean;
     baseline: PlansConfigV1;
     document: PlansOverrideDocument;
     activeValues: PlansOverrideValues;
@@ -19,6 +22,7 @@ type ReadResult = Readonly<{ ok: true; state: PlanEditorState }> | Readonly<{ ok
 type Field = HomePlansEditorReadV1['fields'][number];
 
 const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const CLOUD_PLAN_LOWERING_NOTICE_MS = 30 * 24 * 60 * 60 * 1000;
 
 function projectEffectivePlanConfig(base: PlansConfigV1, values: PlansOverrideValues): PlansConfigV1 {
     const config = applyPlansOverrideValues(base, values);
@@ -38,7 +42,7 @@ export function readPlanEditorState(env: NodeJS.ProcessEnv, now: Date): ReadResu
     const matured = scheduled && Date.parse(scheduled.effectiveAt) <= now.getTime() ? scheduled : undefined;
     const activeValues = matured?.values ?? document.active;
     return { ok: true, state: {
-        baseline: baseline.config, document, activeValues,
+        cloud: isCloudPlansCatalog(env), baseline: baseline.config, document, activeValues,
         effective: projectEffectivePlanConfig(baseline.config, activeValues), scheduled: matured ? undefined : scheduled,
     } };
 }
@@ -80,24 +84,35 @@ export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, pla
     if (!planId || readPlansFeatureEnv(env).plansOverridesRaw === null) return null;
     const read = readPlanEditorState(env, now);
     if (!read.ok) return null;
-    const { baseline, effective, activeValues, scheduled } = read.state;
+    const { baseline, scheduled } = read.state;
     if (!scheduled) return null;
     const scheduledConfig = projectEffectivePlanConfig(baseline, scheduled.values);
-    const currentFields = fieldsFor(baseline, effective, activeValues);
-    const futureFields = new Map(fieldsFor(baseline, scheduledConfig, scheduled.values)
-        .map(field => [field.path, field]));
-    const changes = currentFields.flatMap(field => {
-        if (field.path !== 'graceDays' && !field.path.startsWith(`plans.${planId}.limits.`)) return [];
-        const next = futureFields.get(field.path)?.effectiveValue;
-        const prior = field.effectiveValue;
-        if (next === undefined || next === null || prior !== null && next >= prior) return [];
-        return [{ path: field.path, from: prior, to: next }];
-    });
+    const changes = findPlanReductions(read.state.effective, scheduledConfig).filter(({ path }) =>
+        path === 'graceDays' || path.startsWith(`plans.${planId}.limits.`));
     return changes.length ? { effectiveAt: scheduled.effectiveAt, changes } : null;
 }
 
 export type PlanEditorCandidate = Readonly<{ ok: true; candidate: PlansConfigV1; document: PlansOverrideDocument }>
     | Readonly<{ ok: false; error: string }>;
+
+/** A pending snapshot changes only the overrides that differ from its active snapshot. */
+function rebaseScheduledValues(active: PlansOverrideValues, scheduled: PlansOverrideValues, next: PlansOverrideValues): PlansOverrideValues {
+    const graceDays = scheduled.graceDays === active.graceDays ? next.graceDays : scheduled.graceDays;
+    const plans: Record<string, Record<string, number | null>> = {};
+    for (const id of new Set([...Object.keys(active.plans ?? {}), ...Object.keys(scheduled.plans ?? {}), ...Object.keys(next.plans ?? {})])) {
+        const before = active.plans?.[id] ?? {};
+        const pending = scheduled.plans?.[id] ?? {};
+        const fields = { ...next.plans?.[id] };
+        for (const key of new Set([...Object.keys(before), ...Object.keys(pending)])) {
+            const value = pending[key];
+            if (value === before[key]) continue;
+            if (value === undefined) delete fields[key];
+            else fields[key] = value;
+        }
+        if (Object.keys(fields).length) plans[id] = fields;
+    }
+    return { ...(graceDays !== undefined && { graceDays }), ...(Object.keys(plans).length > 0 && { plans }) };
+}
 
 /** A path is editable exactly when the catalog projects that field. */
 export function preparePlanEditorChange(state: PlanEditorState, input: EditorChangeInput, now: Date): PlanEditorCandidate {
@@ -124,11 +139,30 @@ export function preparePlanEditorChange(state: PlanEditorState, input: EditorCha
     if (next.plans && Object.keys(next.plans).length === 0) delete next.plans;
     const future = input.effectiveAt ? Date.parse(input.effectiveAt) : null;
     if (future !== null && future <= now.getTime()) return { ok: false, error: 'invalid_effective_at' };
+    const pending = state.scheduled;
+    const rebased = future === null && pending
+        ? { effectiveAt: pending.effectiveAt, values: rebaseScheduledValues(state.activeValues, pending.values, next) }
+        : undefined;
     const document: PlansOverrideDocument = future === null
-        ? { v: 1, active: next }
+        ? { v: 1, active: next, ...(rebased && { scheduled: rebased }) }
         : { v: 1, active: state.activeValues, scheduled: { effectiveAt: input.effectiveAt!, values: next } };
     if (!parsePlansOverrideDocument(JSON.stringify(document), state.baseline)) {
         return { ok: false, error: 'invalid_plan_limit' };
     }
-    return { ok: true, candidate: projectEffectivePlanConfig(state.baseline, next), document };
+    const candidate = projectEffectivePlanConfig(state.baseline, next);
+    // An undated preview only counts the impact. Applying or previewing a particular date checks the notice.
+    if (state.cloud && (future !== null || 'expectedRevision' in input)) {
+        const minEffectiveAt = now.getTime() + CLOUD_PLAN_LOWERING_NOTICE_MS;
+        if ((future ?? now.getTime()) < minEffectiveAt && findPlanReductions(state.effective, candidate).length > 0) {
+            return { ok: false, error: 'plan_lowering_notice_required' };
+        }
+        if (pending && rebased && Date.parse(rebased.effectiveAt) < minEffectiveAt) {
+            const noticed = new Set(findPlanReductions(state.effective, projectEffectivePlanConfig(state.baseline, pending.values))
+                .map(({ path }) => path));
+            const lowerings = findPlanReductions(candidate,
+                projectEffectivePlanConfig(state.baseline, rebased.values));
+            if (lowerings.some(({ path }) => !noticed.has(path))) return { ok: false, error: 'plan_lowering_notice_required' };
+        }
+    }
+    return { ok: true, candidate, document };
 }

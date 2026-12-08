@@ -3,8 +3,11 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happi
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
+import { readCloudProviderProducts, type CloudProviderProductsFailure } from "./cloudProviderProducts";
+
 export type PlansConfigRead =
     | Readonly<{ ok: true; config: PlansConfigV1 | null }>
+    | CloudProviderProductsFailure
     | Readonly<{ ok: false; error: string }>;
 
 export type PlansOverrideValues = Readonly<{
@@ -125,9 +128,10 @@ export function readPlansBaselineConfig(env: NodeJS.ProcessEnv): PlansConfigRead
         const where = issue?.path.length ? issue.path.join(".") : "(root)";
         return { ok: false, error: `HAPPIER_PLANS__CONFIG is invalid at ${where}: ${issue?.message ?? "unknown"}` };
     }
-    base = parsed.data;
+    return { ok: true, config: parsed.data };
     }
-    return { ok: true, config: base };
+    const bound = readCloudProviderProducts(env);
+    return bound.ok ? { ok: true, config: bound.config ?? base } : bound;
 }
 
 export function readPlansConfig(env: NodeJS.ProcessEnv, now: Date = new Date()): PlansConfigRead {

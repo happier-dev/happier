@@ -8696,6 +8696,7 @@ const pl: typeof en = {
         refused: {
             invalidValues: 'Ten Home nie przyjął tych limitów. Nic nie zostało zastosowane; sprawdź wartości i sprawdź zmiany ponownie.',
             invalidDate: 'Ten dzień już się zaczął w UTC. Wybierz późniejszy.',
+            loweringNotice: 'Aby obniżyć limity planu Cloud, wybierz datę za co najmniej 30 dni.',
         },
         locked: {
             title: 'Te limity ustawia Twoje wdrożenie',

@@ -356,6 +356,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.plansEditor.refused.invalidValues');
         case 'invalid_effective_at':
             return t('homeGovernance.plansEditor.refused.invalidDate');
+        case 'plan_lowering_notice_required':
+            return t('homeGovernance.plansEditor.refused.loweringNotice');
         case 'plans_overrides_deployment_locked':
             return t('homeGovernance.plansEditor.locked.body');
         case 'plans_config_invalid':

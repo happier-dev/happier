@@ -8685,6 +8685,7 @@ const fr: typeof en = {
         refused: {
             invalidValues: 'Ce Home n’a pas accepté ces limites. Rien n’a été appliqué ; vérifiez les valeurs et relancez la vérification.',
             invalidDate: 'Ce jour a déjà commencé en UTC. Choisissez-en un plus tard.',
+            loweringNotice: 'Choisissez une date dans au moins 30 jours pour réduire les limites du forfait Cloud.',
         },
         locked: {
             title: 'Ces limites sont fixées par votre déploiement',
