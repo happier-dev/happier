@@ -29,6 +29,8 @@ import { readTurnChangesFromDiffTool } from '../../../../../ui/sources/component
 import { createDeferred } from '@/testkit/async/deferred';
 import { captureScmComparison, deleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { runWithScmAccountScope } from '@/scm/accountScope';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 /**
  * Only the SCM/process boundary is controlled: the real Git checkpoint adapter still runs, but the
@@ -111,6 +113,45 @@ function readCheckpointMeta(messages: readonly ACPMessageData[]): Record<string,
 }
 
 describe('createRepositoryCheckpointPromptLifecycle', () => {
+    it('captures the target workspace diff when the controller Agent runs in a different directory', async () => {
+        const [controller, target] = await Promise.all([createGitRepo(), createGitRepo()]);
+        const { session, messages } = createMessageCapturingSession('controller-target-diff');
+        const source = {
+            ...localWorkspaceSource,
+            kind: 'target' as const,
+            rootPath: target,
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                if (request.cwd !== target) throw new Error('Controller cwd is outside the target');
+                return localWorkspaceSource.spawn(request);
+            },
+        };
+        try {
+            await runWithWorkspaceSource(source, async () => {
+                const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: controller,
+                    provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+                try {
+                    await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'edit' });
+                    await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
+                    await writeFile(join(controller, 'controller-only.txt'), 'controller edit\n');
+                    await writeFile(join(target, 'target-only.txt'), 'target edit\n');
+                    await lifecycle.publishTurnChangeSet({ eventKind: 'turn-complete', hasToolActivity: true,
+                        turnChangeSet: { sessionId: session.sessionId, turnId: 'turn', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
+                            status: 'completed', provider: 'codex', derivedAt: 1, files: [] } });
+                    await lifecycle.onTurnFinal?.({ messageId: 'message', turnId: 'turn', status: 'completed', sequence: 2 });
+                    const card = messages.find(message => message.type === 'tool-call' && message.name === 'Diff');
+                    expect(card?.type).toBe('tool-call');
+                    if (card?.type !== 'tool-call') return;
+                    expect(extractCanonicalDiffFiles(card.input, readTurnChangeToolMetadata(card.input)!)
+                        .map(file => file.filePath)).toEqual(['target-only.txt']);
+                } finally {
+                    await lifecycle.onSessionEnd?.();
+                }
+            });
+        } finally {
+            await Promise.all([controller, target].map(root => rm(root, { recursive: true, force: true })));
+        }
+    });
+
     it('joins a zero-tool terminal that arrives before baseline resolution', async () => {
         const repoRoot = await createGitRepo();
         const { session, messages } = createMessageCapturingSession('fast-zero-tool');

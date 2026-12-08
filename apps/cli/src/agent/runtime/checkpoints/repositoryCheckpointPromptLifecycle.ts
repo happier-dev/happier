@@ -9,7 +9,7 @@ import { runWithScmCommandRunner, ScmExecUnavailableError, type ScmCommandRunner
 import { buildRepositoryCheckpointRefs, projectRepositoryCheckpointTurnChangeSet } from '@/scm/checkpoints';
 import { createGitCheckpointRollbackDependencies, gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/checkpoints/gitCheckpointAdapter';
 import {
-    runRepositoryCheckpointPhaseHere,
+    runRepositoryCheckpointPhase,
     type RepositoryCheckpointPhaseRequest,
     type RepositoryCheckpointPhaseResult,
     type RepositoryCheckpointPhaseRunner,
@@ -26,6 +26,8 @@ import type {
     RepositoryCheckpointTurnProjectionUnavailableReason,
 } from '@/scm/checkpoints';
 import { logger } from '@/ui/logger';
+import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { defaultWorktreeAttributionRegistry } from './worktreeAttributionRegistry';
 import type { WorktreeAttributionInterval, WorktreeAttributionRegistry } from './worktreeAttributionRegistry';
 
@@ -62,15 +64,19 @@ async function resolveGitCheckpointContext(input: Readonly<{
     sessionId: string;
     scmCommandRunner?: ScmCommandRunner;
 }>): Promise<ActiveCheckpointBinding> {
+    const source = currentWorkspaceSource();
+    const directory = source.kind === 'target' && source.rootPath
+        && getPathRemainderWithinBase(input.runtimeDirectory, source.rootPath) === null
+        ? source.rootPath : input.runtimeDirectory;
     const unavailableBinding = (reason: RepositoryCheckpointTurnProjectionUnavailableReason, message: string): ActiveCheckpointBinding => ({
         scopeId: buildScopeId({
             sessionId: input.sessionId,
-            repoRoot: input.runtimeDirectory,
+            repoRoot: directory,
         }),
         refs: buildRepositoryCheckpointRefs({
             scopeId: buildScopeId({
                 sessionId: input.sessionId,
-                repoRoot: input.runtimeDirectory,
+                repoRoot: directory,
             }),
         }),
         receipts: [],
@@ -79,8 +85,8 @@ async function resolveGitCheckpointContext(input: Readonly<{
     });
     let context: GitCheckpointBackendContext | null;
     try {
-        context = await resolveGitCheckpointBackendContext({ cwd: input.runtimeDirectory,
-            workingDirectory: input.runtimeDirectory, scmCommandRunner: input.scmCommandRunner });
+        context = await resolveGitCheckpointBackendContext({ cwd: directory,
+            workingDirectory: directory, scmCommandRunner: input.scmCommandRunner });
     } catch (error) {
         if (error instanceof ScmExecUnavailableError) return unavailableBinding(error.code, error.message);
         throw error;
@@ -212,9 +218,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         const phase: RepositoryCheckpointPhaseRequest = { ...request, repository: { cwd: context.cwd, projectKey: context.projectKey,
             rootPath: context.detection.rootPath ?? context.cwd,
             ...(context.checkpointGitPaths ? { checkpointGitPaths: context.checkpointGitPaths } : {}) } };
-        return params.scmCheckpointPhaseRunner
-            ? params.scmCheckpointPhaseRunner(phase)
-            : runRepositoryCheckpointPhaseHere(phase, { scmCommandRunner: params.scmCommandRunner });
+        return runRepositoryCheckpointPhase(phase, { host: params.scmCheckpointPhaseRunner, scmCommandRunner: params.scmCommandRunner });
     };
 
     function endAttributionInterval(binding: ActiveCheckpointBinding): void {

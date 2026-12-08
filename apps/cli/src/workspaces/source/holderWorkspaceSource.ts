@@ -518,6 +518,7 @@ export function createHolderWorkspaceSource(input: Readonly<{
   const source: WorkspaceSource = {
     nativeHelperPath: input.helperPath,
     kind: 'target' as const,
+    rootPath: root,
     id: input.id,
     ...(input.hold ? { hold: input.hold } : {}),
     commandPaths: {
