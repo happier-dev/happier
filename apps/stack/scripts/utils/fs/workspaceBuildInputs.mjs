@@ -398,6 +398,19 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
     files.add(path);
     watchPaths.add(join(repoDir, path));
   }
+  // The web export runs its UI and Stack Node scripts from the capture; hold what
+  // they reach by relative import outside the package closure (e.g.
+  // generateArtifactReadOnlyViewerLoaders -> collectBundledArtifactViewers ->
+  // declarationAssetFormat.mjs). Seeding from every UI file would drag testkit
+  // harness imports of CLI source into the export identity.
+  if (component === 'expo') {
+    const tooling = [...files].filter(file => /^apps\/(?:ui|stack)\/scripts\//.test(file));
+    for (const path of readRelativeImportClosure(repoDir, tooling)) {
+      if (derivedBrowserBundles.has(path)) continue;
+      files.add(path);
+      watchPaths.add(join(repoDir, path));
+    }
+  }
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/sources/app/account/profile/render/publicProfileFonts.ts'))) {
     const { readPublicProfileAssetFiles } = await import('../../../../server/scripts/buildPublicProfileRenderer.mjs');
     for (const { sourcePath } of await readPublicProfileAssetFiles({ projectDir: join(repoDir, 'apps/server') })) {

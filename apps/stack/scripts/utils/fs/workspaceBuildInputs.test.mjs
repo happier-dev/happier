@@ -520,6 +520,26 @@ test('server capture follows transitive relative imports from captured scripts a
   assert.ok(watchPaths.includes(fixture.path('apps/cli/src/shared/format.mjs')));
 });
 
+test('source web capture follows relative imports of its build scripts outside the UI package closure', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-web-relative-imports-' });
+  for (const [path, contents] of Object.entries({
+    'package.json': '{}',
+    'apps/ui/package.json': '{"name":"@happier-dev/ui"}',
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs': 'import "../../../scripts/workspaces/collector.mjs";\n',
+    'scripts/workspaces/collector.mjs': 'import "../../apps/cli/src/projection/assetFormat.mjs";\n',
+    'apps/cli/src/projection/assetFormat.mjs': 'export const ok = true;\n',
+    'apps/cli/src/unrelated.mjs': 'export const unused = true;\n',
+  })) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), contents);
+  }
+  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
+  assert.ok(files.includes('apps/cli/src/projection/assetFormat.mjs'), 'the collector\'s relative import must be captured');
+  assert.equal(files.includes('apps/cli/src/unrelated.mjs'), false, 'unrelated CLI source must not be pulled in');
+  assert.ok(watchPaths.includes(fixture.path('apps/cli/src/projection/assetFormat.mjs')));
+});
+
 test('server capture includes every transitive import and manifest needed by buildPublicShareViewer', async () => {
   const repoDir = new URL('../../../../../', import.meta.url).pathname;
   const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
