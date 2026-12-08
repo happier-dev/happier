@@ -224,7 +224,7 @@ describe('Team credential source snapshots', () => {
       endpoint: Object.freeze({
         endpointTemplateId: 'responses', normalizedUrl: 'https://example.test/v1',
         protocol: 'openai-responses' as const,
-        publicHeaders: Object.freeze({}),
+        publicHeaders: Object.freeze({ 'x-default': 'standard', 'x-chat': 'talk' }),
         resolvedAddresses: Object.freeze(['203.0.113.10']),
       }),
       credentialRef: Object.freeze({
@@ -248,6 +248,8 @@ describe('Team credential source snapshots', () => {
     expect(snapshot).toMatchObject({
       currentness: {
         sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey' },
+        // The published V1 digest with headers in canonical code-unit order.
+        sourceVersion: 'cNU48xewIG3CJ96s6jNp7KUbKPtKNOAjMxCaole9UZY',
       },
       material: { kind: 'provider_api_key', value: 'provider-secret' },
     });

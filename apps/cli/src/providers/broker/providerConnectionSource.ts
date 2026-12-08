@@ -1,4 +1,5 @@
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -277,9 +278,10 @@ export function selectProviderConnectionDirectEndpoint(record: ResolvedProviderC
     // Direct delivers one API key. Companion sets stay with the custodian.
     return credential && !credential.transport.additionalCredentials?.length ? [{ endpoint, credential }] : [];
   });
-  return candidates.sort(({ endpoint: left }, { endpoint: right }) =>
-    [left.endpointTemplateId, left.protocol, left.normalizedUrl].join('\u0000')
-      .localeCompare([right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000')))[0];
+  return candidates.sort(({ endpoint: left }, { endpoint: right }) => compareProviderCanonicalStringsV1(
+    [left.endpointTemplateId, left.protocol, left.normalizedUrl].join('\u0000'),
+    [right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000'),
+  ))[0];
 }
 
 /** Enters the existing exact Provider snapshot owner with the published endpoint. */

@@ -1064,12 +1064,33 @@ describe('Provider Connection Team broker source', () => {
   });
 
   it('selects the canonical Provider snapshot for direct preparation without a consumer endpoint choice', () => {
-    const settings = accountSettings();
+    const responses = definition.endpointTemplates[0]!;
+    const multiEndpointDefinition = ProviderContributionV1Schema.parse({
+      ...definition,
+      requestCost: { endpointTemplateIds: ['chat'] },
+      endpointTemplates: [
+        { ...responses, id: 'default' },
+        { ...responses, id: 'chat', protocol: 'openai-chat' },
+      ],
+      credential: {
+        ...definition.credential,
+        transports: [
+          { ...definition.credential!.transports[0], protocols: ['openai-responses', 'openai-chat'] },
+          definition.credential!.transports[1],
+        ],
+      },
+    });
+    const multiEndpointRegistry = {
+      ...registry,
+      providersByContributionKey: new Map(registry.providersByContributionKey)
+        .set(contributionKey, { ...contribution, definition: multiEndpointDefinition }),
+    };
+    const settings = accountSettings(multiEndpointRegistry);
     const resolved = resolveProviderConnectionDirectSourceSnapshot({
-      source: resourceSource(settings),
+      source: resourceSource(settings, multiEndpointRegistry),
       machineId: 'machine-a',
       ...sourceFacts(settings),
-      registry,
+      registry: multiEndpointRegistry,
       dnsEvidenceByEndpointUrl,
     });
 
@@ -1077,7 +1098,7 @@ describe('Provider Connection Team broker source', () => {
       ok: true,
       snapshot: {
         machineId: 'machine-a',
-        endpoint: { endpointTemplateId: 'responses', protocol: 'openai-responses' },
+        endpoint: { endpointTemplateId: 'chat', protocol: 'openai-chat' },
         credentialRef: { reference: { kind: 'apiKey', secretId: formatSharedSavedSecretRefV1('secret-a') } },
       },
     });
