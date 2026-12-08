@@ -8,7 +8,7 @@ import {
     type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
-import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
 import { QualifiedConnectedAccountGroupConflictError } from '@/api/client/qualifiedConnectedAccountApi';
 import { applyConnectedAccountRequestAuthRecovery } from '../requestAuth/ConnectedAccountRequestAuthRecovery';
@@ -173,7 +173,10 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 setActiveAccount: forbiddenEffect, updateRuntimeState: forbiddenEffect },
             applyGeneration: acknowledgeConnectedServiceLaunchGeneration,
         });
-        const result = await coordinator.readSelection({ serviceId: service, groupId: 'fallbacks', ...{ modelId: requestedModel } });
+        const request = ConnectedServicePoolSelectionGetRequestV1Schema.parse({
+            machineId: 'machine', group: { service, groupId: 'fallbacks' }, modelId: requestedModel,
+        });
+        const result = await coordinator.readSelection({ serviceId: request.group.service, groupId: request.group.groupId, modelId: request.modelId });
         expect(result.selection.selected?.profileId ?? null).toBe(selected);
         expect(result.selection.excluded).toContainEqual({ profileId: 'backup', reason: 'auth_invalid' });
         if (selected === null) expect(result.selection.excluded).toContainEqual(expect.objectContaining({ profileId: 'primary', reason: blockedModel ? 'plan_unavailable' : 'quota_exhausted' }));

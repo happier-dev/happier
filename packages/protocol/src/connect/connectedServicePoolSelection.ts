@@ -67,6 +67,7 @@ export const ConnectedServicePoolSelectionV1Schema = lazyZodSchema(() => z.stric
 export const ConnectedServicePoolSelectionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   group: QualifiedConnectedAccountGroupRefSchema,
+  modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   providerLimitId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   includeBorrowedQuota: z.optional(z.literal(true)),
   /** Evaluates retained facts only; it neither switches accounts nor predicts a refreshed quota. */

@@ -157,6 +157,7 @@ function createConnectedServiceConfigurationActionSpecs() {
   { ...common, id: 'connectedServices.pools.selection.get', approval: {result: 'none'}, safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', title: 'Read connected-service pool selection', description: 'Read the daemon selector decision and comparator order, optionally evaluating retained facts at a hypothetical strategy or time, without switching accounts.', bindings: { mcpToolName: 'connected_services_pools_selection_get' }, inputSchema: inputs['connectedServices.pools.selection.get'], outputSchema: outputs['connectedServices.pools.selection.get'], inputHints: { fields: [
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
     { path: 'group', title: 'Qualified pool', widget: 'json', required: true },
+    { path: 'modelId', title: 'Model id', widget: 'text' },
     { path: 'providerLimitId', title: 'Provider limit', widget: 'text' },
     { path: 'hypothetical', title: 'Hypothetical strategy or time', widget: 'json' },
   ] } },

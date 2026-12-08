@@ -708,8 +708,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             [serviceKey]: { source: 'connected', selection: 'profile', profileId: 'ready-account' },
         } };
         const accountA = createDeferred<unknown>();
+        const nextModel = createDeferred<unknown>();
         const accountB = createDeferred<unknown>();
-        poolSelectionRpc.mockReset().mockReturnValueOnce(accountA.promise).mockReturnValueOnce(accountB.promise);
+        poolSelectionRpc.mockReset().mockReturnValueOnce(accountA.promise).mockReturnValueOnce(nextModel.promise).mockReturnValueOnce(accountB.promise);
         const features = createRootLayoutFeaturesResponse();
         const requestFor = (accountId: string): NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> => async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -741,17 +742,23 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const transport = observePickerRpc();
         try {
             install(first.home.id, 'account-a');
-            const body = (connectedServices: ConnectedServiceBindingsV2) => (
+            const body = (connectedServices: ConnectedServiceBindingsV2, modelId = 'initial-model') => (
                 <InjectedAuthProvider credentials={first.credentials}>
-                    <SessionModelRoutingHint entry={entry} machineId="machine-1" connectedServices={connectedServices} />
+                    <SessionModelRoutingHint entry={entry} machineId="machine-1" connectedServices={connectedServices} modelId={modelId} />
                 </InjectedAuthProvider>
             );
             const picker = await renderScreen(body(poolBindings));
             try {
                 await vi.waitFor(() => expect(poolSelectionRpc, picker.getTextContent()).toHaveBeenCalledTimes(1));
-                expect(poolSelectionRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ group }) }));
+                expect(poolSelectionRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ group, modelId: 'initial-model' }) }));
                 await act(async () => { accountA.resolve(selection(18)); });
                 await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '18%' })));
+                await picker.update(body(poolBindings, 'other-model'));
+                expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '18%' }));
+                await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(2));
+                expect(poolSelectionRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ group, modelId: 'other-model' }) }));
+                await act(async () => { nextModel.resolve(selection(39)); });
+                await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '39%' })));
                 let next: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
                 try {
                     await act(async () => {
@@ -759,13 +766,13 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                             accountId: 'account-b', activation: 'switch', request: requestFor('account-b') });
                         install(next.home.id, 'account-b');
                     });
-                    expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '18%' }));
-                    await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(2));
+                    expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '39%' }));
+                    await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(3));
                     await act(async () => { accountB.resolve(selection(72)); });
                     await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '72%' })));
                     await picker.update(body(profileBindings));
                     expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '72%' }));
-                    expect(poolSelectionRpc).toHaveBeenCalledTimes(2);
+                    expect(poolSelectionRpc).toHaveBeenCalledTimes(3);
                 } finally { await next?.dispose(); }
             } finally { await picker.unmount(); }
         } finally { transport.mockRestore(); await first.dispose(); restoreExecutor(); }

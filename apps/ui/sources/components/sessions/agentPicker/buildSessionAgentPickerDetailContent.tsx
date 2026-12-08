@@ -122,6 +122,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
                     entry={params.agentCatalogEntry}
                     connectedServices={connectedServices}
                     machineId={params.selectedMachineId}
+                    modelId={params.selection.modelId}
                     serverId={params.capabilityServerId}
                     accountScope={params.accountScope}
                 />

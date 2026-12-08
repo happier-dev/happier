@@ -402,6 +402,11 @@ exact Team Muse model offer for the requested Agent and Machine, then submits
 the existing Provider-model binding for Home admission. The retained Session
 uses the current model binding format.
 
+The pool selection Action and Machine RPC accept an optional `modelId`. Older
+0.3 development readers reject that field, so model-qualified picker hints
+require matching Home and daemon builds. Requests without a model keep the
+existing selection behavior.
+
 ## Workflow child completion receipts (unreleased 0.3)
 
 Private Workflow invocation progress retains optional `awaitedWorkflows` from

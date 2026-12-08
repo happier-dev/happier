@@ -138,6 +138,7 @@ export type ConnectedServicesConfigurationActionInputById = {
     readonly "connectedServices.pools.selection.get": {
         machineId: string;
         group: ActionDtoShape_210d410bac087fbf;
+        modelId?: string | undefined;
         providerLimitId?: string | undefined;
         includeBorrowedQuota?: true | undefined;
         hypothetical?: undefined | {

@@ -6651,10 +6651,12 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
         current: agentCatalogCurrent,
     } : undefined, [currentSessionAgentCatalogEntry, agentCatalogMachineId, sessionRouteServerId, agentCatalogCurrent]);
+    const routingHintModelId = selectedConnectedAccount?.modelId
+        ?? (existingSessionSelectedModelRef?.providerConnectionId ? null : existingSessionSelectedModelRef?.modelId);
     const modelRoutingHint = React.useMemo(() => currentSessionAgentCatalogEntry && boundConnectedServices
         ? <SessionModelRoutingHint entry={currentSessionAgentCatalogEntry} connectedServices={boundConnectedServices}
-            machineId={agentCatalogMachineId} serverId={sessionRouteServerId ?? undefined} accountScope={sessionAccountScope} />
-        : undefined, [currentSessionAgentCatalogEntry, boundConnectedServices, agentCatalogMachineId, sessionRouteServerId, sessionAccountScope]);
+            machineId={agentCatalogMachineId} modelId={routingHintModelId} serverId={sessionRouteServerId ?? undefined} accountScope={sessionAccountScope} />
+        : undefined, [currentSessionAgentCatalogEntry, boundConnectedServices, agentCatalogMachineId, routingHintModelId, sessionRouteServerId, sessionAccountScope]);
     const hasComposerInput = shouldShowInput && draftsAdmitted;
     const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
         && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (

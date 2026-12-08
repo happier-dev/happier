@@ -46,6 +46,7 @@ export function SessionModelRoutingHint(
     entry: ResolvedAgentCatalogEntry;
     connectedServices: ConnectedServiceBindingsV2 | null | undefined;
     machineId: string | null;
+    modelId?: string | null;
     serverId?: string;
     accountScope?: ServerAccountScope | null;
     testID?: string;
@@ -64,6 +65,7 @@ function RoutingHintSelection(
     entry: ResolvedAgentCatalogEntry;
     connectedServices: ConnectedServiceBindingsV2 | null | undefined;
     machineId: string | null;
+    modelId?: string | null;
     testID?: string;
     onHide: () => void;
   }>,
@@ -84,14 +86,15 @@ function RoutingHintSelection(
   const poolsKey = React.useMemo(() => JSON.stringify([...pools.keys()].sort()), [pools]);
   const lifetime = useActiveServerAccountScopeLifetime(pools.size > 0);
   const machineId = props.machineId;
-  const readScope = React.useMemo(() => ({ lifetime, machineId, poolsKey }), [lifetime, machineId, poolsKey]);
+  const modelId = props.modelId === 'default' ? null : props.modelId;
+  const readScope = React.useMemo(() => ({ lifetime, machineId, modelId, poolsKey }), [lifetime, machineId, modelId, poolsKey]);
   const [loaded, setLoaded] = React.useState<Readonly<{
     scope: typeof readScope;
     selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
   }>>();
   React.useEffect(() => {
     if (pools.size === 0) return;
-    const { lifetime, machineId } = readScope;
+    const { lifetime, machineId, modelId } = readScope;
     if (!machineId || !lifetime) {
       setLoaded({
         scope: readScope,
@@ -106,6 +109,7 @@ function RoutingHintSelection(
       request: {
         machineId,
         group: { service: group.service, groupId: group.groupId },
+        ...(modelId ? { modelId } : {}),
       },
     })] as const);
     observeSessionModelRoutingHintSelections(

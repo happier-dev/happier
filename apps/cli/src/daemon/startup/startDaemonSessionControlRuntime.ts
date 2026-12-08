@@ -2599,6 +2599,7 @@ export async function startDaemonSessionControlRuntime(
       signal: context?.signal,
       serviceId: request.group.service,
       groupId: request.group.groupId,
+      modelId: request.modelId,
       providerLimitId: request.providerLimitId,
       includeBorrowedQuota: request.includeBorrowedQuota,
       ...(context?.contentMode !== 'e2ee' && !context?.verifiedLocalPeer ? { plainBorrowedQuotaOnly: true } : {}),
