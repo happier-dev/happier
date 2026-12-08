@@ -4,6 +4,7 @@ import { reloadConfiguration } from '@/configuration';
 import { writeDaemonState, clearDaemonStateForTestTeardown } from '@/persistence';
 import { resolveDaemonSpawnSessionByNonce, spawnDaemonSession } from '@/daemon/controlClient';
 import * as controlClient from '@/daemon/controlClient';
+import { listDaemonSessions } from './listDaemonSessions';
 // Prepare normal commands during collection, before their lazy worker dispatcher runs.
 import '@/cli/commands/daemonControl';
 import { handleDaemonCliCommand } from '@/cli/commands/daemon';
@@ -85,7 +86,7 @@ describe('daemon control client (HTTP error responses)', () => {
     envScope.patch({ HAPPIER_HOME_DIR: tmpHomeDir });
     reloadConfiguration();
 
-    await expect(controlClient.listDaemonSessions()).rejects.toThrow('No daemon running');
+    await expect(listDaemonSessions()).rejects.toThrow('No daemon running');
   });
 
   it.each([
@@ -275,7 +276,7 @@ describe('daemon control client (HTTP error responses)', () => {
         controlToken: 'test-token',
       });
 
-      await expect(controlClient.listDaemonSessions()).resolves.toEqual([{ pid: 42, metadata: null }]);
+      await expect(listDaemonSessions()).resolves.toEqual([{ pid: 42, metadata: null }]);
       expect(observedToken).toBe('test-token');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -665,14 +665,6 @@ export async function notifyDaemonProviderAccountUsageAdoption(
   }, options);
 }
 
-export async function listDaemonSessions(): Promise<any[]> {
-  const result = await daemonPost('/list');
-  if (result?.error) {
-    throw new Error(String(result.error));
-  }
-  return result.children || [];
-}
-
 export async function stopDaemonSession(
   sessionId: string,
   options: DaemonControlRequestOptions = {},

@@ -1,56 +1,11 @@
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
-
-import {
-  checkIfDaemonRunningAndCleanupStaleState,
-  inspectDaemonRunningStateAndCleanupStaleState,
-  listDaemonSessions,
-  requestDaemonSessionRunnerRestart,
-  restartAllDaemonSessionRunners,
-  stopDaemon,
-  stopDaemonSession,
-} from '@/daemon/controlClient';
 import type { DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
-import { runDaemonServiceCliCommand } from '@/daemon/service/cli';
-import { getLatestDaemonLog } from '@/ui/logger';
-import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
-import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
-import { readSettings, readStoredCredentials, updateSettings } from '@/persistence';
-import { configuration } from '@/configuration';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
-import {
-  hasObservableDaemonStartProcessExited,
-  hasObservableDaemonStartProcessRunning,
-  waitForDaemonRunningWithinBudget,
-} from '@/daemon/waitForDaemonRunningWithinBudget';
-import { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs } from '@/daemon/startupWaitDefaults';
-import { describeDaemonRestartFailure } from '@/daemon/describeDaemonRestartFailure';
-import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
-import { handleServiceRepairCliCommand } from './service/repair/handleServiceRepairCliCommand';
-import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
-import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
-import {
-  buildDaemonTakeoverNotice,
-  readStartingServiceTargetModeFromEnv,
-  resolveDaemonTakeoverDecision,
-} from '@/daemon/ownership/resolveDaemonTakeoverDecision';
-import {
-  evaluateDaemonStartupServiceConflict,
-  evaluateDefaultFollowingServiceStartup,
-  renderDaemonInstalledServiceConflict,
-  renderDefaultFollowingServiceStandingBy,
-} from '@/daemon/ownership/daemonServiceInventory';
-import {
-  isDaemonStartupSourceServiceManaged,
-  resolveDaemonStartupSourceFromEnv,
-} from '@/daemon/ownership/daemonOwnershipMetadata';
-import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { cmd, createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
+import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 
 async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
@@ -111,12 +66,14 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
   if (daemonSubcommand === 'service') {
     if (args[2] === 'repair') {
+      const { handleServiceRepairCliCommand } = await import('./service/repair/handleServiceRepairCliCommand');
       await handleServiceRepairCliCommand({
         argv: args.slice(2),
         commandPath: 'happier daemon service',
       });
       return;
     }
+    const { runDaemonServiceCliCommand } = await import('@/daemon/service/cli');
     await runDaemonServiceCliCommand({ argv: args.slice(2) });
     return;
   }
@@ -127,6 +84,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   }
 
   if (daemonSubcommand === 'list') {
+    const { listDaemonSessions } = await import('@/daemon/listDaemonSessions');
     const sessions = await listDaemonSessions();
 
     if (sessions.length === 0) {
@@ -146,6 +104,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
 
     try {
+      const { stopDaemonSession } = await import('@/daemon/controlClient');
       const result = await stopDaemonSession(sessionId);
       console.log(result.status === 'stopped' ? ok('Session stopped') : warn('Failed to stop session'));
     } catch {
@@ -158,6 +117,17 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const jsonRequested = args.includes('--json');
     const takeoverRequested = args.includes('--takeover');
     const pluginRecoveryRequested = args.includes('--plugin-recovery');
+    const [
+      { evaluateCurrentDaemonOwner },
+      { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv },
+      { resolveDaemonTakeoverDecision },
+      { configuration },
+    ] = await Promise.all([
+      import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+      import('@/daemon/ownership/daemonOwnershipMetadata'),
+      import('@/daemon/ownership/resolveDaemonTakeoverDecision'),
+      import('@/configuration'),
+    ]);
     const ownership = await evaluateCurrentDaemonOwner();
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible') {
@@ -182,6 +152,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     });
 
     if (takeoverDecision.kind === 'conflict') {
+      const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-start',
         owner: takeoverDecision.owner,
@@ -199,6 +170,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
 
     if (!isDaemonStartupSourceServiceManaged(startupSource) && startupSource !== 'self-restart') {
+      const [
+        { evaluateDaemonStartupServiceConflict, renderDaemonInstalledServiceConflict },
+        { resolveDaemonServiceCliRuntimeFromEnv },
+      ] = await Promise.all([
+        import('@/daemon/ownership/daemonServiceInventory'),
+        import('@/daemon/service/cli'),
+      ]);
       const startupServiceConflict = await evaluateDaemonStartupServiceConflict({
         startupSource,
         runtime: resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env }),
@@ -234,6 +212,17 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         },
       }
       : {};
+    const [
+      { spawnDetachedDaemonStartSync },
+      { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
+      daemonWaitMod,
+      { checkIfDaemonRunningAndCleanupStaleState, inspectDaemonRunningStateAndCleanupStaleState },
+    ] = await Promise.all([
+      import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
+      import('@/daemon/startupWaitDefaults'),
+      import('@/daemon/waitForDaemonRunningWithinBudget'),
+      import('@/daemon/controlClient'),
+    ]);
     // Starting waits until the daemon answers; show that as a timed step (never in --json).
     const steps = createStepPrinter({ enabled: !jsonRequested });
     steps.start('Starting daemon');
@@ -244,12 +233,12 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
       const timeoutMs = readDaemonStartWaitTimeoutMs();
       const pollMs = readDaemonStartWaitPollMs();
-      started = await waitForDaemonRunningWithinBudget({
+      started = await daemonWaitMod.waitForDaemonRunningWithinBudget({
         isRunning: () => checkIfDaemonRunningAndCleanupStaleState(),
-        shouldAbort: () => hasObservableDaemonStartProcessExited(child),
+        shouldAbort: () => daemonWaitMod.hasObservableDaemonStartProcessExited(child),
         // Source loading may outlast the checkpoint before ownership is published.
         // Published startup keeps the existing `starting` response below.
-        isStillStarting: async () => hasObservableDaemonStartProcessRunning(child)
+        isStillStarting: async () => daemonWaitMod.hasObservableDaemonStartProcessRunning(child)
           && (await inspectDaemonRunningStateAndCleanupStaleState()).status !== 'starting',
         timeoutMs,
         pollMs,
@@ -264,6 +253,10 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     if (started) {
       let account: string | undefined;
       try {
+        const [{ readStoredCredentials }, { readAccountIdFromToken }] = await Promise.all([
+          import('@/persistence'),
+          import('@/cloud/decodeJwtPayload'),
+        ]);
         const creds = await readStoredCredentials();
         account = (creds?.token ? readAccountIdFromToken(creds.token) : null) ?? undefined;
       } catch {
@@ -283,6 +276,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         if (account) console.log(`  ${kv('Account:', account)}`);
       }
     } else {
+      const { getLatestDaemonLog } = await import('@/ui/logger');
       const inspection = await inspectDaemonRunningStateAndCleanupStaleState().catch(() => ({ status: 'not-running' as const }));
       const latestDaemonLog = await getLatestDaemonLog().catch(() => null);
       if (inspection.status === 'starting') {
@@ -326,6 +320,22 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   if (daemonSubcommand === 'start-sync') {
     const takeoverRequested = args.includes('--takeover');
     const pluginRecoveryRequested = args.includes('--plugin-recovery');
+    const [
+      { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv },
+      {
+        evaluateDaemonStartupServiceConflict,
+        evaluateDefaultFollowingServiceStartup,
+        renderDaemonInstalledServiceConflict,
+        renderDefaultFollowingServiceStandingBy,
+      },
+      { resolveDaemonServiceCliRuntimeFromEnv },
+      { configuration },
+    ] = await Promise.all([
+      import('@/daemon/ownership/daemonOwnershipMetadata'),
+      import('@/daemon/ownership/daemonServiceInventory'),
+      import('@/daemon/service/cli'),
+      import('@/configuration'),
+    ]);
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     // The default-following service never competes with this home's pinned service for the server
     // it follows: it stands by, and a clean exit keeps its service manager from respawning it.
@@ -343,6 +353,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       for (const line of message.lines) console.log(line);
       process.exit(0);
     }
+    const [
+      { evaluateCurrentDaemonOwner },
+      { readStartingServiceTargetModeFromEnv, resolveDaemonTakeoverDecision },
+    ] = await Promise.all([
+      import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+      import('@/daemon/ownership/resolveDaemonTakeoverDecision'),
+    ]);
     const ownership = await evaluateCurrentDaemonOwner();
     const takeoverDecision = resolveDaemonTakeoverDecision({
       ownership,
@@ -362,6 +379,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
 
     if (takeoverDecision.kind === 'conflict') {
+      const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-start-sync',
         owner: takeoverDecision.owner,
@@ -405,11 +423,14 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const stopOptions = { stopSessions };
     const steps = createStepPrinter({ enabled: !args.includes('--json') });
     if (args.includes('--all')) {
+      const { stopAllDaemonsBestEffort } = await import('@/daemon/multiDaemon');
       await steps.run('Stopping all daemons', () => stopAllDaemonsBestEffort(stopOptions), (result) => result.status === 'stopped' ? 'Stopped all daemons' : 'No daemons were running');
       process.exit(0);
     }
+    const { evaluateCurrentDaemonOwner } = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
     const ownership = await evaluateCurrentDaemonOwner();
     if (ownership.kind !== 'none' && ownership.owner.serviceManaged !== false) {
+      const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-stop',
         owner: ownership.owner,
@@ -417,6 +438,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       console.error(errorFrame(message.title, [...message.lines]));
       process.exit(1);
     }
+    const { stopDaemon } = await import('@/daemon/controlClient');
     await steps.run('Stopping daemon', () => stopDaemon({
       ...stopOptions,
       ...(context.signal ? { signal: context.signal } : {}),
@@ -439,6 +461,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         failure = { error: 'on_update_conflicting_options', message: `--on-update only changes the setting and cannot be combined with ${conflict}.` };
       } else {
         try {
+          const { updateSettings } = await import('@/persistence');
           await updateSettings(current => ({ ...current, restartSessionRunnersOnUpdate: value === 'on' }));
         } catch (error) {
           failure = { error: 'settings_update_failed', message: `Failed to save the setting: ${error instanceof Error ? error.message : String(error)}` };
@@ -471,6 +494,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const sessionId = sessionIdOption.kind === 'present' ? sessionIdOption.sessionId : null;
 
     try {
+      const { requestDaemonSessionRunnerRestart, restartAllDaemonSessionRunners } = await import('@/daemon/controlClient');
       if (sessionId) {
         const result = await requestDaemonSessionRunnerRestart({
           sessionId,
@@ -538,12 +562,22 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     }
 
+    const [
+      { evaluateCurrentDaemonOwner },
+      { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv },
+      { configuration },
+    ] = await Promise.all([
+      import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+      import('@/daemon/ownership/daemonOwnershipMetadata'),
+      import('@/configuration'),
+    ]);
     const ownership = await evaluateCurrentDaemonOwner();
     const takeoverRequested = args.includes('--takeover');
     const takeoverAllowed = takeoverRequested
       && ownership.kind === 'conflict'
       && ownership.owner.serviceManaged === false;
     if (ownership.kind === 'conflict' && !takeoverAllowed) {
+      const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-restart',
         owner: ownership.owner,
@@ -565,6 +599,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       ? 'manual'
       : startupSource;
     if (!isDaemonStartupSourceServiceManaged(startupSourceForServiceConflict)) {
+      const [
+        { resolveDaemonServiceCliRuntimeFromEnv },
+        { evaluateDaemonStartupServiceConflict, renderDaemonInstalledServiceConflict },
+      ] = await Promise.all([
+        import('@/daemon/service/cli'),
+        import('@/daemon/ownership/daemonServiceInventory'),
+      ]);
       const serviceRuntime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
       const startupServiceConflict = await evaluateDaemonStartupServiceConflict({
         startupSource: startupSourceForServiceConflict,
@@ -589,6 +630,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
 
     if (takeoverAllowed && !jsonRequested) {
+      const { buildDaemonTakeoverNotice } = await import('@/daemon/ownership/resolveDaemonTakeoverDecision');
       const notice = buildDaemonTakeoverNotice({ action: 'restart' });
       console.log(warn(notice.title));
       for (const line of notice.lines) {
@@ -596,6 +638,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       }
     }
 
+    const { restartDaemonAndWait } = await import('@/daemon/restartDaemonAndWait');
     const restartSteps = createStepPrinter({ enabled: !jsonRequested });
     restartSteps.start('Restarting daemon');
     let restartResult: Awaited<ReturnType<typeof restartDaemonAndWait>>;
@@ -644,6 +687,10 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(0);
     }
 
+    const [{ getLatestDaemonLog }, { describeDaemonRestartFailure }] = await Promise.all([
+      import('@/ui/logger'),
+      import('@/daemon/describeDaemonRestartFailure'),
+    ]);
     const latestDaemonLog = sessionRunnerRestart
       ? null
       : await getLatestDaemonLog().catch(() => null);
@@ -695,6 +742,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   }
 
   if (daemonSubcommand === 'logs') {
+    const { getLatestDaemonLog } = await import('@/ui/logger');
     const latest = await getLatestDaemonLog();
     if (!latest) {
       console.log(neutral('No daemon logs found'));
@@ -706,6 +754,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
   if (daemonSubcommand === 'install') {
     try {
+      const { runDaemonServiceCliCommand } = await import('@/daemon/service/cli');
       await runDaemonServiceCliCommand({ argv: ['install', ...args.slice(2)] });
     } catch (error) {
       console.error(errorFrame(error instanceof Error ? error.message : 'Unknown error'));
@@ -716,6 +765,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
   if (daemonSubcommand === 'uninstall') {
     try {
+      const { runDaemonServiceCliCommand } = await import('@/daemon/service/cli');
       await runDaemonServiceCliCommand({ argv: ['uninstall', ...args.slice(2)] });
     } catch (error) {
       console.error(errorFrame(error instanceof Error ? error.message : 'Unknown error'));

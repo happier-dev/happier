@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
-it('reads daemon status from a cold CLI without loading the daemon startup runtime', async () => {
+async function runColdDaemonRead(args: readonly string[], expensiveModules: readonly string[]) {
   const repo = resolve(import.meta.dirname, '../../../../..');
   const entry = resolve(repo, 'apps/cli/src/index.ts');
   const privateHome = await mkdtemp(join(tmpdir(), 'happier-daemon-status-loading-'));
@@ -14,26 +14,55 @@ it('reads daemon status from a cold CLI without loading the daemon startup runti
     const script = `
       import { writeSync } from 'node:fs';
       import { registerHooks } from 'node:module';
-      let daemonStartupLoads = 0;
+      const expensiveModules = ${JSON.stringify(expensiveModules)};
+      const loaded = new Set();
       registerHooks({ load(url, context, next) {
-        if (url.endsWith('/daemon/startDaemon.ts') || url.endsWith('/cli/commands/daemonControl.ts')) daemonStartupLoads++;
+        for (const suffix of expensiveModules) {
+          if (url.endsWith(suffix)) loaded.add(suffix);
+        }
         return next(url, context);
       }});
-      process.on('exit', () => writeSync(2, 'daemonStartupLoads=' + daemonStartupLoads + '\\n'));
-      process.argv = [process.execPath, ${JSON.stringify(entry)}, 'daemon', 'status', '--json'];
+      process.on('exit', () => writeSync(2, '\\ncoldReadImports=' + JSON.stringify([...loaded]) + '\\n'));
+      process.argv = [process.execPath, ${JSON.stringify(entry)}, 'daemon', ...${JSON.stringify(args)}];
       await import(${JSON.stringify(pathToFileURL(entry).href)});
     `;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !key.startsWith('HAPPIER_') && key !== 'NODE_OPTIONS' && key !== 'DEBUG',
     ));
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+    return await promisify(execFile)(process.execPath, [
       '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
       '--input-type=module', '-e', script,
     ], { cwd: repo, env: { ...env, HAPPIER_HOME_DIR: privateHome, HAPPIER_CLI_RUNTIME_DISABLE: '1',
-      HAPPIER_CLI_UPDATE_CHECK: '0', TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
-    expect(JSON.parse(stdout)).toMatchObject({ daemon: { running: false, healthy: false } });
-    expect(stderr).toContain('daemonStartupLoads=0\n');
+      HAPPIER_CLI_UPDATE_CHECK: '0', TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } })
+      .then(result => ({ ...result, code: 0 }), (error: unknown) => {
+        if (error instanceof Error && 'code' in error && typeof error.code === 'number'
+            && 'stderr' in error && typeof error.stderr === 'string'
+            && 'stdout' in error && typeof error.stdout === 'string') {
+          return { code: error.code, stderr: error.stderr, stdout: error.stdout };
+        }
+        throw error;
+      });
   } finally {
     await rm(privateHome, { recursive: true, force: true });
   }
+}
+
+it('reads daemon status from a cold CLI without loading the daemon startup runtime', async () => {
+  const { code, stdout, stderr } = await runColdDaemonRead(
+    ['status', '--json'],
+    ['/daemon/startDaemon.ts', '/cli/commands/daemonControl.ts'],
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toMatchObject({ daemon: { running: false, healthy: false } });
+  expect(stderr).toContain('coldReadImports=[]\n');
+}, 120_000);
+
+it('reports when there is no daemon to list without loading service and process control commands', async () => {
+  const { code, stdout, stderr } = await runColdDaemonRead(
+    ['list'],
+    ['/daemon/startDaemon.ts', '/daemon/controlClient.ts', '/daemon/service/cli.ts'],
+  );
+  expect(code).toBe(1);
+  expect(stdout).toBe('');
+  expect(stderr).toContain('coldReadImports=[]\n');
 }, 120_000);

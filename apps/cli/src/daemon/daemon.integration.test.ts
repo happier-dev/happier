@@ -13,8 +13,8 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { listDaemonSessions } from '@/daemon/listDaemonSessions';
 import { 
-  listDaemonSessions, 
   stopDaemonSession, 
   stopDaemonHttp, 
   notifyDaemonSessionStarted, 

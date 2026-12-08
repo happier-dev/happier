@@ -13,7 +13,8 @@ import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
 
-import { listDaemonSessions, stopDaemonHttp, stopDaemonSession } from '@/daemon/controlClient';
+import { stopDaemonHttp, stopDaemonSession } from '@/daemon/controlClient';
+import { listDaemonSessions } from '@/daemon/listDaemonSessions';
 import { readCredentials, readDaemonState } from '@/persistence';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
