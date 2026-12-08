@@ -1,3 +1,4 @@
+import YAML from 'yaml';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -32,7 +33,7 @@ test('nightly-dev verifies exact immutable candidates before promoting rolling r
 
   assert.match(
     raw,
-    /release_verify:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk, verify_source_ci\][\s\S]*?source_binary_smoke_validated:\s*\$\{\{ needs\.verify_source_ci\.outputs\.binary_smoke_preview == 'success' \}\}[\s\S]*?candidate_source_sha:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}[\s\S]*?candidate_cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}[\s\S]*?candidate_stack_version:\s*\$\{\{ needs\.hstack\.outputs\.version \}\}[\s\S]*?candidate_server_version:\s*\$\{\{ needs\.server_runtime\.outputs\.version \}\}[\s\S]*?candidate_ui_web_version:\s*\$\{\{ needs\.ui_web\.outputs\.version \}\}/,
+    /release_verify:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk, verify_source_ci\][\s\S]*?source_binary_smoke_validated:\s*\$\{\{ needs\.verify_source_ci\.outputs\.binary_smoke_production == 'success' \}\}[\s\S]*?candidate_source_sha:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}[\s\S]*?candidate_cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}[\s\S]*?candidate_stack_version:\s*\$\{\{ needs\.hstack\.outputs\.version \}\}[\s\S]*?candidate_server_version:\s*\$\{\{ needs\.server_runtime\.outputs\.version \}\}[\s\S]*?candidate_ui_web_version:\s*\$\{\{ needs\.ui_web\.outputs\.version \}\}/,
     'release verification should consume the exact SHA and immutable versions produced by candidate jobs',
   );
 
@@ -69,13 +70,11 @@ test('nightly-dev verifies exact immutable candidates before promoting rolling r
 test('nightly-dev publishes the newest forward-only CI-certified dev SHA and reports blocked newer heads', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
 
-  assert.match(
-    raw,
-    /verify_source_ci:[\s\S]*?needs:\s*\[prepare_release_candidate\][\s\S]*?timeout-minutes:\s*15[\s\S]*?actions:\s*read[\s\S]*?args=\([\s\S]*?--source-sha "\$SOURCE_SHA"[\s\S]*?--source-branch dev[\s\S]*?verify-existing-ci\.mjs "\$\{args\[@\]\}"/,
-    'the exact candidate SHA must have successful canonical push CI before publication starts',
-  );
-  assert.match(raw, /CI_RUN_ID:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.ci_run_id \}\}/, 'the bound CI run id must be passed through an environment variable');
-  assert.match(raw, /--run-id "\$CI_RUN_ID"/, 'CI run id must be shell-quoted when forwarded to the verifier');
+  const source = YAML.parse(raw).jobs.verify_source_ci;
+  assert.equal(source.uses, './.github/workflows/release-source-validation.yml');
+  assert.equal(source.with.source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
+  assert.equal(source.with.source_branch, 'dev');
+  assert.equal(source.with.ci_run_id, '${{ needs.prepare_release_candidate.outputs.ci_run_id }}');
   assert.match(
     raw,
     /EVENT_NAME[\s\S]*?actions\/workflows\/tests\.yml\/runs\?branch=dev&event=push&status=success&per_page=100[\s\S]*?head_branch == "dev"[\s\S]*?source_sha=\$candidate_sha/,
@@ -232,4 +231,17 @@ test('nightly status projector emits the strict summarizer contract', () => {
     assert.equal(surface?.state, 'partial', `${id} must not become resumable without grouped candidate verification`);
     assert.equal(surface?.identity?.verified, false);
   }
+});
+
+// REL-NIGHTLY-ALIGN-1208: callers must conform before GitHub can start a run.
+for (const name of ['nightly-dev.yml']) test(`${name} passes only declared reusable workflow inputs and all required inputs`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8'));
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (!job.uses?.startsWith('./.github/workflows/')) continue;
+    const called = YAML.parse(await readFile(join(repoRoot, job.uses), 'utf8'));
+    const inputs = called.on.workflow_call.inputs ?? {};
+    for (const input of Object.keys(job.with ?? {})) assert.ok(Object.hasOwn(inputs, input), `${name}/${id}: undeclared ${input}`);
+    for (const [input, schema] of Object.entries(inputs)) if (schema.required) assert.ok(Object.hasOwn(job.with ?? {}, input), `${name}/${id}: missing ${input}`);
+  }
+  assert.equal(workflow.jobs.publish_npm.with.promotion_source_ref, name === 'nightly-dev.yml' ? 'dev' : '${{ inputs.source_ref }}');
 });

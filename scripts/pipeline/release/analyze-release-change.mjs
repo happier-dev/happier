@@ -13,7 +13,7 @@ import { compareMobileNativeRuntimeRefs } from '../expo/project-fingerprint.mjs'
 import { resolveLatestStableReleaseBaseline } from './compute-versioned-component-changes.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { classifyChangedPaths, deriveVersionedComponentChanges, releaseTargets, versionedComponents } from './component-registry.mjs';
-import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
+import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 import { resolveAutomaticReleaseValidationExecution } from '../release-validation/registry.mjs';
 
 /** Artifact scope is a projection of the existing component owner, never a second path classifier.
@@ -162,6 +162,7 @@ export function buildReleaseChangeAnalysis(input) {
 /** @param {ReturnType<typeof buildReleaseChangeAnalysis>} analysis */
 export function renderReleaseChangeAnalysisGitHubOutput(analysis) {
   return [
+    `verification_risks_json=${JSON.stringify(parseReleaseVerificationRisks(analysis.risks))}`,
     `compatibility_analysis_required=${analysis.compatibilityAnalysisRequired}`,
     `risk_cli_upgrade=${analysis.risks.cliUpgrade}`,
     `risk_session_continuity=${analysis.risks.sessionContinuity}`,
