@@ -5,13 +5,14 @@ import {
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
 } from "@happier-dev/protocol";
 import type { AccountLimitsV1, PlanDefinitionV1, PlansConfigV1 } from "@happier-dev/protocol";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { FEATURE_CONFIG } from "@/app/features/catalog/featureServerConfig";
 
-import { readPlansConfig } from "./plansConfig";
+import { isCloudPlansCatalog, readPlansConfig } from "./plansConfig";
 import { isSandboxPlanSource } from "./accountPlanState";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -94,6 +95,8 @@ export type LimitTable =
         planOrder: readonly string[];
         graceDays: number;
         config: PlansConfigV1 | null;
+        teamPlan: PlanDefinitionV1 | null;
+        cloudCatalog: boolean;
     }>
     | Readonly<{ ok: false; error: string }>;
 
@@ -113,6 +116,17 @@ export type ResolvedAccountPlan = Readonly<{
     previousGraceEndsAt?: Date;
 }>;
 
+const cloudTeam = HAPPIER_CLOUD_PLANS_CATALOG_V1.team;
+
+/** Cloud Team allowances that have their own catalog amounts instead of following the configured tier. */
+export const CLOUD_TEAM_MEMBER_LIMITS = Object.freeze({
+    registeredPersistentMachinesMax: cloudTeam.registeredPersistentMachinesPerSeat,
+    concurrentInteractiveRuns: cloudTeam.concurrentInteractiveRunsPerSeat,
+    hostedIngressEventsPerMonth: cloudTeam.hostedIngressEventsPerSeatPerMonth,
+    includedManagedServers: cloudTeam.includedManagedServers,
+    voiceMinutesPerMonth: cloudTeam.voiceMinutesPerMemberPerMonth,
+} satisfies Partial<AccountLimitsV1>);
+
 function parseOptionalPositiveIntEnv(raw: string | undefined): number | undefined {
     if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
     const parsed = Number.parseInt(raw.trim(), 10);
@@ -127,7 +141,7 @@ function parseOptionalNonNegativeIntEnv(raw: string | undefined): number | undef
     return parsed;
 }
 
-function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean): AccountLimitsV1 {
+function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCatalog: boolean): AccountLimitsV1 {
     // `domains` is the configured policy, not the effective one (which reads keep-forever while
     // retention is disabled): limits describe the tier, the sweep still obeys `enabled`.
     const domains = readRetentionPolicyFromEnv(env).domains;
@@ -139,8 +153,10 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean): AccountL
         ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.concurrentInteractiveRuns ?? undefined : undefined);
     const automationConcurrentRuns = parseOptionalNonNegativeIntEnv(env.HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX)
         ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.automationConcurrentRuns ?? undefined : undefined);
-    const hostedIngressEventsPerMonth = parseOptionalNonNegativeIntEnv(env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX)
-        ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.hostedIngressEventsPerMonth ?? undefined : undefined);
+    const catalogIngressEvents = HAPPIER_CLOUD_FREE_LIMITS_V1.hostedIngressEventsPerMonth ?? undefined;
+    const hostedIngressEventsPerMonth = cloudCatalog ? catalogIngressEvents
+        : parseOptionalNonNegativeIntEnv(env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX)
+            ?? (hasPaidPlans ? catalogIngressEvents : undefined);
     return {
         sessionRetentionDays: domains.sessions.mode === "keep_forever" ? null : domains.sessions.inactivityDays,
         subagentRetentionDays: domains.sessionSidechainMessages.mode === "delete_older_than" ? domains.sessionSidechainMessages.days : null,
@@ -171,9 +187,10 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTabl
     const configRead = readPlansConfig(env, now);
     if (!configRead.ok) return { ok: false, error: configRead.error };
     const configured = configRead.config;
+    const cloudCatalog = isCloudPlansCatalog(env);
     let base: AccountLimitsV1;
     try {
-        base = readBaseLimits(env, Boolean(configured?.plans.length));
+        base = readBaseLimits(env, Boolean(configured?.plans.length), cloudCatalog);
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "retention configuration is invalid" };
     }
@@ -206,6 +223,7 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTabl
         }),
     };
     const plans = new Map((config?.plans ?? []).map((plan) => [plan.id, plan] as const));
+    const teamTier = config?.teams ? plans.get(config.teams.limitsFromPlanId) : undefined;
     return {
         ok: true,
         base,
@@ -213,6 +231,10 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTabl
         planOrder: (config?.plans ?? []).map((plan) => plan.id),
         graceDays: config?.graceDays ?? 0,
         config,
+        teamPlan: teamTier && cloudCatalog
+            ? { ...teamTier, limits: { ...teamTier.limits, ...CLOUD_TEAM_MEMBER_LIMITS } }
+            : teamTier ?? null,
+        cloudCatalog,
     };
 }
 
@@ -249,6 +271,29 @@ export function resolveAccountPlan(input: Readonly<{
     if (account.plan === null) return { plan: null, limits: table.base, graceEndsAt: null };
     const plan = table.plans.get(account.plan);
     if (!plan) return { plan: null, limits: UNLIMITED_ACCOUNT_LIMITS, graceEndsAt: null };
+    return resolveKnownPlan(plan, account, table, now);
+}
+
+/** Resolve the configured Team tier with its own allowances and the common plan grace rules. */
+export function resolveTeamPlanLimits(table: Extract<LimitTable, { ok: true }>, planEndsAt: Date | null, now: Date) {
+    const plan = table.teamPlan;
+    return plan ? resolveKnownPlan(plan, { planEndsAt }, table, now) : null;
+}
+
+/** The Team Analytics allowance belongs to the workspace pool. */
+export function withTeamAnalyticsPoolLimit(table: Extract<LimitTable, { ok: true }>, limits: AccountLimitsV1, inGrace: boolean) {
+    const pooled = table.cloudCatalog
+        ? (inGrace ? undefined : cloudTeam.hostedAnalyticsEventsPerMonthPooled)
+        : table.config?.teams?.hostedAnalyticsEventsPerMonthPooled;
+    return pooled === undefined ? limits : { ...limits, hostedAnalyticsEventsPerMonth: pooled };
+}
+
+function resolveKnownPlan(
+    plan: PlanDefinitionV1,
+    account: Pick<PlanStateColumns, 'planEndsAt' | 'planSource'>,
+    table: Extract<LimitTable, { ok: true }>,
+    now: Date,
+): ResolvedAccountPlan {
     if (account.planEndsAt === null) return { plan, limits: plan.limits, graceEndsAt: null };
     if (isSandboxPlanSource(account.planSource)) {
         return account.planEndsAt <= now

@@ -4,7 +4,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
 import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
-import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult,
+import { countRegisteredPersistentMachinesInTx, readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult,
     TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
@@ -76,8 +76,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault, resets] = await Promise.all([
         readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
-        tx.machine.count({ where: { accountId: input.accountId, kind: 'persistent', revokedAt: null,
-            replacedByMachineId: null } }),
+        countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now),
         tx.sessionTurn.count({ where: { status: 'in_progress', workDepth: 0,
             session: { accountId: input.accountId } } }),
         tx.automationRun.count({ where: { accountId: input.accountId,

@@ -22,10 +22,8 @@ export function paidTeamGraceCutoff(table: ResolvedLimitTable, now: Date): Date 
 /** Candidate is the winning Team only when the personal plan cannot outrank it. */
 export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
-    const teamTier = table.ok && table.config?.teams
-        ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
-    if (!table.ok || !teamTier) return sql.sql``;
-    const teamRank = table.planOrder.indexOf(teamTier.id);
+    if (!table.ok || !table.teamPlan) return sql.sql``;
+    const teamRank = table.planOrder.indexOf(table.teamPlan.id);
     const higherPlans = table.planOrder.slice(teamRank);
     const knownPlans = table.planOrder;
     const current = storedInstant(now);
@@ -50,6 +48,24 @@ export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
         )`;
 }
 
+/** Count the persistent Machines paid for by one Team using the same entitlement winner as registration. */
+export async function countTeamRegisteredMachinesInTx(
+    tx: Tx, table: ResolvedLimitTable, teamId: string, now: Date,
+): Promise<number> {
+    const { sql, identifier: id } = storageSql();
+    const [row] = await tx.$queryRaw<Array<{ count: number | bigint }>>(sql.sql`
+        SELECT COUNT(*) AS count
+        FROM ${id('TeamMembership')} poolMember
+        JOIN ${id('Account')} account ON account.${id('id')} = poolMember.${id('accountId')}
+        ${winningTeamJoinSql(table, now)}
+        JOIN ${id('Machine')} machine ON machine.${id('accountId')} = account.${id('id')}
+        WHERE poolMember.${id('teamId')} = ${teamId} AND candidate.${id('id')} = ${teamId}
+          AND machine.${id('kind')} = 'persistent'
+          AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
+    `);
+    return Number(row.count);
+}
+
 /** Effective fields use the same selected Team candidate as entitlement and quota reads. */
 export function effectivePlanColumnsSql(table: ResolvedLimitTable, now: Date): Readonly<{
     planId: Prisma.Sql; source: Prisma.Sql; endsAt: Prisma.Sql;
@@ -65,14 +81,13 @@ export function effectivePlanColumnsSql(table: ResolvedLimitTable, now: Date): R
                 AND (account.${id('planSource')} IS NULL OR
                     account.${id('planSource')} NOT IN (${sql.join([...SANDBOX_PLAN_SOURCES])})))
         )`;
-    const hasTeam = Boolean(table.config?.teams && table.plans.has(table.config.teams.limitsFromPlanId));
-    const winningValue = (teamValue: Prisma.Sql, personalValue: Prisma.Sql) => hasTeam
+    const winningValue = (teamValue: Prisma.Sql, personalValue: Prisma.Sql) => table.teamPlan
         ? sql.sql`CASE WHEN candidate.${id('id')} IS NOT NULL THEN ${teamValue}
             ELSE ${personalValue} END` : personalValue;
     const personalValue = (column: string) => sql.sql`CASE WHEN ${personalIsEffective}
         THEN account.${id(column)} ELSE NULL END`;
     return {
-        planId: winningValue(sql.sql`${table.config?.teams?.limitsFromPlanId}`, personalValue('plan')),
+        planId: table.teamPlan ? winningValue(sql.sql`${table.teamPlan.id}`, personalValue('plan')) : personalValue('plan'),
         source: winningValue(sql.sql`'team'`, personalValue('planSource')),
         endsAt: winningValue(sql.sql`candidate.${id('planEndsAt')}`, personalValue('planEndsAt')),
     };
@@ -102,8 +117,7 @@ type AccountEntitlementSelection = Readonly<{
 
 function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitlementSelection) {
     const { sql, identifier: id } = storageSql();
-    const hasTeam = table.ok && Boolean(table.config?.teams
-        && table.plans.has(table.config.teams.limitsFromPlanId));
+    const hasTeam = table.ok && table.teamPlan !== null;
     const effective = table.ok ? effectivePlanColumnsSql(table, input.now) : null;
     return { hasTeam, effective, matchingAccounts: sql.sql`
         FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
@@ -172,7 +186,7 @@ export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: AccountEnt
     accountId: string; effectivePlanId: string | null; effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
 }>[] }> | Readonly<{ ok: false; error: 'plan_config_unavailable' }>> {
-    const table = resolveLimitTable(input.env);
+    const table = resolveLimitTable(input.env, input.now);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     const rows = await readAccountEntitlementSqlRowsInTx(tx, { table, ...input });
     return { ok: true, rows: rows.map(row => ({ accountId: row.accountId,
@@ -184,7 +198,7 @@ export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: AccountEnt
 export async function countEffectiveAccountPlansInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
     env: NodeJS.ProcessEnv;
 }>) {
-    const table = resolveLimitTable(input.env);
+    const table = resolveLimitTable(input.env, input.now);
     if (!table.ok) return { ok: false, error: table.error } as const;
     if (input.accountIds?.length === 0) return { ok: true, count: 0 } as const;
     const { sql } = storageSql();

@@ -393,6 +393,12 @@ quantity reconciliation. `teamSeats.ts` owns the billable count, and
 `effectiveMembership.ts` supplies the seated-role predicate consumed by access and
 plan entitlement readers.
 
+In unreleased 0.3 source, a paid Happier Cloud Team has one pool of 25 persistent
+Machine registrations per paid seat. The pool includes offline registrations that
+have neither been revoked nor replaced for Accounts whose current entitlement
+comes from that Team. A member whose personal Pro plan takes precedence uses their
+personal allowance. Registration and the Plans usage snapshot read the same pool.
+
 ### Member-created containers
 
 A container a member creates from a Team preset stays in the preset custodian's custody: the

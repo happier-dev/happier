@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import {
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -17,6 +17,7 @@ import {
     admitConcurrentInteractiveRunInTx,
     admitRegisteredPersistentMachineInTx,
 } from "@/app/plans/accountPlanEntitlement";
+import { getPlanQuotaSnapshot } from "@/app/plans/planQuotaSnapshot";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
@@ -56,6 +57,42 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("shares the Cloud Team machine allowance across seated members at registration", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const [first, second, personalPro] = await Promise.all([
+            db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain', plan: 'pro' } }),
+        ]);
+        const team = await db.team.create({ data: { name: 'Cloud machine quota', paidSeats: 3 } });
+        await db.teamMembership.createMany({ data: [first, second, personalPro].map(account => ({
+            accountId: account.id, teamId: team.id, status: 'active', role: 'member',
+        })) });
+        const perSeat = HAPPIER_CLOUD_PLANS_CATALOG_V1.team.registeredPersistentMachinesPerSeat;
+        const limit = team.paidSeats * perSeat;
+        const machines = [
+            ...Array.from({ length: limit - perSeat + 1 }, () => first.id),
+            ...Array.from({ length: perSeat - 2 }, () => second.id),
+            personalPro.id,
+        ];
+        await db.machine.createMany({ data: machines.map(accountId => ({
+            id: randomUUID(), accountId, kind: 'persistent', metadata: encodePlainMachineStoredContent({ host: 'seeded' }),
+        })) });
+        const register = (accountId: string) => inTx(tx => createMachineWithInstallationIdentityInTx(tx, {
+            accountId, machineId: randomUUID(), kind: 'persistent',
+            metadata: encodePlainMachineStoredContent({ host: 'new' }),
+            daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationIdentity: null, contentPublicKeyFingerprint: null, replacementReason: 'test',
+        }));
+
+        expect((await register(second.id)).machine.accountId).toBe(second.id);
+        await expect(register(second.id)).rejects.toMatchObject({
+            code: 'registered_persistent_machines_limit', limit, current: limit,
+        });
+        expect((await getPlanQuotaSnapshot({ accountId: second.id, env: process.env }))?.live.connectedMachines).toBe(limit);
+        expect((await register(personalPro.id)).machine.accountId).toBe(personalPro.id);
     });
 
     it("enforces registeredPersistentMachinesMax at createMachineWithInstallationIdentityInTx for Free (15) and Pro (50) while allowing ephemeral_session_runner", async () => {

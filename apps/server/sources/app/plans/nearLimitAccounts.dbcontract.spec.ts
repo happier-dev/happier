@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -16,7 +16,7 @@ afterAll(async () => { await harness?.close(); });
 
 it('projects Team bucket and personal Voice proximity before the cursor across database providers', async () => {
     const now = new Date('2026-12-06T12:00:00.000Z');
-    const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+    const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
     const suffix = randomUUID();
     const [healthy, teamMember, voiceAccount] = await Promise.all(['a', 'b', 'c'].map(letter => db.account.create({
         data: { id: `near-contract-${letter}-${suffix}`, publicKey: `pk-${randomUUID()}`, plan: 'lite',
@@ -27,7 +27,8 @@ it('projects Team bucket and personal Voice proximity before the cursor across d
     await db.teamMembership.create({ data: { teamId: team.id, accountId: teamMember.id,
         role: 'member', status: 'active' } });
     await db.hostedUsageBucket.create({ data: { ownerKind: 'team', ownerId: team.id,
-        period: '2026-12', metric: 'hosted_ingress_events', reserved: 0, settled: 45_000 } });
+        period: '2026-12', metric: 'hosted_ingress_events', reserved: 0,
+        settled: 2 * HAPPIER_CLOUD_PLANS_CATALOG_V1.team.hostedIngressEventsPerSeatPerMonth - 1 } });
     await db.voiceConversation.create({ data: { accountId: voiceAccount.id, providerId: 'legacy_voice',
         providerConversationId: `legacy-${randomUUID()}`, durationSeconds: 3_000,
         grantPeriodKey: '2026-12', grantedBy: 'subscription' } });

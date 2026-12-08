@@ -6,8 +6,7 @@ import { storageSql } from '@/storage/storageSql';
 import { voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
-import type { LimitTable } from './accountLimits';
-import { withTeamAnalyticsPoolLimit } from './accountPlanEntitlement';
+import { withTeamAnalyticsPoolLimit, type LimitTable } from './accountLimits';
 import { bucketLimit, bucketLimitIsPooledPerSeat } from './planQuotaSnapshot';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
@@ -17,7 +16,7 @@ function storedInstant(now: Date): Date | number {
 }
 
 function operationalLimitSql(table: ResolvedLimitTable, now: Date,
-    value: (limits: AccountLimitsV1) => number, teamValue: (limits: AccountLimitsV1) => Prisma.Sql): Prisma.Sql {
+    value: (limits: AccountLimitsV1) => number, teamValue: (limits: AccountLimitsV1, inGrace: boolean) => Prisma.Sql): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     const current = storedInstant(now);
     const personalCases = [...table.plans].map(([planId, plan]) => sql.sql`
@@ -25,12 +24,10 @@ function operationalLimitSql(table: ResolvedLimitTable, now: Date,
           AND (account.${id('planEndsAt')} IS NULL OR account.${id('planEndsAt')} > ${current})
         THEN (0 + ${value(plan.limits)})`);
     const personal = sql.sql`(CASE ${sql.join(personalCases, ' ')} ELSE (0 + ${value(table.base)}) END)`;
-    const teamId = table.config?.teams?.limitsFromPlanId;
-    const teamTier = teamId ? table.plans.get(teamId) : undefined;
-    if (!teamTier) return personal;
+    if (!table.teamPlan) return personal;
     return sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN
         CASE WHEN candidate.${id('planEndsAt')} IS NULL OR candidate.${id('planEndsAt')} > ${current}
-            THEN ${teamValue(teamTier.limits)} ELSE ${teamValue(table.base)} END
+            THEN ${teamValue(table.teamPlan.limits, false)} ELSE ${teamValue(table.base, true)} END
         ELSE ${personal} END)`;
 }
 
@@ -54,8 +51,8 @@ export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasT
     const ownerId = hasTeam
         ? sql.sql`COALESCE(candidate.${id('id')}, account.${id('id')})` : sql.sql`account.${id('id')}`;
     const bucketPredicates = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
-        const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, limits => {
-            const value = bucketLimit(withTeamAnalyticsPoolLimit(table, limits), metric, false) ?? 0;
+        const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, (limits, inGrace) => {
+            const value = bucketLimit(withTeamAnalyticsPoolLimit(table, limits, inGrace), metric, false) ?? 0;
             return bucketLimitIsPooledPerSeat(metric)
                 ? sql.sql`${value} * candidate.${id('paidSeats')}` : sql.sql`(0 + ${value})`;
         });
