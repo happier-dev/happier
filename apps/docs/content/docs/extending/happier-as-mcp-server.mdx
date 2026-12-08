@@ -106,6 +106,73 @@ Saved Home selection is the normal form. Ad-hoc URL flags remain available for a
 
 Deep reference (host setup and security): [MCP host setup](/extending/mcp-hosts).
 
+### Use two accounts on the same Home
+
+To run two MCP connections for different Happier accounts on the same Home,
+use a separate terminal and set `HAPPIER_HOME_DIR` to an alternate CLI state
+directory. For Happier Cloud, use a fresh directory or confirm that Cloud is
+the active profile in the directory you reuse. For a self-hosted Home, set the
+directory first, then add and select the Home using
+[Server profiles](/apps/cli#server-profiles) before signing in.
+
+If your shell already sets any of `HAPPIER_SERVER_URL`,
+`HAPPIER_LOCAL_SERVER_URL`, `HAPPIER_PUBLIC_SERVER_URL`, `HAPPIER_WEBAPP_URL`,
+or `HAPPIER_ACTIVE_SERVER_ID`, unset those variables in the terminal you use for sign-in and daemon startup.
+That makes both commands use the same saved profile as the MCP entry below.
+Unset any inherited `HAPPIER_TOKEN` in that terminal as well.
+
+<Tabs items={['macOS / Linux', 'Windows']}>
+<Tab value="macOS / Linux">
+
+```bash
+export HAPPIER_HOME_DIR="$HOME/.happier-work"
+happier auth login --no-open --method web
+```
+
+</Tab>
+<Tab value="Windows">
+
+```powershell
+$env:HAPPIER_HOME_DIR = Join-Path $HOME '.happier-work'
+happier auth login --no-open --method web
+```
+
+</Tab>
+</Tabs>
+
+Run sign-in in your own terminal and open its approval link in a browser
+profile signed in to the second account. If an agent is helping, ask it to
+share the command. Keep the one-time approval link in your own terminal and
+browser.
+If the alternate directory is already signed in to the wrong account, repeat
+the login command with `--force` from that directory. To use MCP actions that
+start or manage local sessions, run `happier daemon start` in the same terminal
+after sign-in.
+
+Add a second entry in your MCP host. Set `HAPPIER_HOME_DIR` to the same absolute
+directory you used at sign-in. Give the second entry an environment without
+`HAPPIER_TOKEN` so it uses the stored credentials in that directory. If the
+first entry uses a token, configure it in the first entry’s own environment.
+For example, on macOS:
+
+```json
+{
+  "mcpServers": {
+    "happier-work": {
+      "command": "happier",
+      "args": ["mcp", "serve"],
+      "env": {
+        "HAPPIER_HOME_DIR": "/Users/you/.happier-work"
+      }
+    }
+  }
+}
+```
+
+The directory keeps CLI credentials, settings, and daemon state separate.
+Both MCP processes still run with the operating-system permissions of the
+user who launches them.
+
 ### Filesystem authority on a shared machine
 
 The external server's startup credentials identify its Account. Selecting a
@@ -462,7 +529,11 @@ If you’re targeting a self-hosted server, ensure the MCP host launches Happier
 
 Starting and managing local Agent processes (creating sessions, sending messages, attaching, etc.) generally requires a running Happier daemon on that machine.
 
-If a tool call fails with an error like `No daemon running` (or similar), run:
+If a tool call fails with an error like `No daemon running`, use the same
+`HAPPIER_HOME_DIR` and Home as the MCP process. If its command uses a Home
+selection prefix, pass the same prefix before `daemon start`. If it uses a
+saved profile, select that profile and clear any
+[server-selection overrides](#use-two-accounts-on-the-same-home) in that terminal:
 
 ```bash
 happier daemon start
