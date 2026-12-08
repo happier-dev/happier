@@ -1,5 +1,4 @@
 import { readFile, readdir } from 'node:fs/promises';
-import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -7,11 +6,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import { consumeDeploymentExecEnvForHost, prepareDeploymentBackupEnvironmentForHost } from './deploymentExecEnvPort';
 import * as backupEnvironment from './deploymentExecEnvPort';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves both selected database bindings with one retained destination loan when primary is %s', async databaseName => {
     await withTempDir('pre-migration-operands-', async root => {
         const seed = new Uint8Array(32).fill(67);
-        const installationPublicKey = nacl.sign.keyPair.fromSeed(seed).publicKey;
+        const installationXWingPublicKey = (await machineSecretGrantTestKeys(seed)).xWingPublicKey;
         const subject = { v: 1 as const, environmentId: 'environment', machineId: 'machine', installationId: 'installed' };
         const database: Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }> = {
             purpose: 'variable', phase: 'runtime', name: databaseName, source: { kind: 'value', value: 'reviewed database' },
@@ -29,12 +29,12 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
             purpose: 'backupDestination', configKey: 'destination', role,
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
         }));
-        const grants = roles.map(role => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret', resourceId: role,
-            resourceRevision: 1 }, installationPublicKey, content: { kind: 'secret', value: `credential-${role}` } }));
-        for (const selected of databases) grants.push(sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
-            binding: { purpose: 'variable', phase: 'runtime', name: selected.name } }, installationPublicKey,
+        const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret', resourceId: role,
+            resourceRevision: 1 }, installationXWingPublicKey, content: { kind: 'secret', value: `credential-${role}` } })));
+        for (const selected of databases) grants.push(await sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
+            binding: { purpose: 'variable', phase: 'runtime', name: selected.name } }, installationXWingPublicKey,
             content: { kind: 'environmentValues', definition: selected.source } }));
-        const preparation = { ...subject, installationPrivateSeed: seed, bindings: [...uses, ...databases, ...unselectedVariables], grants,
+        const preparation = { ...subject, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [...uses, ...databases, ...unselectedVariables], grants,
             backupDestinationUses: uses, backupConfigBaseDir: root, assertCurrent: async () => {} };
         const prepare = Reflect.get(backupEnvironment, 'prepareDeploymentBackupEnvironmentForHost');
         expect(prepare).toBeTypeOf('function');
@@ -82,7 +82,7 @@ it('lends device-local Vault password and scoped B2 credentials to restic withou
             backupVaultCredentials: { repositoryPassword: 'local-restic-password', accessKeyId: 'scoped-key', secretAccessKey: 'scoped-secret', readOnly: true },
             databaseBindings: [],
             preparation: { environmentId: 'environment', machineId: 'machine', installationId: 'installed',
-                installationPrivateSeed: new Uint8Array(32).fill(11), bindings: [], grants: [], backupDestinationUses: [],
+                installationXWingSeed: new Uint8Array(32).fill(11), bindings: [], grants: [], backupDestinationUses: [],
                 backupConfigBaseDir: root, assertCurrent: async () => {} },
             signal: job.signal, isCurrent: () => true,
         });

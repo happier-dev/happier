@@ -37,6 +37,7 @@ import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentAction
 import { createWorkflowDataPluginRuntimeFixture } from './targets/workflowDataPluginRuntime.testkit';
 import { createPullRequestPreviewDataCreationJourneyFixture, createPullRequestPreviewEnvironmentContent }
     from './pullRequestPreviewComposeJourney.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Genuine vendor HTTP boundary; the production Undici Agent and host services remain real.
 vi.mock('undici', async importOriginal => {
@@ -66,6 +67,7 @@ describe('ordinary preview data teardown composition', () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
             const credentials = { token, encryption: null };
             const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'host-installation', createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
                 privateKey: encodeBase64(installation.secretKey, 'base64url') });

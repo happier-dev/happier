@@ -67,6 +67,7 @@ import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentAction
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
 import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDeployment.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const repository = {
     provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -145,6 +146,7 @@ it.skipIf(process.platform !== 'linux').each([
         vi.stubEnv('HAPPIER_HOME_DIR', join(home.baseDir, 'requester-home'));
         reloadConfiguration();
         const installed = readS0ControllerCredentials(home);
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
             () => installationBoundary.getStore() ?? readS0Installation(home));
         cleanup.push(() => { identity.mockRestore(); });

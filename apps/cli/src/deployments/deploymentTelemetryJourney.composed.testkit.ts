@@ -92,6 +92,7 @@ import {
     DatabaseCaptureQueriesListResultV1Schema, DatabaseCaptureQueryGetResultV1Schema,
     DatabaseCaptureTracesListResultV1Schema, DatabaseCaptureTraceGetResultV1Schema,
 } from '@happier-dev/database-protocol';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // The incumbent journey substitutes sudo/getent for its isolation tests. This
 // native leg uses the actual OS API, including execFile's promisify contract.
@@ -370,6 +371,7 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                 });
                 cleanup.push(async () => { nativeObservation.mockRestore(); });
                 vi.stubEnv('HAPPIER_CLI_SUBPROCESS_PREFER_TSX', '1');
+                vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                     () => installationBoundary.getStore() ?? readS0Installation(home));
                 const credentials = readS0ControllerCredentials(home);

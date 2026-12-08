@@ -46,7 +46,7 @@ describe('connector credential cleanup', () => {
     const execution = withReachabilityJoinCredential({ selection: { provider: { kind: 'builtin', id: 'tailscale' }, config: {},
       credentialRefs: [{ purpose: 'network.join', credentialRef: { kind: 'savedSecret', ref, resourceRevision: 3 } }] },
       target: { serverId: 'srv_home', machineId: fixture.machine.id, installationId: fixture.installation.installationId },
-      runtime, machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId }, installationPublicKey: fixture.pair.publicKey,
+      runtime, machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId },
       // A local same-Account caller supplies its accepted operation; no requester projection is needed.
       context: { operationAcceptance: { operationId: 'cleanup-operation', accept() {} } }, signal: ingress.signal,
       isCurrent: runtime.isCurrent }, async () => {

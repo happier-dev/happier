@@ -13,6 +13,9 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { writeMachineConnectorSecretGrantForHost, prepareMachineConnectorSecretGrantRemovalForHost,
   type MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 
@@ -32,7 +35,7 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
   target: Readonly<{ serverId: string; machineId: string; installationId: string }>;
   runtime: NonNullable<Awaited<ReturnType<ApiMachineClient['resolveMachineSetupRuntime']>>>;
   machineAdmission: Readonly<{ actorAccountId: string; custodianAccountId: string }>;
-  installationPublicKey: Uint8Array;
+  /** The installed identity whose X-Wing recipient receives the join grant (the target is this Machine). */
   installationIdentityFile?: string;
   context: ActionExecutorContext;
   signal: AbortSignal;
@@ -64,6 +67,10 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
       machineAdmission: input.machineAdmission, serverHttpBaseUrl, isCurrent });
     return localContext;
   })();
+  const identity = readInstallationIdentityIfExistsSync(input.installationIdentityFile);
+  if (!identity || identity.installationId !== input.target.installationId) return refuse('credential_unavailable');
+  const installationXWingPublicKey = decodeBase64(
+    await readInstallationXWingPublicKey(identity, input.installationIdentityFile), 'base64url');
   const subject = reachabilityConnectorSubject(input.selection, input.target);
   const grantRequest = { credentials, context: input.context, signal: input.signal,
     // Signed storage operands use the admitted Home identity, not its caller-local profile label.
@@ -93,7 +100,7 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
         let grant: Awaited<ReturnType<typeof writeMachineConnectorSecretGrantForHost>>;
         try {
           grant = await writeMachineConnectorSecretGrantForHost({ ...admittedRequest,
-            installationPublicKey: input.installationPublicKey, token: bytes });
+            installationXWingPublicKey, token: bytes });
         } finally { bytes.fill(0); }
         if (grant.grantRef !== machineSecretGrantSubjectKey(subject)) return refuse('invalid_action_output');
         return await consume({ grantRef: grant.grantRef, contentDigest, grantRequest: admittedRequest });

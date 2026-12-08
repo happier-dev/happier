@@ -85,6 +85,7 @@ import type { ExternalActionApprovalReplay } from '@/rpc/handlers/externalAction
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { logger } from '@/ui/logger';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => {
   vi.restoreAllMocks(); syncBuiltinESMExports(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
@@ -121,6 +122,7 @@ async function createPreparationNativeRpc(input: Readonly<{
   const { machineAdmission } = input;
   const machineId = machineAdmission.machineId;
   // The installation file is an OS boundary; keep its custody opener real.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
     installationId: machineAdmission.installationId, createdAt: 1,
     publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),

@@ -39,6 +39,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Preset acquisitions (app Create one, CLI preset) omit the controller; Home's continuation names it (#160 op dbe4cd8c).
 // A sealed preset's policy children are opened only by its keyholder controller; the public declaration omits them (F14, #161).
@@ -104,6 +105,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const guestReturned = Promise.withResolvers<void>();
   const releaseGuest = Promise.withResolvers<void>();
   let guestMetadata: Record<string, unknown> = {};
+  if (firstHandoff) vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   if (firstHandoff) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
     version: 1, installationId: guest.installationId, createdAt: 1,
     publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),

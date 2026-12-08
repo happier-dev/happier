@@ -3,15 +3,10 @@ import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { sealMachineSecretGrantEnvelopeV1 } from '@happier-dev/deployments';
 import { DeploymentNonSecretVariableBindingSourceV1Schema, EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { MachineSecretGrantSubjectV1Schema, MachineSecretGrantStoredReadV1Schema, MachineSecretGrantSubjectStoredReadV1Schema, machineSecretGrantSubjectKey, type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxSecretKeyFromSeed,
-    openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { MachineSecretGrantSubjectV1Schema, MachineSecretGrantStoredReadV1Schema, MachineSecretGrantSubjectStoredReadV1Schema, machineSecretGrantSubjectKey, machineSecretGrantXWingContextV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
 const contentSchema = z.discriminatedUnion('kind', [
-    // Retained development ciphertext may carry its historical uses list.
-    // Drop those fields here; current binding admission owns use permissions.
-    z.object({ kind: z.literal('secret'), value: z.string() }),
+    z.strictObject({ kind: z.literal('secret'), value: z.string() }),
     z.strictObject({ kind: z.literal('environmentValues'), binding: z.strictObject({ purpose: z.literal('variable'),
         phase: EnvironmentVariableBindingV1Schema.shape.phase, name: EnvironmentVariableBindingV1Schema.shape.name,
         grantRef: EnvironmentVariableBindingV1Schema.shape.grantRef }), definition: DeploymentNonSecretVariableBindingSourceV1Schema }),
@@ -29,48 +24,45 @@ export type MachineSecretGrantReadContentV1 = MachineSecretGrantContentV1
         definition: z.infer<typeof DeploymentNonSecretVariableBindingSourceV1Schema> }>;
 
 
-/** Uses the installed signing identity's established box conversion, never another keypair. */
-export function sealMachineSecretGrant(input: Readonly<{
-    subject: MachineConnectorSecretGrantSubjectV1;
-    installationPublicKey: Uint8Array;
-    content: Extract<MachineSecretGrantContentV1, { kind: 'connectorToken' }>;
-}>): Extract<ReturnType<typeof sealMachineSecretGrantEnvelopeV1>, { kind: 'connectorToken' }>;
-export function sealMachineSecretGrant(input: Readonly<{
-    subject: MachineSecretGrantSubjectV1;
-    installationPublicKey: Uint8Array;
-    content: MachineSecretGrantContentV1;
-}>): ReturnType<typeof sealMachineSecretGrantEnvelopeV1>;
-export function sealMachineSecretGrant(input: Readonly<{
-    subject: MachineSecretGrantSubjectV1;
-    installationPublicKey: Uint8Array;
-    content: MachineSecretGrantContentV1;
-}>): MachineSecretGrantV1 {
+type SealInput<Subject, Content> = Readonly<{
+    subject: Subject;
+    /** The installation's independent X-Wing recipient key, as registered on its Machine. */
+    installationXWingPublicKey: Uint8Array;
+    content: Content;
+}>;
+
+/** Seals with X-Wing purpose `machine-secret-grant`, bound to the exact subject; the classical box is never written. */
+export async function sealMachineSecretGrant(input: SealInput<MachineConnectorSecretGrantSubjectV1,
+    Extract<MachineSecretGrantContentV1, { kind: 'connectorToken' }>>,
+): Promise<Extract<Awaited<ReturnType<typeof sealMachineSecretGrantEnvelopeV1>>, { kind: 'connectorToken' }>>;
+export async function sealMachineSecretGrant(input: SealInput<MachineSecretGrantSubjectV1, MachineSecretGrantContentV1>,
+): Promise<Awaited<ReturnType<typeof sealMachineSecretGrantEnvelopeV1>>>;
+export async function sealMachineSecretGrant(input: SealInput<MachineSecretGrantSubjectV1, MachineSecretGrantContentV1>,
+): Promise<MachineSecretGrantV1> {
     const admitted = envelopeSchema.safeParse({ subject: input.subject, content: input.content });
     if (!admitted.success || admitted.data.subject.kind !== admitted.data.content.kind) {
         throw new PluginError({ code: 'secret_missing', message: 'Installation grant subject is unavailable' });
     }
-    return sealMachineSecretGrantEnvelopeV1({ ...admitted.data, seal: plaintext => {
-        const recipientPublicKey = deriveBoxPublicKeyFromEd25519PublicKey(input.installationPublicKey);
-        return encodeBase64(sealBoxBundle({ plaintext, recipientPublicKey,
-            randomBytes: length => new Uint8Array(randomBytes(length)) }));
-    } });
+    return await sealMachineSecretGrantEnvelopeV1({ ...admitted.data, seal: plaintext => sealMachineSecretGrantBoxV1({
+        plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
+        context: machineSecretGrantXWingContextV1(admitted.data.subject), randomBytes: length => new Uint8Array(randomBytes(length)),
+    }) });
 }
 
-/** The exact subject is authenticated inside the sealed plaintext. */
-export function openMachineSecretGrant(input: Readonly<{
+/** The exact subject is authenticated by the X-Wing context and again inside the sealed plaintext. */
+export async function openMachineSecretGrant(input: Readonly<{
     grant: MachineSecretGrantV1;
     machineId: string;
     installationId: string;
-    installationPrivateSeed: Uint8Array;
-}>): MachineSecretGrantReadContentV1 | null {
+    /** The installation's durably held X-Wing seed; never the Ed25519 signing seed. */
+    installationXWingSeed: Uint8Array;
+}>): Promise<MachineSecretGrantReadContentV1 | null> {
     let plaintext: Uint8Array | null = null;
-    let recipientSecretKey: Uint8Array | undefined;
     try {
         const parsed = MachineSecretGrantStoredReadV1Schema.safeParse(input.grant);
-        if (!parsed.success || input.installationPrivateSeed.length !== 32
-            || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId) return null;
-        recipientSecretKey = deriveBoxSecretKeyFromSeed(input.installationPrivateSeed);
-        plaintext = openBoxBundleWithSecretKey({ bundle: decodeBase64(parsed.data.sealedContent), recipientSecretKey });
+        if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId) return null;
+        plaintext = await openMachineSecretGrantBoxV1({ sealedContent: parsed.data.sealedContent,
+            recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(parsed.data) });
         if (!plaintext) return null;
         const decoded: unknown = JSON.parse(new TextDecoder().decode(plaintext));
         const opened = storedEnvelopeSchema.safeParse(decoded);
@@ -86,6 +78,5 @@ export function openMachineSecretGrant(input: Readonly<{
         return null;
     } finally {
         plaintext?.fill(0);
-        recipientSecretKey?.fill(0);
     }
 }

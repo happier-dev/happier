@@ -8,9 +8,8 @@ import type {
     DatabaseStatsOperationInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PostgresqlConnection } from '@happier-dev/databases/connection/postgresql';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { DatabaseConnectionOperationRunner } from '@happier-dev/databases/connection';
 import type { StoredCredentials } from '@/persistence';
@@ -75,10 +74,11 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
             const openConnection = isPostgresql
                 ? (await import('@happier-dev/databases/connection/postgresql')).openPostgresqlConnection
                 : (await import('@happier-dev/databases/connection/mysql')).openMysqlConnection;
+            const seed = await readOrCreateInstallationXWingSeed(installation);
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: target.environment.environmentId,
-                machineId: host.machineId, installationId: input.installationId,
-                installationPrivateSeed: decodeBase64(installation.privateKey, 'base64url').slice(0, 32),
-                bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent });
+                machineId: host.machineId, installationId: input.installationId, installationXWingSeed: seed,
+                bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent })
+                .finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
                 if (!password) return refuse(write ? 'write_role_setup_required' : 'read_role_setup_required');

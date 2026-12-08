@@ -4,7 +4,6 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentImageV1, DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -23,6 +22,7 @@ import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nat
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import * as adapter from './nativeRestore';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const artifactDirectory = process.env.HAPPIER_SQLITE_TEST_ARTIFACT_DIR;
 // Vitest deliberately isolates HOME. The real Docker boundary needs its OS
@@ -81,9 +81,9 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                 async resolveExecutable() { throw new Error('The native tool owner resolves Docker'); }, resolvePath: async path => String(path) });
             const seed = new Uint8Array(32).fill(67);
             const environmentPort = (phase: 'build' | 'runtime') => createDeploymentExecEnvPortForHost({ source, phase, signal: controller.signal,
-                isCurrent: () => true, prepare: ({ phase }: { phase: 'build' | 'runtime' }) => prepareEnvironmentSecretBindingsForLaunch({
+                isCurrent: () => true, prepare: async ({ phase }: { phase: 'build' | 'runtime' }) => prepareEnvironmentSecretBindingsForLaunch({
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                    installationPrivateSeed: seed, phase, bindings: [], grants: [], assertCurrent: source.assertCurrent }) });
+                    installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase, bindings: [], grants: [], assertCurrent: source.assertCurrent }) });
             const envPort = environmentPort('runtime');
             let failNextResume = false;
             const io: ProjectNativeToolchainIo = { async resolveTool() { return null; }, run(request) {
@@ -145,9 +145,9 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             await mkdir(repository);
             const binding = { purpose: 'backupDestination' as const, configKey: 'destination' as const, role: 'repositoryPassword' as const,
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('native-sqlite-repository'), resourceRevision: 1 } };
-            const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
+            const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
                 machineId: source.machineId, installationId: source.installationId, resourceId: 'native-sqlite-repository', resourceRevision: 1 },
-                installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, content: { kind: 'secret', value: randomUUID() } });
+                installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: randomUUID() } });
             const configuration: DeploymentBackupConfigurationV1 = { configRevision: 1,
                 destinationRef: { pluginId: 'fixture.storage', localId: 'local' }, occurrenceId: 'sqlite-storage', config: {},
                 credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
@@ -162,7 +162,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     keys: render.keys, settleNative: project.settleNative }, async context => {
                 const backup = await prepareDeploymentBackupEnvironmentForHost({ repository, local: { path: repository }, databaseBindings: [],
                     signal: context.operation.signal!, isCurrent: () => true, preparation: { environmentId: source.environmentId,
-                        machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                        machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                         bindings: [binding], backupDestinationUses: [binding], grants: [grant], backupConfigBaseDir: root, assertCurrent: source.assertCurrent } });
                 try {
                     const runtimeImage = await project.prepareResticRuntime({ render, context });

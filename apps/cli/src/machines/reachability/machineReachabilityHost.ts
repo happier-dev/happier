@@ -58,7 +58,6 @@ export type MachineReachabilityHostDependencies = Readonly<{
   settleNative?(): Promise<void>;
   runtime?: NonNullable<Awaited<ReturnType<ApiMachineClient['resolveMachineSetupRuntime']>>>;
   machineAdmission?: Readonly<{ actorAccountId: string; custodianAccountId: string }>;
-  installationPublicKey?: Uint8Array;
   installationIdentityFile?: string;
   runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
   readNetworkInterfaces?: typeof networkInterfaces;
@@ -679,9 +678,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             deps.context.operationProgress?.update({ phase: 'setup_applied' });
           } else {
           const review = plan.basis.credentialFileReview;
-          if (!deps.runtime || !deps.machineAdmission || !deps.installationPublicKey) return refuse('credential_unavailable');
+          if (!deps.runtime || !deps.machineAdmission) return refuse('credential_unavailable');
           await withReachabilityJoinCredential({ selection: change.selection, target: deps.target, runtime: deps.runtime,
-            machineAdmission: deps.machineAdmission, installationPublicKey: deps.installationPublicKey,
+            machineAdmission: deps.machineAdmission,
             ...(deps.installationIdentityFile ? { installationIdentityFile: deps.installationIdentityFile } : {}),
             context: deps.context, signal: deps.context.signal ?? new AbortController().signal, isCurrent: credentialCurrent }, async grant => {
             const file: Extract<MachineRecipeStepV1, { kind: 'file' }> = { id: 'access-provider-setup-key', kind: 'file',

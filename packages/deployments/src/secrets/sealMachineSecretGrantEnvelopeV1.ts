@@ -7,12 +7,12 @@ type GrantContent = Readonly<{ kind: 'secret'; value: string }>
     | Readonly<{ kind: 'connectorToken'; token: string }>;
 
 /** The installation envelope has one wire author; hosts supply their crypto adapter. */
-export function sealMachineSecretGrantEnvelopeV1(input: Readonly<{
+export async function sealMachineSecretGrantEnvelopeV1(input: Readonly<{
     subject: MachineSecretGrantSubjectV1;
     content: GrantContent;
-    seal(plaintext: Uint8Array): string;
-}>): ReturnType<typeof MachineSecretGrantV1Schema.parse> {
+    seal(plaintext: Uint8Array): Promise<string>;
+}>): Promise<ReturnType<typeof MachineSecretGrantV1Schema.parse>> {
     const plaintext = new TextEncoder().encode(JSON.stringify({ subject: input.subject, content: input.content }));
-    try { return { ...input.subject, sealedContent: input.seal(plaintext) }; }
+    try { return { ...input.subject, sealedContent: await input.seal(plaintext) }; }
     finally { plaintext.fill(0); }
 }

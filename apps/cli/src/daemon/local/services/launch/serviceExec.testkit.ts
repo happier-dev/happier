@@ -21,6 +21,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createNativeComposeLifecycle, type NativeComposeEnvironmentProject } from './nativeComposeLifecycle';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 export async function withFiniteComposeFixture(run: (fixture: Readonly<{
     project: NativeComposeEnvironmentProject;
@@ -110,13 +111,13 @@ export async function withFiniteComposeFixture(run: (fixture: Readonly<{
         })];
         const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings, previousBindings: [],
             runtimeInstallations: [{ machineId: source.machineId, installationId: source.installationId,
-                publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey }], existingGrants: [],
+                publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [],
             materializer: createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources,
                 resourceCatalogState: 'ready', isCurrent: () => true }), assertCurrent: source.assertCurrent });
         const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal: controller.signal,
-            isCurrent: () => true, prepare: ({ phase }: { phase: Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['phase'] }) => prepareEnvironmentSecretBindingsForLaunch({
+            isCurrent: () => true, prepare: async ({ phase }: { phase: Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['phase'] }) => prepareEnvironmentSecretBindingsForLaunch({
                 environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                installationPrivateSeed: seed, phase, bindings,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase, bindings,
                 grants: prepared.grants.filter(grant => grant.kind !== 'secret' || !options.withdrawnResourceIds?.includes(grant.resourceId)),
                 assertCurrent: source.assertCurrent }) });
         const io: ProjectNativeToolchainIo = options.nativeExecutableIo ? {

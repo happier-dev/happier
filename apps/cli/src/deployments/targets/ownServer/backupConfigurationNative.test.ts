@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { access, chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { RESTIC_RUNTIME_V1, buildResticRequestV1, testDeploymentBackupDestinationV1 } from '@happier-dev/deployments';
@@ -13,6 +12,7 @@ import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant
 import { installRestoreBoundary } from './nativeRestore.testkit';
 import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it('runs a repository operation with native custody before any Compose render or deployment exists', async () => {
     await withFiniteComposeFixture(async ({ docker, source, root, exec, io, project }) => {
@@ -23,14 +23,14 @@ it('runs a repository operation with native custody before any Compose render or
             purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 },
         };
-        const grants = [sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+        const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
             environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-            resourceId: 'password', resourceRevision: 1 }, installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-repository-password' } })];
         const signal = new AbortController().signal;
         const destination = createDeploymentBackupEnvironmentForHost({ repository: 's3:https://fixture.invalid/backup',
             signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 bindings: [binding], backupDestinationUses: [binding], grants, backupConfigBaseDir: root,
                 async assertCurrent() {} } });
         let passwordPath = '';
@@ -78,14 +78,14 @@ it.each([
             purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 },
         };
-        const grants = [sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+        const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
             environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-            resourceId: 'password', resourceRevision: 1 }, installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-repository-password' } })];
         const signal = new AbortController().signal;
         const prepareDestination = async (selectedLocal = local) => createDeploymentBackupEnvironmentForHost({ repository, local: selectedLocal,
             signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 bindings: [binding], backupDestinationUses: [binding], grants, backupConfigBaseDir: root,
                 async assertCurrent() {} } });
         try {
@@ -164,18 +164,18 @@ it('retains both password captures for an explicit repository re-key and retires
         await installRestoreBoundary(root, 'repositoryOnly');
         const seed = new Uint8Array(32).fill(48);
         const signal = new AbortController().signal;
-        const destination = (resourceId: string) => {
+        const destination = async (resourceId: string) => {
             const binding: Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> = {
                 purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 },
             };
-            const grants = [sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+            const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
                 environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                resourceId, resourceRevision: 1 }, installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+                resourceId, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                 content: { kind: 'secret', value: `private-${resourceId}` } })];
             return createDeploymentBackupEnvironmentForHost({ repository: 's3:https://fixture.invalid/backup',
                 signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
-                    machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                    machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                     bindings: [binding], backupDestinationUses: [binding], grants, backupConfigBaseDir: root,
                     async assertCurrent() {} } });
         };

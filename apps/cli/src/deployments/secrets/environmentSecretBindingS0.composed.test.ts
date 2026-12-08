@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -7,6 +7,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const variable = (name: string, phase: 'build' | 'runtime',
     source: Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }>['source']) => ({
@@ -24,7 +25,8 @@ describe('S0 exact installation secret custody', () => {
         variable('S0_SECRET', 'runtime', { kind: 'secret', ref, resourceRevision: 1 }),
         variable('PORT', 'runtime', { kind: 'value', value: '3000' }),
     ];
-    const installation = { machineId: 's0-guest', installationId: 's0-installation', publicKey };
+    const installation = { machineId: 's0-guest', installationId: 's0-installation', publicKey, xWingPublicKey: new Uint8Array() };
+    beforeAll(async () => { installation.xWingPublicKey = (await machineSecretGrantTestKeys(seed)).xWingPublicKey; });
     // This callback is the admitted storage/transport boundary. The program
     // journey exercises the real authority/CAS producer rather than mocking it.
     const assertCurrent = async () => {};
@@ -56,7 +58,7 @@ describe('S0 exact installation secret custody', () => {
             previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
             existingGrants: [], materializer: materializer(), assertCurrent });
         const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
-            installationPrivateSeed: seed, bindings: selected, grants: prepared.grants, assertCurrent };
+            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: selected, grants: prepared.grants, assertCurrent };
         const composeBuild = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, phase: 'build' });
         const railpackBuild = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, phase: 'build', railpack: true,
             buildVariableAliases: new Map([['NEXT_PUBLIC_SITE', 'HAPPIER_RAILPACK_BUILD_ENV_0']]) });
@@ -85,7 +87,7 @@ describe('S0 exact installation secret custody', () => {
             previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
             existingGrants: [], assertCurrent });
         const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
-            installationPrivateSeed: seed, phase: 'build' as const, railpack: true, bindings: selected, grants: prepared.grants, assertCurrent };
+            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'build' as const, railpack: true, bindings: selected, grants: prepared.grants, assertCurrent };
         const build = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, buildVariableAliases: new Map([
             ['DOCKER_HOST', 'HAPPIER_RAILPACK_BUILD_ENV_0'], ['EMPTY', 'HAPPIER_RAILPACK_BUILD_ENV_1'],
         ]) });
@@ -101,7 +103,8 @@ describe('S0 exact installation secret custody', () => {
 
     it('projects required secret uses from binding phase and current destinations, independently of stored resource grants', async () => {
         const second = { machineId: 'second-runtime', installationId: 'second-installed',
-            publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38)).publicKey };
+            publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38)).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(38))).xWingPublicKey };
         const runtime = bindings[0];
         if (runtime.purpose !== 'variable' || runtime.source.kind !== 'secret') throw new Error('Expected runtime secret fixture');
         const build = { ...runtime, phase: 'build' as const };
@@ -137,7 +140,7 @@ describe('S0 exact installation secret custody', () => {
         for (const _launch of ['deploy', 'unattended-redeploy', 'rollback']) {
             const launch = await prepareEnvironmentSecretBindingsForLaunch({
                 environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
-                installationPrivateSeed: seed, phase: 'runtime', bindings, grants: unattended.grants, assertCurrent,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings, grants: unattended.grants, assertCurrent,
             });
             expect(launch.env.S0_SECRET).toBe(secret);
             expect(launch.env.PORT).toBe('3000');
@@ -155,7 +158,7 @@ describe('S0 exact installation secret custody', () => {
             existingGrants: [], materializer: materializer(), assertCurrent,
         });
         const input = { environmentId: 'staging', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed,
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
             phase: 'runtime' as const, bindings, grants: prepared.grants, assertCurrent };
         await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, installationId: 'replacement' }))
             .rejects.toMatchObject({ data: { code: 'secret_missing' } });
@@ -180,7 +183,7 @@ describe('S0 exact installation secret custody', () => {
         expect(unattended.grants).toEqual(prepared.grants);
         expect(unattended.grants.every((grant, index) => grant === prepared.grants[index])).toBe(true);
         const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'staging',
-            machineId: installation.machineId, installationId: installation.installationId, installationPrivateSeed: seed,
+            machineId: installation.machineId, installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
             phase: 'runtime', bindings: renamed, grants: unattended.grants, assertCurrent });
         try {
             expect(launch.env.RENAMED_SECRET).toBe(secret);
@@ -190,11 +193,12 @@ describe('S0 exact installation secret custody', () => {
     });
 
     it('selects A/B runtime and builder C bindings while deduplicating coincident resource seals', async () => {
-        const installed = (machineId: string, byte: number) => {
+        const installed = async (machineId: string, byte: number) => {
             const privateSeed = new Uint8Array(32).fill(byte);
-            return { machineId, installationId: `installed-${machineId}`, publicKey: tweetnacl.sign.keyPair.fromSeed(privateSeed).publicKey, privateSeed };
+            return { machineId, installationId: `installed-${machineId}`, publicKey: tweetnacl.sign.keyPair.fromSeed(privateSeed).publicKey,
+                xWingPublicKey: (await machineSecretGrantTestKeys(privateSeed)).xWingPublicKey, privateSeed };
         };
-        const a = installed('A', 41), b = installed('B', 42), c = installed('C', 43);
+        const a = await installed('A', 41), b = await installed('B', 42), c = await installed('C', 43);
         const source = { kind: 'secret' as const, ref, resourceRevision: 1 };
         const runtime = variable('RUNTIME_SECRET', 'runtime', source);
         const build = variable('BUILD_SECRET', 'build', source);
@@ -213,7 +217,7 @@ describe('S0 exact installation secret custody', () => {
         };
         for (const target of [a, b, c]) {
             const launchInput = { environmentId: 'staging', machineId: target.machineId, installationId: target.installationId,
-                installationPrivateSeed: target.privateSeed, bindings: rows, grants: prepared.grants, assertCurrent };
+                installationXWingSeed: (await machineSecretGrantTestKeys(target.privateSeed)).xWingSeed, bindings: rows, grants: prepared.grants, assertCurrent };
             const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...launchInput, phase: target === c ? 'build' : 'runtime' });
             expect(Object.keys(launch.env).sort()).toEqual(target === c ? ['BUILD_PUBLIC', 'BUILD_SECRET'] : ['RUNTIME_SECRET']);
             launch.dispose();
@@ -239,7 +243,7 @@ describe('S0 exact installation secret custody', () => {
             .toBe(secretGrant('A').sealedContent);
         for (const phase of ['build', 'runtime'] as const) {
             const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'staging', machineId: a.machineId,
-                installationId: a.installationId, installationPrivateSeed: a.privateSeed, phase, bindings: rows,
+                installationId: a.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(a.privateSeed)).xWingSeed, phase, bindings: rows,
                 grants: coincident.grants, assertCurrent });
             expect(Object.keys(launch.env).sort()).toEqual(phase === 'build' ? ['BUILD_PUBLIC', 'BUILD_SECRET'] : ['RUNTIME_SECRET']);
             launch.dispose();
@@ -259,9 +263,10 @@ describe('S0 exact installation secret custody', () => {
     });
 
     it('preserves accepted resource seals across placement and binding selection changes', async () => {
-        const a = { machineId: 'A', installationId: 'installed-A', publicKey };
+        const a = { machineId: 'A', installationId: 'installed-A', publicKey, xWingPublicKey: installation.xWingPublicKey };
         const b = { machineId: 'B', installationId: 'installed-B',
-            publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39)).publicKey };
+            publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39)).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(39))).xWingPublicKey };
         const source = (resourceId: string) => ({ kind: 'secret' as const,
             ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 });
         const rows: EnvironmentSecretBindingV1[] = [
@@ -288,7 +293,7 @@ describe('S0 exact installation secret custody', () => {
         expect(moved.grants.find(grant => grant.machineId === a.machineId && grant.kind === 'secret' && grant.resourceId === 'shared'))
             .toBe(oldShared);
         const runtime = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'staging', machineId: a.machineId,
-            installationId: a.installationId, installationPrivateSeed: seed, phase: 'runtime', bindings: rows,
+            installationId: a.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings: rows,
             grants: initial.grants, assertCurrent });
         expect(runtime.env).toEqual({ RUNTIME_ONLY: 'value-runtime-only', SHARED_RUNTIME: 'value-shared' });
         runtime.dispose();
@@ -302,7 +307,8 @@ describe('S0 exact installation secret custody', () => {
 
     it('retains 200 binding uses across 100 exact revisions without resealing an admitted rename', async () => {
         const otherSeed = new Uint8Array(32).fill(61);
-        const other = { machineId: 'second-runtime', installationId: 'second-installed', publicKey: tweetnacl.sign.keyPair.fromSeed(otherSeed).publicKey };
+        const other = { machineId: 'second-runtime', installationId: 'second-installed', publicKey: tweetnacl.sign.keyPair.fromSeed(otherSeed).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(otherSeed)).xWingPublicKey };
         const resources = Array.from({ length: 100 }, (_, index) => ({ resourceId: `resource-${index}`, ownerAccountId: 'owner',
             displayName: `Resource ${index}`, kind: 'password' as const, encryptionMode: 'plain' as const,
             revision: 1, materialStatus: 'ready' as const, capabilities: { use: true },

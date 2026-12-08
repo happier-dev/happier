@@ -15,7 +15,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { DeploymentBackupConfigurationNativeHost } from './backupConfigurationNative';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { assertDeploymentSecretInvocationCurrent } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -35,7 +36,7 @@ export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secr
 export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
     data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'];
     preparation: Pick<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
-        'environmentId' | 'machineId' | 'installationId' | 'installationPrivateSeed' | 'bindings' | 'grants' | 'assertCurrent' | 'resolveNonSecret'>;
+        'environmentId' | 'machineId' | 'installationId' | 'installationXWingSeed' | 'bindings' | 'grants' | 'assertCurrent' | 'resolveNonSecret'>;
 }>): (service: string) => Promise<OwnServerDatabaseUsernameForHost | undefined> {
     return async service => {
         const logical = input.data?.find(data => data.service === service)?.logicalBackup;
@@ -44,9 +45,9 @@ export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
             && binding.phase === 'runtime' && binding.name === logical.username);
         if (!binding || binding.purpose !== 'variable') throw new PluginError({
             code: 'secret_missing', message: 'The configured database username binding is unavailable' });
-        const { environmentId, machineId, installationId, installationPrivateSeed, grants, assertCurrent, resolveNonSecret } = input.preparation;
+        const { environmentId, machineId, installationId, installationXWingSeed, grants, assertCurrent, resolveNonSecret } = input.preparation;
         const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId, machineId, installationId,
-            installationPrivateSeed, grants, assertCurrent, resolveNonSecret, phase: 'runtime', bindings: [binding] });
+            installationXWingSeed, grants, assertCurrent, resolveNonSecret, phase: 'runtime', bindings: [binding] });
         try { return { username: prepared.env[binding.name]!, secretValues: [...prepared.secretValues] }; }
         finally { prepared.dispose(); }
     };
@@ -222,7 +223,10 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
         await assertDeploymentSecretInvocationCurrent(input.context, input.signal);
         const identity = readInstallationIdentityIfExistsSync();
         if (!identity) throw new PluginError({ code: 'secret_missing', message: 'The controller installation is unavailable' });
-        const privateSeed = decodeBase64(identity.privateKey, 'base64url').slice(0, 32);
+        const privateSeed = await readOrCreateInstallationXWingSeed(identity);
+        // The controller seals its own backup credentials to its `machine-secret-grant` recipient.
+        const recipient = await createXWingDraft11Recipient(privateSeed);
+        recipient.secretKey.fill(0);
         const controller = new AbortController();
         const signal = controller.signal;
         const onAbort = () => controller.abort(input.signal.reason);
@@ -244,7 +248,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                 vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                 context: input.context, signal, isCurrent: () => !signal.aborted,
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
-                    installationId: identity.installationId, installationPrivateSeed: privateSeed,
+                    installationId: identity.installationId, installationXWingSeed: privateSeed,
                     bindings: input.environment.content.bindings, grants: [], assertCurrent } });
             // Configure executes on the controller; local repository capacity
             // belongs to the linked runtime Machine's Storage owner.
@@ -263,7 +267,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ environmentId: input.environment.environment.id,
                 bindings: captured.preparation.backupDestinationUses, previousBindings: [], existingGrants: [],
                 runtimeInstallations: [{ machineId: host.machineId, installationId: identity.installationId,
-                    publicKey: decodeBase64(identity.publicKey, 'base64url') }], assertCurrent,
+                    publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey }], assertCurrent,
                 materializer: async () => {
                     if (!operation) throw new PluginError({ code: 'client_required', message: 'Backup credential author custody is unavailable' });
                     const snapshot = operation.readSnapshot();

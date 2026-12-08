@@ -28,6 +28,7 @@ import { createAuthenticatedTestApp } from '../../../../../../../apps/server/sou
 import { registerExternalActionRoutes } from '../../../../../../../apps/server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerMachineAdmissionRoutes } from '../../../../../../../apps/server/sources/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { resolveMachineAdmission } from '../../../../../../../apps/server/sources/app/machines/machineAccess';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 /** The same real Home issuer and installed requester ingress used by the composed approval fixture. */
 export async function createProjectServiceMoveHome(input: Readonly<{
@@ -59,6 +60,7 @@ export async function createProjectServiceMoveHome(input: Readonly<{
     const sourceInstallation = { version: 1 as const,
         installationId: 'source-installation', createdAt: 1, publicKey: Buffer.from(publicKey).toString('base64url'),
         privateKey: Buffer.from(privateKey).toString('base64url') };
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(sourceInstallation);
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerExternalActionRoutes(app);

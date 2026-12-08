@@ -22,6 +22,7 @@ import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machi
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -45,6 +46,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             ? { encryptionMode: 'e2ee', encryptionKey: encryption.secret, encryptionVariant: 'legacy' } : { encryptionMode: 'plain' });
         const artifactStore = createCredentialedAccountArtifactStore(credentials);
         const identity = await fixture.inHome(() => readOrCreateInstallationIdentity());
+        const identityXWingPublicKey = await fixture.inHome(() => readInstallationXWingPublicKey(identity));
         const current = createDeploymentEnvironmentDetailV1();
         current.environment.owner = { kind: 'account', accountId: 'account-cli-fixture' };
         current.environment.projectSourceId = 'project';
@@ -134,8 +136,8 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             if (request.method === 'GET' && path.endsWith('/deployment-defaults')) return { status: 200,
                 data: { ok: true, projectSourceId: 'project', sourceRevision: 1, revision: 0, content: null } };
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: {
-                runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey }],
-                buildInstallation: { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey } } } };
+                runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: identityXWingPublicKey }],
+                buildInstallation: { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: identityXWingPublicKey } } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: current.environment, targetLinks: [link.targetLink], secretScope: current.secretScope } };
             if (path.endsWith('/bindings')) {

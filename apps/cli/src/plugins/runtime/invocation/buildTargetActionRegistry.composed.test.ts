@@ -143,6 +143,7 @@ import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socke
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const deploymentRoleFixtureSelector = { type: 'object', properties: {
     kind: { type: 'string', const: 'preview' }, gitBranch: { type: 'string' },
@@ -1204,6 +1205,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                         version: 1, createdAt: 1, installationId: 'installation-controller',
                         publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
                     });
+                    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
                     restoreInstallation = () => installation.mockRestore();
                     const machineTarget = { kind: 'machine' as const, machineId: 'controller' };
                     const rootInput = installedChild ? DeploymentDeployInputV1Schema.parse({
@@ -1985,12 +1987,13 @@ describe('buildTargetActionInvocationRegistry', () => {
                     kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1,
                 } }] };
             const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
-            const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
+            const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
                 machineId: 'controller', installationId: 'installation-controller', resourceId, resourceRevision: 1 },
-                installationPublicKey: keys.publicKey, content: { kind: 'secret', value: managedQueryRolePassword } });
+                installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: managedQueryRolePassword } });
             installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
                 installationId: 'installation-controller', publicKey: encodeBase64(keys.publicKey, 'base64url'),
                 privateKey: encodeBase64(keys.secretKey, 'base64url') });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
             const host = { ...stored.host, credentials: { ...stored.host.credentials, token } };
             // Home transport is the external boundary. The actual signed body,
@@ -2286,6 +2289,7 @@ describe('buildTargetActionInvocationRegistry', () => {
             version: 1, createdAt: 1, installationId: 'controller-installation',
             publicKey: encodeBase64(controller.publicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url'),
         });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const token = 'minted-connector-token-withheld-from-result';
         const subject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'target-machine',
             installationId: 'target-installation', provider: { pluginId: 'acme.alpha', localId: 'network' }, connectorId: 'connector-id' };
@@ -2300,11 +2304,11 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(verifyMachineInstallationProof({ payload: { version: 1, accountId: 'owner', machineId: 'controller-machine',
                 installationId: 'controller-installation', deploymentSecretLaunch: {
                     requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } }, proof, publicKey: controller.publicKey })).toBe(true);
-            expect(openMachineSecretGrant({ grant: input.grant, machineId: subject.machineId,
-                installationId: subject.installationId, installationPrivateSeed: receiver.secretKey.subarray(0, 32) }))
+            expect(await openMachineSecretGrant({ grant: input.grant, machineId: subject.machineId,
+                installationId: subject.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(receiver.secretKey.subarray(0, 32))).xWingSeed }))
                 .toEqual({ kind: 'connectorToken', token });
-            expect(openMachineSecretGrant({ grant: input.grant, machineId: subject.machineId,
-                installationId: subject.installationId, installationPrivateSeed: controller.secretKey.subarray(0, 32) })).toBeNull();
+            expect(await openMachineSecretGrant({ grant: input.grant, machineId: subject.machineId,
+                installationId: subject.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(controller.secretKey.subarray(0, 32))).xWingSeed })).toBeNull();
             expect(JSON.stringify(config.data)).not.toContain(token);
             observed.push(input.subject);
             return { status: 200, statusText: 'OK', headers: {},
@@ -2344,7 +2348,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                     context: { operationAcceptance: { operationId: 'admitted-operation' } },
                     signal: new AbortController().signal, serverId: 'admitted-home', serverHttpBaseUrl: 'https://admitted-home.test',
                     hostMachineId: 'controller-machine', hostInstallationId: 'controller-installation',
-                    installationPublicKey: receiver.publicKey, assertCurrent: async () => {},
+                    installationXWingPublicKey: (await machineSecretGrantTestKeys(receiver.secretKey)).xWingPublicKey, assertCurrent: async () => {},
                     subject: { ...subject, provider: input.subject.provider, connectorId: input.subject.connectorId }, token: input.token }) }] }) },
         };
         try {
@@ -4292,14 +4296,15 @@ describe('buildTargetActionInvocationRegistry', () => {
         const resourceId = 'runtime-role-resource';
         stored.state.environment.content.bindings = [{ purpose: 'variable', phase: 'runtime', name: 'ROLE_SECRET',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }];
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: stored.input.environmentId,
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: stored.input.environmentId,
             machineId: host.machineId, installationId: host.installationId, resourceId, resourceRevision: 1 },
-            installationPublicKey: keys.publicKey, content: { kind: 'secret', value: secret } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret } });
         // Installed identity, signed Home transport and executable resolution are
         // genuine system boundaries; the role, source, facade and Exec owners stay real.
         const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: host.installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
             privateKey: encodeBase64(keys.secretKey, 'base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const requests: unknown[] = [];
         const http = vi.spyOn(axios, 'request').mockImplementation(async config => {
             if (!config.url?.endsWith('/secret-launch-admission')) throw new Error('Unexpected Home request');

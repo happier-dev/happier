@@ -43,6 +43,7 @@ import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfi
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -148,6 +149,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
                     endpoints: [{ kind: 'https', url: home.baseUrl }],
                 },
             });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home),
             );
@@ -677,6 +679,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
                     endpoints: [{ kind: 'https', url: home.baseUrl }],
                 },
             });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => readS0Installation(home),
             );
@@ -942,6 +945,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
                     endpoints: [{ kind: 'https', url: home.baseUrl }],
                 },
             });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home),
             );

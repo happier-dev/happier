@@ -37,6 +37,7 @@ import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActio
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
   ActionOperationRevisionEphemeralV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private listener is an OS boundary; the installed ingress/factory and
@@ -87,6 +88,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
   const installation = new AsyncLocalStorage<typeof guestInstallation>();
   const readInstalledIdentity = installationStore.readInstallationIdentityIfExistsSync;
   // Installation files are the OS boundary for two physical daemon fixtures.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => installation.getStore() ?? readInstalledIdentity());
   const marker = join(h.f.directory, 'setup-effect-marker');
   const setup = { scripts: [{ body: `printf 'setup\\n' >> ${JSON.stringify(marker)}`, affects: 'none' as const }] };

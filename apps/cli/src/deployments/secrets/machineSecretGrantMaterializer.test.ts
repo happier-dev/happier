@@ -8,6 +8,7 @@ import { prepareEnvironmentSecretBindings } from './environmentSecretBindingServ
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import * as custody from './machineSecretGrant';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -38,17 +39,17 @@ function materializer(row: SavedSecretCatalogResourceInputV1) {
 
 async function prepare(row: SavedSecretCatalogResourceInputV1, bindings = [binding]) {
     return prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: [],
-        runtimeInstallations: [installation], existingGrants: [], materializer: materializer(row), assertCurrent });
+        runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [], materializer: materializer(row), assertCurrent });
 }
 
 describe('exact installation grant materialization through Saved Secrets', () => {
     it('names unavailable bound secrets without disclosing their references or values', async () => {
-        const emptyGrant = custody.sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const emptyGrant = await custody.sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: installation.machineId, installationId: installation.installationId, resourceId: 'credential', resourceRevision: 3 },
-            installationPublicKey: installation.publicKey, content: { kind: 'secret', value: '' } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: '' } });
         for (const grants of [[], [emptyGrant]]) {
             const error = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
-                installationId: installation.installationId, installationPrivateSeed: seed, phase: 'runtime',
+                installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime',
                 bindings: [binding], grants, assertCurrent }).catch(error => error);
             expect(error).toMatchObject({ data: { code: 'secret_missing', details: { missingRequiredSecretNames: ['PASSWORD'], deployable: false } } });
             expect(projectDeploymentFailure('secret_missing', error)).toMatchObject({ ok: false, errorCode: 'secret_missing',
@@ -59,7 +60,7 @@ describe('exact installation grant materialization through Saved Secrets', () =>
 
     it('reports required project declarations that have no runtime secret binding', async () => {
         await expect(prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed, phase: 'runtime',
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime',
             requirements: [{ name: 'MISSING', kind: 'secret', required: true }, { name: 'OPTIONAL', kind: 'secret', required: false },
                 { name: 'CONFIG', kind: 'config', required: true }],
             bindings: [], grants: [], assertCurrent })).rejects.toMatchObject({ data: { code: 'secret_missing',
@@ -94,7 +95,7 @@ describe('exact installation grant materialization through Saved Secrets', () =>
         // cost contract; the opener and all crypto/domain logic stay real.
         const opens = vi.spyOn(custody, 'openMachineSecretGrant');
         const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed, phase: 'runtime',
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime',
             bindings, grants: prepared.grants, assertCurrent });
         expect(launch.env).toEqual({ PASSWORD: 'materializer-sentinel-83bf', PASSWORD_ALIAS: 'materializer-sentinel-83bf' });
         expect(opens).toHaveBeenCalledTimes(1);
@@ -113,13 +114,13 @@ describe('exact installation grant materialization through Saved Secrets', () =>
                 source: { kind: 'value', value: 'eu-west-1' } },
         ];
         const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: [],
-            runtimeInstallations: [installation], existingGrants: [], assertCurrent });
+            runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [], assertCurrent });
 
         expect(JSON.stringify(prepared.grants)).not.toContain('PUBLIC_ENDPOINT');
         expect(JSON.stringify(prepared.grants)).not.toContain('PUBLIC_REGION');
 
         const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed, phase: 'runtime',
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime',
             bindings, grants: prepared.grants, assertCurrent });
         expect(launch.env).toEqual({ PUBLIC_ENDPOINT: 'https://api.example.test', PUBLIC_REGION: 'eu-west-1' });
         launch.dispose();
@@ -129,12 +130,12 @@ describe('exact installation grant materialization through Saved Secrets', () =>
         const row = resource('e2ee');
         const prepared = await prepare(row);
         const input = { environmentId: 'environment', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed, phase: 'runtime' as const,
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime' as const,
             bindings: [binding], grants: prepared.grants, assertCurrent };
         for (const changed of [
             { installationId: 'replacement' },
             { environmentId: 'another-environment' },
-            { installationPrivateSeed: new Uint8Array(32).fill(4) },
+            { installationXWingSeed: new Uint8Array(32).fill(4) },
             // Withdrawal deletes the installation row. The authenticated private
             // reader can return an empty set; this owner still knows the binding.
             { grants: [] },

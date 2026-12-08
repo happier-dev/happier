@@ -67,6 +67,7 @@ import { logger } from '@/ui/logger';
 import * as temporaryRelayAccess from '@happier-dev/cli-common/relayAccess';
 import { DeploymentDomainTemporaryChildResultV1Schema, DeploymentDomainTemporaryChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { executeOwnServerTemporaryDomainForHost, listOwnServerTemporaryDomainRoutesForHost } from './ownServerTemporaryDomainRoutes';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -90,7 +91,9 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     // Installed identity is an OS-file boundary; all source and service owners remain real.
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-        publicKey: Buffer.from(installationKeys.publicKey).toString('base64url') };
+        publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
+        xWingPublicKey: (await machineSecretGrantTestKeys(installationKeys.secretKey)).wire.xWingPublicKey };
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: installation.installationId, createdAt: 1,
         publicKey: prepareReadRole ? installation.publicKey : Buffer.alloc(32).toString('base64url'),

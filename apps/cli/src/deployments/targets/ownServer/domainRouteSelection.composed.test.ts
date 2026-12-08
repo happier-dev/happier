@@ -68,6 +68,7 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each([
     ['cloudflareQuick', 'public', true],
@@ -841,11 +842,12 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             seq: 1, createdAt: 1, updatedAt: 1 });
     }
     const identity = tweetnacl.sign.keyPair();
-    const connectorGrant = retainedSeed ? sealMachineSecretGrant({ subject: retainedConnector.subject,
-        installationPublicKey: identity.publicKey, content: { kind: 'connectorToken', token: retainedConnector.token } }) : undefined;
+    const connectorGrant = retainedSeed ? await sealMachineSecretGrant({ subject: retainedConnector.subject,
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(identity.secretKey)).xWingPublicKey, content: { kind: 'connectorToken', token: retainedConnector.token } }) : undefined;
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),
         privateKey: Buffer.from(identity.secretKey).toString('base64url') });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const refusedChildReads: string[] = [];
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         const path = new URL(url).pathname;

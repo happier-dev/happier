@@ -18,14 +18,16 @@ import { DeploymentBindingsSetInputV1Schema, DeploymentEnvironmentGetResultV1Sch
 import type { PrepareDataRoleBindingsForHost } from '../../secrets/prepareDeploymentBindingsForHost';
 import { sealMachineSecretGrant, openMachineSecretGrant } from '../../secrets/machineSecretGrant';
 import { createOwnServerDataRoleBindingsForHost } from './dataRoleBindings';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
-function setup() {
+async function setup() {
     const detail = createDeploymentEnvironmentDetailV1();
     const link = detail.targetLinks[0]!.targetLink;
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
-    const installation = { machineId: 'remote-runtime', installationId: 'remote-installation', publicKey: keys.publicKey };
+    const installation = { machineId: 'remote-runtime', installationId: 'remote-installation', publicKey: keys.publicKey,
+        xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey };
     link.activeDeploymentId = 'serving';
     link.machines = [installation.machineId];
     link.members = [{ ...link.members[0]!, machineId: installation.machineId, installationId: installation.installationId }];
@@ -41,9 +43,9 @@ function setup() {
         data: [{ engine: 'postgres', service: 'database', version: '16', variables: { database: 'DB_NAME' } }] };
     const request: Parameters<PrepareDataRoleBindingsForHost>[0] = { input, context: {}, environment,
         content: { ...detail.content, bindings: [use] }, previousContent: detail.content, existingGrants: [], runtimeInstallations: [installation] };
-    const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
+    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
         machineId: installation.machineId, installationId: installation.installationId, resourceId: 'role-secret', resourceRevision: 1 },
-        installationPublicKey: keys.publicKey, content: { kind: 'secret', value: 'fixture-private-role-password' } });
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'fixture-private-role-password' } });
     const jobs: DeploymentChildRpcV1[] = [];
     const owner = createOwnServerDataRoleBindingsForHost({ serverId: 'home', machineId: 'controller',
         async assertCurrent() {}, async open() { throw new Error('Remote setup must not open an Artifact locally'); },
@@ -64,12 +66,13 @@ describe('read-role binding producer', () => {
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_data_role', revision: 1,
                     canonicalServerUrl: 'https://home.test', endpoints: [{ kind: 'https', url: 'https://home.test' }] },
             } } });
-            const { request, grant, keys, installation } = setup();
+            const { request, grant, keys, installation } = await setup();
             const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
             try {
                 vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                     installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                     privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
+                vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
                 const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
                     serverId: 'home', environmentId: request.input.environmentId });
                 const document = 'services: {database: {image: "postgres:16"}}';
@@ -127,7 +130,7 @@ describe('read-role binding producer', () => {
     });
 
     it('seals only the selected runtime recipient and awaits native setup before publication', async () => {
-        const { owner, request, grant, jobs, keys, use, installation } = setup();
+        const { owner, request, grant, jobs, keys, use, installation } = await setup();
         const prepared = await owner.prepare(request);
         expect(prepared.operationalDestinations).toEqual([{ binding: use, installations: [installation] }]);
         expect(jobs).toEqual([]);
@@ -136,29 +139,30 @@ describe('read-role binding producer', () => {
         expect(jobs[0]).toMatchObject({ kind: 'dataRole', targetLinkId: request.environment.environment.runtimeTargetLinkId,
             deploymentId: 'serving', service: 'database', machineId: installation.machineId, use, grant });
         expect(JSON.stringify(jobs)).not.toContain('fixture-private-role-password');
-        expect(openMachineSecretGrant({ grant, ...installation, installationPrivateSeed: keys.secretKey.slice(0, 32) }))
+        expect(await openMachineSecretGrant({ grant, ...installation, installationXWingSeed: (await machineSecretGrantTestKeys(keys.secretKey.slice(0, 32))).xWingSeed }))
             .toEqual({ kind: 'secret', value: 'fixture-private-role-password' });
     });
     it('refuses a child job whose patch still holds a pending person choice before reading its Environment', async () => {
-        const { owner, request, grant, jobs, keys, use } = setup();
+        const { owner, request, grant, jobs, keys, use } = await setup();
         await (await owner.prepare(request)).complete([grant]);
         const sent = jobs[0]!;
         if (sent.kind !== 'dataRole' || !('set' in sent.input)) throw new Error('Expected a data-role patch job');
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'controller-installation', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
+        vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const pending = { ...use, source: { kind: 'secret' as const, ref: 'person_selects' as const } };
         await expect(owner.executeChild({ ...sent, machineId: 'controller', installationId: 'controller-installation',
             input: { ...sent.input, set: [pending] } }, {})).rejects.toMatchObject({ code: 'client_required' });
     });
     it('refuses an absent exact recipient grant before sending a child', async () => {
-        const { owner, request, jobs } = setup();
+        const { owner, request, jobs } = await setup();
         const prepared = await owner.prepare(request);
         await expect(prepared.complete([])).rejects.toMatchObject({ code: 'secret_missing' });
         expect(jobs).toEqual([]);
     });
     it('retains existing role destinations without rerunning setup for an unrelated variable save', async () => {
-        const { owner, request, jobs, grant } = setup();
+        const { owner, request, jobs, grant } = await setup();
         const prepared = await owner.prepare({ ...request, previousContent: request.content,
             input: { ...request.input, set: [], remove: [] } });
         expect(prepared.operationalDestinations.length).toBeGreaterThan(0);
@@ -167,23 +171,25 @@ describe('read-role binding producer', () => {
     });
 
     it('runs distinct runtime machines concurrently while serializing multiple roles on the same machine', async () => {
-        const { request } = setup();
+        const { request } = await setup();
         const keysA = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
         const keysB = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
-        const instA = { machineId: 'remote-a', installationId: 'inst-a', publicKey: keysA.publicKey };
-        const instB = { machineId: 'remote-b', installationId: 'inst-b', publicKey: keysB.publicKey };
+        const instA = { machineId: 'remote-a', installationId: 'inst-a', publicKey: keysA.publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(keysA.secretKey)).xWingPublicKey };
+        const instB = { machineId: 'remote-b', installationId: 'inst-b', publicKey: keysB.publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(keysB.secretKey)).xWingPublicKey };
         const roUse = { purpose: 'dataRole' as const, service: 'database', role: 'readOnlyPassword' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('ro-secret'), resourceRevision: 1 } };
         const rwUse = { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('rw-secret'), resourceRevision: 1 } };
-        const grants = [instA, instB].flatMap(inst => [
-            sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+        const grants = (await Promise.all([instA, instB].map(async inst => [
+            await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
                 machineId: inst.machineId, installationId: inst.installationId, resourceId: 'ro-secret', resourceRevision: 1 },
-                installationPublicKey: inst.publicKey, content: { kind: 'secret', value: 'ro-pass' } }),
-            sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+                installationXWingPublicKey: inst.xWingPublicKey, content: { kind: 'secret', value: 'ro-pass' } }),
+            await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
                 machineId: inst.machineId, installationId: inst.installationId, resourceId: 'rw-secret', resourceRevision: 1 },
-                installationPublicKey: inst.publicKey, content: { kind: 'secret', value: 'rw-pass' } }),
-        ]);
+                installationXWingPublicKey: inst.xWingPublicKey, content: { kind: 'secret', value: 'rw-pass' } }),
+        ]))).flat();
         const activeByMachine = new Map<string, number>();
         let maxPerMachine = 0;
         let maxTotal = 0;

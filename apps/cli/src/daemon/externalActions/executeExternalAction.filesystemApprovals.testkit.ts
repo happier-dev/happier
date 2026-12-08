@@ -85,6 +85,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -279,6 +280,13 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const deploymentRuntime = cliPolicy?.deploymentRuntimeMachine
     ? { machineId: 'remote-runtime', installation: sourceInstallation } : undefined;
   if (worker || deploymentRuntime) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => rpcInstallation.getStore() ?? installation);
+  if (worker || deploymentRuntime) {
+    // The in-memory source installation has no identity file; its grant seed derives from its own signer.
+    const readInstalledSeed = installationStore.readOrCreateInstallationXWingSeed;
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation((expected, path) =>
+      expected.installationId === sourceInstallation.installationId
+        ? readMachineSecretGrantTestSeedForIdentity(sourceInstallation) : readInstalledSeed(expected, path));
+  }
   const privateKey = Buffer.from(installation.privateKey, 'base64url');
   const publicKey = Buffer.from(installation.publicKey, 'base64url');
   const target = { kind: 'machine' as const, machineId: 'machine' };

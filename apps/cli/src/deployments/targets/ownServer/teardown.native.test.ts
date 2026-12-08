@@ -32,6 +32,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['remote-refusal', 'fleet-refusal', 'remote-throw'] as const)(
     'preserves the native volume review refusal for recovery: %s', async scenario => {
@@ -307,6 +308,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 canonicalServerUrl: 'https://other-teardown-home.test', revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://other-teardown-home.test' }] }),
         } } });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: '', privateKey: '' });
         try {
@@ -731,6 +733,7 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
             canonicalServerUrl: 'https://teardown-home.test', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://teardown-home.test' }] }),
     } } });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'installation-a', createdAt: 1, publicKey: '', privateKey: '' });
     let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;

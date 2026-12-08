@@ -388,7 +388,7 @@ describe('Machine native effect admission', () => {
                         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(homeServerIdentityId, 'environment'), deploymentId: runtimeRequest.materialization.kind === 'review'
                         ? runtimeRequest.materialization.contentArtifactId : runtimeRequest.materialization.deploymentId, machineId: 'machine',
                         installationId: 'installation', sourcePath: repository, commitSha: sha, deploymentRoot: join(root, 'deployments'), artifactDirectory: join(root, 'artifacts') },
-                    secrets: { installationPrivateSeed: new Uint8Array(32), grants: [] },
+                    secrets: { installationXWingSeed: new Uint8Array(32), grants: [] },
                     assertSourceCurrent: async () => {}, assertCurrent: async () => {},
                     // Before fake up enters there is no pending native process;
                     // an early refusal must settle so the activation race can report it.

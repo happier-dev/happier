@@ -31,6 +31,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { prepareEnvironmentSecretBindingsForLaunch } from './secrets/prepareEnvironmentSecretBindingsForLaunch';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -81,6 +82,7 @@ else process.exit(23);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(MachineInstallationIdentityV1Schema.parse({
             version: 1, installationId: 'installation-a', createdAt: 1,
             publicKey: Buffer.from(keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(keyPair.secretKey).toString('base64url') }));
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const context: RpcActionExecutorContext = { authority: 'present_user', surface: 'cli', serverId: 'home',
             serverIdentityId: 'home', runtimeAccountId: 'owner', signal: new AbortController().signal,
             interactivePresentation: 'unavailable', actionCaller: { kind: 'host' },
@@ -182,7 +184,8 @@ else process.exit(23);
                 }
                 if (request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
                     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-                        publicKey: Buffer.from(keyPair.publicKey).toString('base64url') };
+                        publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
+                        xWingPublicKey: (await machineSecretGrantTestKeys(keyPair.secretKey)).wire.xWingPublicKey };
                     return { status: 200, data: { ok: true, grants,
                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } } };
                 }
@@ -323,7 +326,7 @@ else process.exit(23);
             expect(content.bindings).toEqual(apply.bindings.map(binding => ({ ...binding, grantRef: expect.any(String) })));
             const launch = await prepareEnvironmentSecretBindingsForLaunch({
                 environmentId: environment.environment.id, machineId: target.machineId, installationId: 'installation-a',
-                installationPrivateSeed: keyPair.secretKey.subarray(0, 32), phase: 'runtime',
+                installationXWingSeed: (await machineSecretGrantTestKeys(keyPair.secretKey.subarray(0, 32))).xWingSeed, phase: 'runtime',
                 bindings: content.bindings, grants, assertCurrent: async () => {},
             });
             try {

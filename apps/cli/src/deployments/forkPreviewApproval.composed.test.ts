@@ -26,6 +26,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -82,6 +83,7 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
     const native = vi.fn(async (_request: unknown, _snapshot: unknown) => { throw new Error('Native acquisition test boundary'); });
     const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Unapproved fork acquired provider'); });
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(79));
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'installation-host', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -161,10 +163,12 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
         if (scenario.allowCreate && request.method === 'POST' && path === '/v1/deployments/environments')
             return { status: 200, data: { ok: true, environmentId: forkEnvironment.id,
                 revision: forkEnvironment.revision, runtimeTargetLinkId: forkEnvironment.runtimeTargetLinkId } };
-        if (scenario.allowCreate && request.method === 'POST' && path.endsWith('/secret-launch-admission'))
+        if (scenario.allowCreate && request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
+            const admitted = { ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).wire.xWingPublicKey };
             return { status: 200, data: { ok: true, grants: [], bindingPreparation: {
-                runtimeInstallations: [installation], buildInstallation: installation,
+                runtimeInstallations: [admitted], buildInstallation: admitted,
             } } };
+        }
         if (scenario.allowCreate && request.method === 'POST' && path.endsWith('/bindings')) {
             const bound = DeploymentBindingsSetStorageInputV1Schema.parse(request.data);
             forkEnvironment = { ...forkEnvironment, contentArtifactId: bound.contentArtifactId,

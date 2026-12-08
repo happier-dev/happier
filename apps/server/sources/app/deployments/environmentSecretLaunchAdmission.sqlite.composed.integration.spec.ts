@@ -58,6 +58,8 @@ import { createEnvKeyScope } from '../../../../cli/src/testkit/env/envScope';
 import { seedTestServerProfile } from '../../../../cli/src/testkit/serverProfiles';
 import { reloadConfiguration } from '../../../../cli/src/configuration';
 import { readOrCreateInstallationIdentitySync } from '../../../../cli/src/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '../../../../cli/src/daemon/identity/readInstallationXWingPublicKey';
+import { machineSecretGrantTestKeys } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from '../../../../cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../../../cli/src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -98,6 +100,9 @@ describe('private installed Environment secret launch transport', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    const xWingPublicKeyFor = async (signingSecretKey: Uint8Array) =>
+        new Uint8Array((await machineSecretGrantTestKeys(signingSecretKey)).xWingPublicKey);
+
     async function admittedTeamDelivery(mode: 'plain' | 'e2ee' = 'plain', distinctController = false, roleService?: string,
         runtimePlacement: 'host' | 'plugin' = 'host', secretValue = 'launch-trims-private-sentinel',
         installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>) {
@@ -119,7 +124,10 @@ describe('private installed Environment secret launch transport', () => {
             happyCliVersion: '0.0.0-test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' });
         await db.machine.create({ data: { id: machineId, accountId: custodian.id,
             metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: installedIdentity
+                ? decodeBase64(await readInstallationXWingPublicKey(installedIdentity), 'base64url')
+                : await xWingPublicKeyFor(keys.secretKey) } });
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId } });
         // The definition/binding writer manages the Machine; workload delivery
         // retains only the Team's View grant, including the separate requester.
@@ -132,7 +140,8 @@ describe('private installed Environment secret launch transport', () => {
             const controllerCustodian = await db.account.create({ data: { encryptionMode: 'plain' } });
             await db.machine.create({ data: { id: controller.machineId, accountId: controllerCustodian.id,
                 metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                installationId: controller.installationId, installationPublicKey: new Uint8Array(controller.keys.publicKey) } });
+                installationId: controller.installationId, installationPublicKey: new Uint8Array(controller.keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(controller.keys.secretKey) } });
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: controller.machineId } });
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: controllerCustodian.id,
                 machineId: controller.machineId, principal: { kind: 'account', accountId: owner.id }, level: 'admin' })))
@@ -250,7 +259,8 @@ describe('private installed Environment secret launch transport', () => {
             happyCliVersion: '0.0.0-test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' });
         await db.machine.create({ data: { id: machineId, accountId, metadata: encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         return { machineId, installationId, keys };
     }
 
@@ -694,9 +704,10 @@ describe('private installed Environment secret launch transport', () => {
                 // the server transport receives a fixture identity or secret callback.
                 const installation = readOrCreateInstallationIdentitySync();
                 const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
+                const installationXWingPublicKey = decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url');
                 const f = await admittedTeamDelivery('plain', true, undefined, 'host', managedQueryRolePassword);
                 await db.machine.update({ where: { id: f.controller.machineId }, data: {
-                    installationId: installation.installationId, installationPublicKey,
+                    installationId: installation.installationId, installationPublicKey, installationXWingPublicKey,
                 } });
                 const runtime = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.payload.environmentId } });
                 const pluginManifest = normalizePluginManifestV2(neonEntry.manifest);
@@ -724,9 +735,9 @@ describe('private installed Environment secret launch transport', () => {
                     targetLinkId: link.id, role: 'readOnlyPassword', source: { kind: 'secret',
                         ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision: f.resourceRevision } }] });
                 const definitionContent = await f.artifact('deployment-environment.v1', definition);
-                const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: row.id,
+                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: row.id,
                     machineId: f.controller.machineId, installationId: installation.installationId,
-                    resourceId: f.resourceId, resourceRevision: f.resourceRevision }, installationPublicKey,
+                    resourceId: f.resourceId, resourceRevision: f.resourceRevision }, installationXWingPublicKey,
                     content: { kind: 'secret', value: managedQueryRolePassword } });
                 const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId, environmentId: row.id,
                     expectedRevision: row.revision, ...definitionContent, grants: [grant],
@@ -858,9 +869,9 @@ describe('private installed Environment secret launch transport', () => {
                         ref: formatSharedSavedSecretRefV1(fixture.resourceId), resourceRevision: fixture.resourceRevision },
                 }] });
                 const content = await fixture.artifact('deployment-environment.v1', definition);
-                const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
+                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
                     resourceId: fixture.resourceId, resourceRevision: fixture.resourceRevision },
-                    installationPublicKey: decodeBase64(installedIdentity.publicKey, 'base64url'),
+                    installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installedIdentity), 'base64url'),
                     content: { kind: 'secret', value: managedQueryRolePassword } });
                 const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, fixture.owner.id, {
                     serverId, environmentId, expectedRevision: deployed.revision, ...content, grants: [grant],
@@ -1590,7 +1601,8 @@ describe('private installed Environment secret launch transport', () => {
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
                 : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
                     recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })),
-            installationId, installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, manager.id, { serverId, requestKey: crypto.randomUUID(),
             name: 'Pre-link variables', owner: { kind: 'account', accountId: manager.id }, audience: [],
             repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -1626,7 +1638,8 @@ describe('private installed Environment secret launch transport', () => {
             expect(admitted).toMatchObject({ ok: true, grants: [], bindingPreparation: { runtimeInstallations: [] } });
             if (!admitted.ok) throw new Error(admitted.error);
             expect(admitted.bindingPreparation?.buildInstallation).toEqual(mode === 'e2ee'
-                ? { machineId, installationId, publicKey: encodeBase64(keys.publicKey, 'base64url') }
+                ? { machineId, installationId, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+                    xWingPublicKey: encodeBase64(await xWingPublicKeyFor(keys.secretKey), 'base64url') }
                 : undefined);
             const denied = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': stranger.id }, payload });
             expect(denied.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
@@ -1758,7 +1771,8 @@ describe('private installed Environment secret launch transport', () => {
             expect(prepared.statusCode, prepared.body).toBe(200);
             expect(prepared.json()).toMatchObject({ ok: true, grants: [], bindingPreparation: {
                 runtimeInstallations: [{ machineId: installedBody.machineId, installationId: installedBody.installationId,
-                    publicKey: encodeBase64(f.keys.publicKey, 'base64url') }],
+                    publicKey: encodeBase64(f.keys.publicKey, 'base64url'),
+                    xWingPublicKey: encodeBase64(await xWingPublicKeyFor(f.keys.secretKey), 'base64url') }],
             } });
             expect(prepared.body).not.toContain('launch-trims-private-sentinel');
         });
@@ -1918,7 +1932,8 @@ describe('private installed Environment secret launch transport', () => {
             expect(projection.statusCode, projection.body).toBe(200);
             expect(projection.json()).toMatchObject({ bindingPreparation: { domainDestinations: { status: 'complete', domains: [{
                 domainId: domain.domain.id, installations: [{ machineId: f.payload.machineId, installationId: f.payload.installationId,
-                    publicKey: encodeBase64(f.keys.publicKey, 'base64url') }],
+                    publicKey: encodeBase64(f.keys.publicKey, 'base64url'),
+                    xWingPublicKey: encodeBase64(await xWingPublicKeyFor(f.keys.secretKey), 'base64url') }],
             }] } } });
             expect((await prepare(['unknown-domain'])).json()).toMatchObject({ ok: true,
                 bindingPreparation: { domainDestinations: { status: 'incomplete', domains: [] } } });
@@ -2060,10 +2075,12 @@ describe('private installed Environment secret launch transport', () => {
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'Connector', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/connector', happyHomeDir: '/home/connector/.happier' })),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         const controllerMachineId = crypto.randomUUID(), controllerInstallationId = crypto.randomUUID();
         await db.machine.create({ data: { id: controllerMachineId, accountId: owner.id, metadata: '{}',
-            installationId: controllerInstallationId, installationPublicKey: new Uint8Array(controllerKeys.publicKey) } });
+            installationId: controllerInstallationId, installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(controllerKeys.secretKey) } });
         const grant = { v: 1 as const, kind: 'connectorToken' as const, machineId, installationId,
             provider, connectorId: 'admitted-connector',
             sealedContent: 'installed-ciphertext-without-token' };
@@ -2196,6 +2213,7 @@ describe('private installed Environment secret launch transport', () => {
                 happyCliVersion: 'test', homeDir: '/home/connector', happyHomeDir: '/home/connector/.happier' })),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         for (const [accountId, level] of [[manager.id, 'admin'], [user.id, 'view']] as const) {
@@ -2204,7 +2222,8 @@ describe('private installed Environment secret launch transport', () => {
         }
         const controllerMachineId = crypto.randomUUID(), controllerInstallationId = crypto.randomUUID();
         await db.machine.create({ data: { id: controllerMachineId, accountId: custodian.id, metadata: '{}',
-            installationId: controllerInstallationId, installationPublicKey: new Uint8Array(controllerKeys.publicKey) } });
+            installationId: controllerInstallationId, installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(controllerKeys.secretKey) } });
         const grant = { v: 1 as const, kind: 'connectorToken' as const, machineId, installationId,
             provider: { kind: 'builtin' as const, id: 'tailscale' }, connectorId: 'admitted-shared-connector',
             sealedContent: 'sealed-requester-connector-token' };
@@ -2315,17 +2334,20 @@ describe('private installed Environment secret launch transport', () => {
         const keys = nacl.sign.keyPair();
         const machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, ...publishedMachine, installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId } });
         const builderKeys = nacl.sign.keyPair();
         const builderMachineId = crypto.randomUUID(), builderInstallationId = crypto.randomUUID();
         await db.machine.create({ data: { id: builderMachineId, accountId: owner.id, ...publishedMachine, installationId: builderInstallationId,
-            installationPublicKey: new Uint8Array(builderKeys.publicKey) } });
+            installationPublicKey: new Uint8Array(builderKeys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(builderKeys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId: builderMachineId } });
         const futureBuilderKeys = nacl.sign.keyPair();
         const futureBuilderMachineId = crypto.randomUUID(), futureBuilderInstallationId = crypto.randomUUID();
         await db.machine.create({ data: { id: futureBuilderMachineId, accountId: owner.id, ...publishedMachine,
-            installationId: futureBuilderInstallationId, installationPublicKey: new Uint8Array(futureBuilderKeys.publicKey) } });
+            installationId: futureBuilderInstallationId, installationPublicKey: new Uint8Array(futureBuilderKeys.publicKey),
+            installationXWingPublicKey: await xWingPublicKeyFor(futureBuilderKeys.secretKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), machineId: futureBuilderMachineId } });
         await makeShareEligibleForTest(owner.id, author.id);
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
@@ -2440,9 +2462,11 @@ describe('private installed Environment secret launch transport', () => {
             expect(foreignPrepared.body).not.toContain(grant.sealedContent);
             expect(prepared.json()).toMatchObject({ ok: true, grants: expect.arrayContaining([grant, builderGrant]),
                 bindingPreparation: { runtimeInstallations: [{ machineId, installationId,
-                    publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
+                    publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                    xWingPublicKey: encodeBase64(await xWingPublicKeyFor(keys.secretKey), 'base64url') }],
                     buildInstallation: { machineId: builderMachineId, installationId: builderInstallationId,
-                        publicKey: Buffer.from(builderKeys.publicKey).toString('base64url') } } });
+                        publicKey: Buffer.from(builderKeys.publicKey).toString('base64url'),
+                        xWingPublicKey: encodeBase64(await xWingPublicKeyFor(builderKeys.secretKey), 'base64url') } } });
             const builderRead = await read(builderPayload);
             expect(builderRead.statusCode, builderRead.body).toBe(200);
             expect(builderRead.json()).toEqual({ ...result, grants: [builderGrant] });

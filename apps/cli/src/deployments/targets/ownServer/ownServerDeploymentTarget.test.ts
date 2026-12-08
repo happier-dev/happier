@@ -156,6 +156,7 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => {
     // Each fixture owns a different checkout, not a mutation of the preceding
@@ -525,6 +526,7 @@ describe('own-server target at the Action host boundary', () => {
         };
         const installationSeed = new Uint8Array(32).fill(7);
         const installationPublicKey = ed25519.getPublicKey(installationSeed);
+        const installationXWingPublicKey = (await machineSecretGrantTestKeys(installationSeed)).xWingPublicKey;
         const secretBinding = createDeploymentSecretVariableBindingV1({ name: 'DEPLOY_PASSWORD', phase: 'runtime',
             resourceId: 'review-secret', resourceRevision: 1 });
         environment.content.bindings = [secretBinding];
@@ -543,9 +545,9 @@ describe('own-server target at the Action host boundary', () => {
                 serviceExports: [{ key: 'application', service: 'app', containerPort: 3000, scheme: 'http',
                     exposure: 'privateNetwork', privateNetwork: 'application' }] };
         }
-        const secretGrant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+        const secretGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
             installationId: 'installation-a', environmentId: environment.environment.id, resourceId: 'review-secret', resourceRevision: 1 },
-            installationPublicKey, content: { kind: 'secret', value: 'review-secret-value-sentinel' } });
+            installationXWingPublicKey, content: { kind: 'secret', value: 'review-secret-value-sentinel' } });
         let runtimeGrants = [secretGrant];
         if (telemetry) {
             for (const [name, value] of Object.entries({ OTEL_TRACES_SAMPLER: 'parentbased_traceidratio', OTEL_TRACES_SAMPLER_ARG: '0.25' })) {
@@ -555,9 +557,9 @@ describe('own-server target at the Action host boundary', () => {
                 environment.content.bindings.push({ ...createDeploymentVariableBindingV1({
                     name, phase: 'runtime', source: definition, grantRef,
                 }), managedBy: 'telemetry' });
-                runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+                runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
                     machineId: 'machine-a', installationId: 'installation-a', environmentId: environment.environment.id, binding },
-                    installationPublicKey, content: { kind: 'environmentValues', definition, binding: { ...binding, name } } }));
+                    installationXWingPublicKey, content: { kind: 'environmentValues', definition, binding: { ...binding, name } } }));
             }
         }
         if (remoteCollector) {
@@ -568,9 +570,9 @@ describe('own-server target at the Action host boundary', () => {
             environment.content.bindings.push({ ...createDeploymentVariableBindingV1({
                 name, phase: 'runtime', source: definition, grantRef,
             }), managedBy: 'telemetry' });
-            runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+            runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
                 machineId: 'machine-a', installationId: 'installation-a', environmentId: environment.environment.id, binding },
-                installationPublicKey, content: { kind: 'environmentValues', definition, binding: { ...binding, name } } }));
+                installationXWingPublicKey, content: { kind: 'environmentValues', definition, binding: { ...binding, name } } }));
         }
         const previewNativeStates = new Map<string, Readonly<{ receipt: typeof receipt; serving: typeof serving;
             grants: typeof runtimeGrants }>>();
@@ -581,14 +583,14 @@ describe('own-server target at the Action host boundary', () => {
             environment.content.bindings.push({ purpose: 'registry', targetLinkId: environment.targetLinks[0].targetLink.id,
                 registryOrigin: 'https://registry.example.test', access: 'pushPull',
                 source: { kind: 'secret', ref: 'happier:shared-secret:v1:registry', resourceRevision: 1 } });
-            runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+            runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                 installationId: 'installation-a', environmentId: environment.environment.id, resourceId: 'registry', resourceRevision: 1 },
-                installationPublicKey, content: { kind: 'secret', value: JSON.stringify({ username: 'deploy', password: 'retained-registry-sentinel' }) } }));
+                installationXWingPublicKey, content: { kind: 'secret', value: JSON.stringify({ username: 'deploy', password: 'retained-registry-sentinel' }) } }));
         }
-        if (scenario === 'runtime_stage') runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1,
+        if (scenario === 'runtime_stage') runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1,
             kind: 'environmentValues', environmentId: environment.environment.id, machineId: 'machine-a', installationId: 'installation-a',
             binding: { purpose: runningServiceBinding.purpose, phase: runningServiceBinding.phase,
-                grantRef: runningServiceBinding.grantRef } }, installationPublicKey,
+                grantRef: runningServiceBinding.grantRef } }, installationXWingPublicKey,
             content: { kind: 'environmentValues', definition: runningServiceBinding.source,
                 binding: { purpose: runningServiceBinding.purpose, phase: runningServiceBinding.phase,
                     name: runningServiceBinding.name, grantRef: runningServiceBinding.grantRef } } }));
@@ -667,6 +669,7 @@ describe('own-server target at the Action host boundary', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(installationPublicKey).toString('base64url'),
             privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(axios, 'request').mockImplementation(async httpRequest => {
             if (publicCopy && httpRequest.method?.toUpperCase() === 'GET'
                 && new URL(httpRequest.url ?? serverHttpBaseUrl).pathname === `/v1/deployments/environments/${promotionSource.environment.id}`) {
@@ -1281,9 +1284,9 @@ describe('own-server target at the Action host boundary', () => {
                 receipt.content.machines.push('machine-b');
                 rows.push(createPlainProjectAccountRefRow({ id: 'checkout-b', serverId: 'home', machineId: 'machine-b',
                     rootPath: repository, source: { sourceId: environment.environment.projectSourceId, revision: 1 }, createdAtMs: 1 }));
-                runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-b',
+                runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-b',
                     installationId: 'installation-b', environmentId: environment.environment.id,
-                    resourceId: 'review-secret', resourceRevision: 1 }, installationPublicKey,
+                    resourceId: 'review-secret', resourceRevision: 1 }, installationXWingPublicKey,
                     content: { kind: 'secret', value: 'review-secret-value-sentinel' } }));
                 const multiReview = await router.review(reviewRequest);
                 expect(multiReview.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-a', 'machine-b']);
@@ -1314,16 +1317,16 @@ describe('own-server target at the Action host boundary', () => {
                 for (const role of roles) {
                     environment.content.bindings.push({ purpose: 'backupDestination', configKey: 'destination', role,
                         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } });
-                    runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                    runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: environment.environment.id, resourceId: role, resourceRevision: 1 },
-                        installationPublicKey, content: { kind: 'secret', value: `private-${role}` } }));
+                        installationXWingPublicKey, content: { kind: 'secret', value: `private-${role}` } }));
                 }
                 const databaseBinding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_NAME', grantRef: randomUUID(),
                     source: { kind: 'value' as const, value: database } };
                 environment.content.bindings.push(databaseBinding);
-                runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
+                runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
                     installationId: 'installation-a', environmentId: environment.environment.id,
-                    binding: { purpose: databaseBinding.purpose, phase: databaseBinding.phase, grantRef: databaseBinding.grantRef } }, installationPublicKey,
+                    binding: { purpose: databaseBinding.purpose, phase: databaseBinding.phase, grantRef: databaseBinding.grantRef } }, installationXWingPublicKey,
                     content: { kind: 'environmentValues', definition: databaseBinding.source,
                         binding: { purpose: databaseBinding.purpose, phase: databaseBinding.phase,
                             name: databaseBinding.name, grantRef: databaseBinding.grantRef } } }));
@@ -1946,26 +1949,26 @@ describe('own-server target at the Action host boundary', () => {
                 for (const role of roles) {
                     captureEnvironment.content.bindings.push({ purpose: 'backupDestination', configKey: 'destination', role,
                         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } });
-                    (publicCopy ? copySourceGrants : runtimeGrants).push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                    (publicCopy ? copySourceGrants : runtimeGrants).push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: captureEnvironment.environment.id, resourceId: role, resourceRevision: 1 },
-                        installationPublicKey, content: { kind: 'secret', value: `private-${role}` } }));
+                        installationXWingPublicKey, content: { kind: 'secret', value: `private-${role}` } }));
                 }
                 if (publicCopy) {
                     if (scenario === 'public_restore_drill') {
                         environment.content.bindings.push({ purpose: 'dataRole', service: 'app', role: 'readOnlyPassword',
                             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('drill-read-only'), resourceRevision: 1 } });
-                        runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                        runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                             installationId: 'installation-a', environmentId: environment.environment.id,
-                            resourceId: 'drill-read-only', resourceRevision: 1 }, installationPublicKey,
+                            resourceId: 'drill-read-only', resourceRevision: 1 }, installationXWingPublicKey,
                             content: { kind: 'secret', value: 'private-drill-read-only-password' } }));
                     }
                     for (const role of roles) {
                         const resourceId = `destination-${role}`;
                         environment.content.bindings.push({ purpose: 'backupDestination', configKey: 'destination', role,
                             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } });
-                        runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                        runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                             installationId: 'installation-a', environmentId: environment.environment.id, resourceId, resourceRevision: 1 },
-                            installationPublicKey, content: { kind: 'secret', value: `private-destination-${role}` } }));
+                            installationXWingPublicKey, content: { kind: 'secret', value: `private-destination-${role}` } }));
                     }
                     if (previewCopy) {
                         const sourceValues = previewCompanion ? [{ name: 'DB_USER', value: 'source-database-user' },
@@ -1977,9 +1980,9 @@ describe('own-server target at the Action host boundary', () => {
                             const binding = { purpose: 'variable' as const, phase: 'runtime' as const, name: entry.name, grantRef: randomUUID(),
                                 source: { kind: 'value' as const, value: entry.value } };
                             environment.content.bindings.push(binding);
-                            runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
+                            runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
                                 installationId: 'installation-a', environmentId: environment.environment.id,
-                                binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef } }, installationPublicKey,
+                                binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef } }, installationXWingPublicKey,
                                 content: { kind: 'environmentValues', definition: binding.source,
                                     binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name, grantRef: binding.grantRef } } }));
                         }
@@ -1997,9 +2000,9 @@ describe('own-server target at the Action host boundary', () => {
                         grantRef: randomUUID(),
                         source: { kind: 'value' as const, value: publicCopy ? destinationDatabase : database } };
                     environment.content.bindings.push(databaseBinding);
-                    runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
+                    runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: environment.environment.id,
-                        binding: { purpose: 'variable', phase: 'runtime', grantRef: databaseBinding.grantRef } }, installationPublicKey,
+                        binding: { purpose: 'variable', phase: 'runtime', grantRef: databaseBinding.grantRef } }, installationXWingPublicKey,
                         content: { kind: 'environmentValues', definition: databaseBinding.source,
                             binding: { purpose: 'variable', phase: 'runtime', name: databaseBinding.name, grantRef: databaseBinding.grantRef } } }));
                 }
@@ -2378,7 +2381,8 @@ describe('own-server target at the Action host boundary', () => {
                                         ?? (requested.environmentId === promotionSource.environment.id ? copySourceGrants : undefined);
                                     if (!grants) throw new Error('Secret admission needs the actual stored Environment');
                                     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-                                        publicKey: Buffer.from(installationPublicKey).toString('base64url') };
+                                        publicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                                        xWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') };
                                     return { status: 200, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants,
                                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } }) };
                                 }
@@ -3272,9 +3276,9 @@ describe('own-server target at the Action host boundary', () => {
                         promotionSource.content.definition = { kind: 'stored', document: sourceDocument, contentRevision: 1,
                             composeDigest: `sha256:${createHash('sha256').update(sourceDocument).digest('hex')}`, profiles: [], services: ['app'] };
                         promotionSource.content.bindings.push(structuredClone(secretBinding));
-                        copySourceGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                        copySourceGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                             installationId: 'installation-a', environmentId: promotionSource.environment.id,
-                            resourceId: 'review-secret', resourceRevision: 1 }, installationPublicKey,
+                            resourceId: 'review-secret', resourceRevision: 1 }, installationXWingPublicKey,
                             content: { kind: 'secret', value: 'review-secret-value-sentinel' } }));
                         try {
                             environment = promotionSource;
@@ -4121,9 +4125,9 @@ describe('own-server target at the Action host boundary', () => {
                     ['DIRECT_URL', 'direct', 'direct-connection-fixture']]) {
                     const binding = createDeploymentSecretVariableBindingV1({ name, phase: 'runtime', resourceId, resourceRevision: 1 });
                     environment.content.bindings.push(binding);
-                    runtimeGrants.push(sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
+                    runtimeGrants.push(await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: environment.environment.id, resourceId, resourceRevision: 1 },
-                        installationPublicKey, content: { kind: 'secret', value } }));
+                        installationXWingPublicKey, content: { kind: 'secret', value } }));
                 }
                 await docker.setCommandOutcome({ expectedServiceValues: { environment: { DATABASE_URL: 'direct-connection-fixture' } } });
             }

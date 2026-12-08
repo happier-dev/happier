@@ -10,6 +10,7 @@ import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPU
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -164,8 +165,8 @@ it.each([
             status: 200, data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
         if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [],
             bindingPreparation: { runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId,
-                publicKey: identity.publicKey }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
-                publicKey: identity.publicKey } } } };
+                publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
+                publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
         const body = readCarrierMutation(request.data);
         if (path === '/v1/deployments/environments' && request.method === 'POST') {
             const stored = DeploymentEnvironmentCreateInputV1Schema.parse(body);

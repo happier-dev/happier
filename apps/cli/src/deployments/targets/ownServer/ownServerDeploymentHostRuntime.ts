@@ -20,7 +20,7 @@ import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/con
 import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readDeploymentSourceIntentForHost } from '@/deployments/readDeploymentSourceIntentForHost';
 import { captureRetainedDeploymentFolderForHost } from '@/deployments/captureDeploymentFolderSourceForHost';
@@ -167,7 +167,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 await rm(registryConfigDirectory, { recursive: true, force: true });
                 registryConfigDirectory = undefined;
             };
-            const privateSeed = decodeBase64(identity.privateKey, 'base64url').slice(0, 32);
+            const privateSeed = await readOrCreateInstallationXWingSeed(identity);
             let captured: Awaited<ReturnType<typeof readDeploymentSourceIntentForHost>> | undefined;
             let secretAdmission: OwnServerSecretLaunchAdmission | undefined;
             try {
@@ -356,7 +356,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         binding.purpose === 'variable' && binding.source.kind === 'deploymentFact' && binding.source.fact === 'telemetryEndpoint')
                     ? collectorMachineId : undefined;
                 const secrets: OwnServerDeploymentRuntimeAcquisition['secrets'] = {
-                    installationPrivateSeed: privateSeed, grants: admission.grants,
+                    installationXWingSeed: privateSeed, grants: admission.grants,
                     registryConfigBaseDir: registryConfigDirectory,
                     async resolveNonSecret(source) {
                         // These primitives belong to the already admitted acquisition.

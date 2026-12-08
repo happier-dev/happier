@@ -22,7 +22,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createExternalActionMachineRpcExecution, projectExternalActionRequesterHttpAuthorization,
     resolveExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -274,7 +274,7 @@ export function bindMachineConnectorSecretsForHost(input: Omit<MachineConnectorS
                     expectedDomainRevision: domain.revision, actionOperationId, capture };
                 const written = await writeMachineConnectorSecretGrantForHost({
                     ...host, deploymentChild, context: { ...host.context, operationAcceptance: { operationId: actionOperationId } }, token,
-                    installationPublicKey: decodeBase64(target.publicKey, 'base64url'),
+                    installationXWingPublicKey: decodeBase64(target.xWingPublicKey, 'base64url'),
                     hostMachineId: controller.machineId, hostInstallationId: controller.installationId,
                     subject: { v: 1, kind: 'connectorToken', machineId: target.machineId,
                         installationId: target.installationId, provider: subject.provider, connectorId: subject.connectorId },
@@ -364,13 +364,14 @@ async function createConnectorSecretTransportForHost(input: MachineConnectorSecr
 
 /** P21 seals in its admitted controller invocation; only the canonical value-free ref leaves custody. */
 export async function writeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretGrantHostRequest & Readonly<{
-    installationPublicKey: Uint8Array; token: Uint8Array;
+    /** The subject installation's `machine-secret-grant` recipient. */
+    installationXWingPublicKey: Uint8Array; token: Uint8Array;
 }>): Promise<Readonly<{ grantRef: string }>> {
     const custody = await createConnectorSecretTransportForHost(input);
     const bytes = input.token.slice();
     try {
         await custody.assertCurrent();
-        const grant = sealMachineSecretGrant({ subject: input.subject, installationPublicKey: input.installationPublicKey,
+        const grant = await sealMachineSecretGrant({ subject: input.subject, installationXWingPublicKey: input.installationXWingPublicKey,
             content: { kind: 'connectorToken', token: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } });
         const stored = await custody.request({ ...custody.body, operation: 'set', grant });
         if (!stored || stored.sealedContent !== grant.sealedContent) return refuse('invalid_action_output');
@@ -399,11 +400,12 @@ export async function readMachineConnectorSecretGrantForHost(input: MachineConne
 /** Host-private P20 protected-file boundary. Installed seeds never leave this owner. */
 export async function materializeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretGrantHostRequest & Readonly<{ grantRef: string }>) {
     const { grant, custody } = await acquireMachineConnectorSecretGrantForHost(input);
-    const key = decodeBase64(custody.identity.privateKey, 'base64url');
+    let key: Uint8Array | undefined;
     let bytes: Uint8Array | undefined;
     try {
-        const content = openMachineSecretGrant({ grant, machineId: input.subject.machineId,
-            installationId: input.subject.installationId, installationPrivateSeed: key.subarray(0, 32) });
+        key = await readOrCreateInstallationXWingSeed(custody.identity, input.installationIdentityFile);
+        const content = await openMachineSecretGrant({ grant, machineId: input.subject.machineId,
+            installationId: input.subject.installationId, installationXWingSeed: key });
         if (content?.kind !== 'connectorToken') return refuse('secret_missing');
         bytes = new TextEncoder().encode(content.token);
         await custody.assertCurrent();
@@ -411,7 +413,7 @@ export async function materializeMachineConnectorSecretGrantForHost(input: Machi
         return { bytes: material, assertCurrent: custody.assertCurrent,
             dispose() { material.fill(0); custody.release(); } };
     } catch (error) { bytes?.fill(0); custody.release(); throw error; }
-    finally { key.fill(0); }
+    finally { key?.fill(0); }
 }
 
 export async function prepareMachineConnectorSecretGrantRemovalForHost(input: MachineConnectorSecretGrantHostRequest & Readonly<{ grantRef: string }>): Promise<() => Promise<void>> {

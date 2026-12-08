@@ -1,4 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
 import { AccessProviderRefV1Schema } from '../plugins/contributions/catalog.js';
 
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -15,6 +17,18 @@ const legacyValuesSubject = z.strictObject({ ...recipient, kind: z.literal('envi
         name: EnvironmentVariableBindingV1Schema.shape.name }) });
 const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connectorToken'),
     provider: AccessProviderRefV1Schema, connectorId: id });
+/**
+ * One credential selected when a Session starts, delivered to its admitted Machine
+ * installation for that Session only: an exact Saved Secret revision or one
+ * qualified connected-service account. A second Session gets its own subject.
+ */
+const sessionCredential = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
+    z.strictObject({ kind: z.literal('connectedService'),
+        service: z.strictObject({ pluginId: id, localId: id }), accountId: id }),
+]);
+const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
+    credential: sessionCredential });
 
 /** The exact authenticated installation subject; Environment revisions are deliberately absent. */
 export const MachineSecretGrantSubjectV1Schema = z.discriminatedUnion('kind', [secretSubject, valuesSubject, connectorSubject]);
@@ -24,6 +38,11 @@ export type MachineSecretGrantSubjectStoredReadV1 = z.infer<typeof MachineSecret
 export type MachineSecretGrantSubjectV1 = z.infer<typeof MachineSecretGrantSubjectV1Schema>;
 export type MachineConnectorSecretGrantSubjectV1 = Extract<MachineSecretGrantSubjectV1, { kind: 'connectorToken' }>;
 export const MachineConnectorSecretGrantSubjectV1Schema = connectorSubject;
+/** Session grants are a separate family: Environment and Machine connector writers never admit them. */
+export const MachineSessionSecretGrantSubjectV1Schema = sessionSubject;
+export type MachineSessionSecretGrantSubjectV1 = z.infer<typeof sessionSubject>;
+export const MachineSessionSecretGrantV1Schema = z.strictObject({ ...sessionSubject.shape, sealedContent: z.string().check(z.minLength(1)) });
+export type MachineSessionSecretGrantV1 = z.infer<typeof MachineSessionSecretGrantV1Schema>;
 
 const sealedContent = z.string().check(z.minLength(1));
 /** One closed installation envelope for Saved Secrets, non-secret definitions and Machine connectors. */
@@ -37,7 +56,7 @@ export const MachineSecretGrantStoredReadV1Schema = z.union([MachineSecretGrantV
 export type MachineSecretGrantV1 = z.infer<typeof MachineSecretGrantStoredReadV1Schema>;
 
 /** Arm-specific identity, independent of ciphertext, authors and unrelated Environment edits. */
-export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectStoredReadV1): string {
+export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1): string {
     const recipientKey = [subject.v, subject.kind, subject.machineId, subject.installationId];
     switch (subject.kind) {
         case 'secret': return JSON.stringify([...recipientKey, subject.environmentId, subject.resourceId, subject.resourceRevision]);
@@ -48,6 +67,50 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
         case 'connectorToken': return 'kind' in subject.provider
             ? JSON.stringify([...recipientKey, { kind: subject.provider.kind, id: subject.provider.id }, subject.connectorId])
             : JSON.stringify([...recipientKey, subject.provider.pluginId, subject.provider.localId, subject.connectorId]);
+        case 'session': return subject.credential.kind === 'savedSecret'
+            ? JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.resourceId, subject.credential.resourceRevision])
+            : JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
+    }
+}
+
+/**
+ * The X-Wing `machine-secret-grant` context: the exact canonical subject, so a
+ * sealed grant opens only under the subject it was sealed for.
+ */
+export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1): Uint8Array {
+    return new TextEncoder().encode(`happier:machine-secret-grant:v1\0${machineSecretGrantSubjectKey(subject)}`);
+}
+
+/** The one `machine-secret-grant` X-Wing box: every grant family and recipient seals and opens here. */
+export async function sealMachineSecretGrantBoxV1(input: Readonly<{
+    plaintext: Uint8Array;
+    recipientXWingPublicKey: Uint8Array;
+    context: Uint8Array;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<string> {
+    const { loadXWingDraft11 } = await import('../crypto/xWingDraft11.js');
+    return encodeBase64(sealXWingBoxV1({ plaintext: input.plaintext, recipientPublicKey: input.recipientXWingPublicKey,
+        purpose: 'machine-secret-grant', context: input.context, kem: await loadXWingDraft11(), randomBytes: input.randomBytes }));
+}
+
+/** Returns null for any foreign, classical, truncated or mis-bound envelope. */
+export async function openMachineSecretGrantBoxV1(input: Readonly<{
+    sealedContent: string;
+    recipientXWingSeed: Uint8Array;
+    context: Uint8Array;
+}>): Promise<Uint8Array | null> {
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('../crypto/xWingDraft11.js');
+    if (input.recipientXWingSeed.length !== 32) return null;
+    const recipient = await createXWingDraft11Recipient(input.recipientXWingSeed);
+    try {
+        return openXWingBoxV1({ envelope: decodeBase64(input.sealedContent), recipient,
+            purpose: 'machine-secret-grant', context: input.context, kem: await loadXWingDraft11() });
+    } catch {
+        return null;
+    } finally {
+        recipient.secretKey.fill(0);
     }
 }
 

@@ -186,7 +186,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 };
                 const prepared = await prepareEnvironmentSecretBindings({ environmentId: input.environmentId,
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
-                    runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url') }],
+                    runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
+                        xWingPublicKey: decodeBase64(recipient.xWingPublicKey, 'base64url') }],
                     ...(operation ? { materializer: async () => {
                         if (!await operation.isCurrent(context.signal)) return refuse('action_forbidden');
                         const snapshot = operation.readSnapshot();
@@ -403,6 +404,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             } : undefined;
             const decodeInstallation = (installation: typeof retainedAdmission.bindingPreparation.runtimeInstallations[number]) => ({
                 ...installation, publicKey: decodeBase64(installation.publicKey, 'base64url'),
+                xWingPublicKey: decodeBase64(installation.xWingPublicKey, 'base64url'),
             });
             const buildInstallation = retainedAdmission.bindingPreparation.proposedBuildInstallation
                 ?? retainedAdmission.bindingPreparation.buildInstallation;

@@ -31,6 +31,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 function unmounted<T>(name: string): T {
   const unavailable = () => {
@@ -128,6 +129,7 @@ it.each([
     });
   }
   // The installed identity file is the OS boundary; admission matching stays real.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
   const apiMachine = new Proxy({
     runActionOperation: operations.runActionOperation,

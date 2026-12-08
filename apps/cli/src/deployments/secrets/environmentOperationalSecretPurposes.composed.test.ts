@@ -12,10 +12,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeploymentExecEnvPortForHost } from './deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured destinations in %s mode', async encryptionMode => {
     const seed = new Uint8Array(32).fill(52);
-    const installation = { machineId: 'edge', installationId: 'edge-installation', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+    const installation = { machineId: 'edge', installationId: 'edge-installation', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
     const binding = EnvironmentSecretBindingV1Schema.parse({ purpose: 'domainCredential', domainId: 'domain', role: 'privateKey',
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('domain-resource'), resourceRevision: 1 } });
     if (binding.purpose !== 'domainCredential') throw new Error('Invalid Domain fixture');
@@ -35,7 +37,7 @@ it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured d
         domainDestinations: { status: 'complete', domains: [{ domainId: 'domain', installations: [installation] }] } });
     expect(prepared.requiredSecretUses).toEqual([{ resourceId: metadata.resourceId, resourceRevision: 1,
         machineId: installation.machineId, installationId: installation.installationId }]);
-    const launchInput = { environmentId: input.environmentId, ...installation, installationPrivateSeed: seed,
+    const launchInput = { environmentId: input.environmentId, ...installation, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
         bindings: [binding], grants: prepared.grants, assertCurrent: input.assertCurrent };
     const opened = await prepareEnvironmentSecretBindingsForLaunch({ ...launchInput, use: binding });
     expect([...opened.operationalValues.values()]).toEqual([content.value]);
@@ -50,7 +52,8 @@ it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured d
 
 it('opens only the admitted E2EE operational slot within the current native operation, without client keys or app env', async () => {
     const seed = new Uint8Array(32).fill(39);
-    const installation = { machineId: 'runtime', installationId: 'installed', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+    const installation = { machineId: 'runtime', installationId: 'installed', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
     const ref = formatSharedSavedSecretRefV1('operational');
     const source = { kind: 'secret' as const, ref, resourceRevision: 1 };
     const bindings = [
@@ -87,7 +90,7 @@ it('opens only the admitted E2EE operational slot within the current native oper
         operationalDestinations: bindings.filter(binding => binding.purpose === 'dataRole').map(binding => ({ binding, installations: [installation] })) });
     expect(retained.grants[0]).toBe(prepared.grants[0]);
     const launchInput = { environmentId: 'environment', machineId: installation.machineId, installationId: installation.installationId,
-        installationPrivateSeed: seed, bindings, grants: prepared.grants, assertCurrent };
+        installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings, grants: prepared.grants, assertCurrent };
     const unsealedDomain = EnvironmentSecretBindingV1Schema.parse({ purpose: 'domainCredential', domainId: 'other-domain', role: 'privateKey', source });
     if (unsealedDomain.purpose !== 'domainCredential') throw new Error('Invalid fixture');
     await expect(prepareEnvironmentSecretBindingsForLaunch({ ...launchInput, use: unsealedDomain }))
@@ -118,7 +121,7 @@ it('opens only the admitted E2EE operational slot within the current native oper
             await native.runStage(context, async () => {
                 const binding = bindings[operation === 'sftp-key' ? 1 : operation === 'domain-reload' ? 2 : operation === 'query-self-hosted' ? 3 : operation === 'query-managed' ? 4 : 0];
                 const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment',
-                    machineId: installation.machineId, installationId: installation.installationId, installationPrivateSeed: seed,
+                    machineId: installation.machineId, installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                     bindings, use: binding,
                     grants: prepared.grants, assertCurrent });
                 expect(Object.keys(launch.env)).toEqual([]);
@@ -152,7 +155,7 @@ it('opens only the admitted E2EE operational slot within the current native oper
         }
         current = false;
         await expect(prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
-            installationId: installation.installationId, installationPrivateSeed: seed, bindings,
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings,
             use: bindings[0], grants: prepared.grants,
              assertCurrent })).rejects.toMatchObject({ code: 'secret_missing' });
     });

@@ -42,6 +42,7 @@ import { createS0DeploymentDaemonIngress, installationBoundary, readS0Controller
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
 import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDeployment.testkit';
 import { installRestoreBoundary } from './targets/ownServer/nativeRestore.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -68,6 +69,7 @@ it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-loc
         for (const transport of transports) transport.subscribe(observeRequest);
         try {
             // Installation files and Docker/restic are the genuine host boundaries.
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const credentials = readS0ControllerCredentials(home);

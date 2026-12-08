@@ -22,6 +22,7 @@ import { createOwnServerTeardownForHost } from './teardown';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentTargetHostInput,
     type OwnServerDeploymentRequest, type OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it('releases superseded and failed Compose networks, tears down the project, and redeploys', { timeout: 300_000 }, async context => {
     const root = await mkdtemp(join(tmpdir(), 'happier-teardown-redeploy-'));
@@ -50,6 +51,7 @@ it('releases superseded and failed Compose networks, tears down the project, and
             canonicalServerUrl: 'https://redeploy-home.test', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://redeploy-home.test' }] }),
     } } });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     vi.spyOn(axios, 'get').mockRejectedValue(new Error('Notice Home is offline at the HTTP boundary'));
     vi.spyOn(axios, 'request').mockImplementation(async request => {

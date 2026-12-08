@@ -15,6 +15,7 @@ import { encryptWithDataKey, decryptWithDataKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -38,6 +39,7 @@ it.each(cases)(
     const keys = tweetnacl.sign.keyPair();
     const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation-a',
         publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const receipt = createDeploymentReceiptDetailV1();
     if (providerHandoff) receipt.content = DeploymentPlatformContentV1Schema.parse({ sourceIntent: receipt.content.sourceIntent,

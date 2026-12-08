@@ -41,6 +41,7 @@ import { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { db } from '../../../server/sources/storage/db';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -51,6 +52,7 @@ it('settles one reviewed Team Machine grant through the signed requester route',
     const home = await createDeploymentSocketHome({ encryptionMode: 'plain', serverId });
     let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
     try {
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
             () => installationBoundary.getStore() ?? readS0Installation(home));
         daemon = await createS0DeploymentDaemonIngress({ home });
@@ -103,6 +105,7 @@ it.each([
     let control: Awaited<ReturnType<typeof startDaemonControlServer>> | undefined;
     const lifetime = new AbortController();
     try {
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
             () => installationBoundary.getStore() ?? readS0Installation(home));
         const credentials = readS0ControllerCredentials(home);

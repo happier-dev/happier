@@ -70,6 +70,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { db } from '../../../server/sources/storage/db';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Unmounted capabilities throw if this finite native teardown reaches them.
 // Every mounted domain owner below is real; only installation/process IO is supplied.
@@ -127,6 +128,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: home.installationId, createdAt: 1,
                 publicKey: encodeBase64(home.keys.publicKey, 'base64url'), privateKey: encodeBase64(home.keys.secretKey, 'base64url') });

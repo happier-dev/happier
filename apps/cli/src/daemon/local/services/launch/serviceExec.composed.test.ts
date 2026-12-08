@@ -46,6 +46,7 @@ import { DeploymentEnvironmentAccessInputV1Schema } from '@happier-dev/protocol/
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import { createCliMachineResourceActionDeps } from '@/session/actions/cliActionDeps/machineResources';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 type Command = Readonly<{ mode: 'exec' | 'run'; argv: readonly string[] }>;
 type FiniteResult = Readonly<{ kind: 'completed'; exitCode: number; stdout: string; stderr: string;
@@ -296,12 +297,12 @@ describe('admitted finite Compose command', () => {
             const uses = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
                 purpose: 'backupDestination', configKey: 'destination', role, source: { kind: 'secret',
                     ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } }));
-            const grants = uses.map((_use, index) => sealMachineSecretGrant({
+            const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({
                 subject: { v: 1, kind: 'secret', environmentId: source.environmentId, machineId: source.machineId,
                     installationId: source.installationId, resourceId: roles[index], resourceRevision: 1 },
-                installationPublicKey: tweetnacl.sign.keyPair.fromSeed(seed).publicKey,
+                installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                 content: { kind: 'secret', value: values[index] },
-            }));
+            })));
             const controller = new AbortController();
             const destination = createDeploymentBackupEnvironmentForHost({ signal: controller.signal, isCurrent: () => true,
                 repository: outcome === 'loopbackSftp' ? 'sftp://backup@localhost/repository'
@@ -310,7 +311,7 @@ describe('admitted finite Compose command', () => {
                         : outcome.startsWith('loopback') ? 's3:http://127.0.0.1:33025/backup'
                             : outcome === 'numericHostname' ? 's3:https://127.example.test/backup' : 's3:https://fixture.invalid/backup',
                 preparation: { environmentId: source.environmentId,
-                    machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                    machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                     bindings: uses, backupDestinationUses: uses, grants, backupConfigBaseDir: root,
                     assertCurrent: source.assertCurrent } });
             const attachment = await destination.execEnv.prepare({ backupDestination: { configKey: 'destination' } }, { signal: controller.signal });

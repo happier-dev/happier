@@ -58,6 +58,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { logger as daemonLogger } from '@/ui/logger';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 function unmounted<T>(name: string): T {
     const unexpected = () => { throw new Error(`Unexpected fixture capability: ${name}`); };
@@ -93,6 +94,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     await db.machine.update({ where: { id: home.machineId }, data: { metadata: machineContent.encodeStored({
         ...publishedMetadata, installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
     }) } });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
         () => installationBoundary.getStore() ?? readS0Installation(home));
     const homeLogs: unknown[] = [];

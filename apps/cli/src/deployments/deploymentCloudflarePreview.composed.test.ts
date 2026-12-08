@@ -51,6 +51,7 @@ import { createDeploymentReceiptEventSourceAdapter, deploymentEventActions } fro
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Node's HTTP adapter uses Undici fetch; keep it on the same fixture network
 // boundary as portable Account fetch so no provider call reaches a real tenant.
@@ -105,6 +106,7 @@ it.each(['queued', 'succeeded', 'second-preview', 'production', 'failed', 'lost-
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'installation-a', createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
         privateKey: encodeBase64(installation.secretKey, 'base64url') });

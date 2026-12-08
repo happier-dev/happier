@@ -61,6 +61,7 @@ import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { createOwnServerDomainNative } from './ownServerDomainNative';
 import { materializeCaddyDomainRouteV1 } from './caddyRouteMaterialization';
 import { enableExternalActionHttpBody } from '../../../../../server/sources/app/api/utils/externalActionHttpBody';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Genuine network boundary: Node's HTTP adapter uses Undici; retain its real
 // Agent and replace only fetch with the same boundary used by Bun below.
@@ -324,8 +325,11 @@ it.each(['connector grant authorization refused', 'create connector grant author
         if (scenario === 'Home Domain admission refused') return reply.code(403).send({
             error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
         return { ok: true, grants: [], domainAdmission: { controller: { machineId: 'controller', installationId: 'controller-installation',
-            publicKey: encodeBase64(controller.publicKey, 'base64url') }, target: { machineId: admittedTarget, installationId: installation(admittedTarget),
-            publicKey: encodeBase64(admittedTarget === 'receiver-b' ? receiverB.publicKey : targetKeys.publicKey, 'base64url') }, actionOperationId: 'domain-operation' } };
+            publicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(controller.secretKey)).wire.xWingPublicKey },
+            target: { machineId: admittedTarget, installationId: installation(admittedTarget),
+            publicKey: encodeBase64(admittedTarget === 'receiver-b' ? receiverB.publicKey : targetKeys.publicKey, 'base64url'),
+            xWingPublicKey: (await machineSecretGrantTestKeys(admittedTarget === 'receiver-b' ? receiverB.secretKey : targetKeys.secretKey)).wire.xWingPublicKey },
+            actionOperationId: 'domain-operation' } };
     });
     app.post('/v1/deployments/machines/:machineId/connector-secret-grant', async (request, reply) => {
         const { proof, ...body } = MachineConnectorSecretGrantInputV1Schema.parse(request.body);
@@ -356,12 +360,12 @@ it.each(['connector grant authorization refused', 'create connector grant author
         if (grantAuthorizationRefused) return reply.code(401).send({ error: 'invalid_token', authorizationRefusal: 'deployment_child_http' });
         if (scenario === 'partial grant' && body.subject.machineId === 'receiver-b')
             return reply.code(503).send({ ok: false, error: 'service_unavailable' });
-        expect(openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
-            installationPrivateSeed: body.subject.machineId === 'receiver-b' ? receiverBSeed : targetSeed })).toEqual({ kind: 'connectorToken', token: 'private-minted-connector-token' });
-        expect(openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
-            installationPrivateSeed: body.subject.machineId === 'receiver-b' ? targetSeed : receiverBSeed })).toBeNull();
-        expect(openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
-            installationPrivateSeed: controllerSeed })).toBeNull();
+        expect(await openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
+            installationXWingSeed: (await machineSecretGrantTestKeys(body.subject.machineId === 'receiver-b' ? receiverBSeed : targetSeed)).xWingSeed })).toEqual({ kind: 'connectorToken', token: 'private-minted-connector-token' });
+        expect(await openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
+            installationXWingSeed: (await machineSecretGrantTestKeys(body.subject.machineId === 'receiver-b' ? targetSeed : receiverBSeed)).xWingSeed })).toBeNull();
+        expect(await openMachineSecretGrant({ grant: body.grant, machineId: body.subject.machineId, installationId: body.subject.installationId,
+            installationXWingSeed: (await machineSecretGrantTestKeys(controllerSeed)).xWingSeed })).toBeNull();
         grants.set(body.subject.machineId, machineSecretGrantSubjectKey(body.subject));
         trace.push('sealed-for-target');
         return { ok: true, grant: body.grant };
@@ -501,6 +505,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
     vi.mocked(undici.fetch).mockImplementation(fetchBoundary as unknown as typeof undici.fetch);
     const installedIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'controller-installation', createdAt: 1,
         publicKey: encodeBase64(controller.publicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url') });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     await app.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     const channel = await createRequesterCurrentnessSocketHarness();

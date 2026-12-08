@@ -5,6 +5,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest
 import { EnvironmentDomainCredentialBindingV1Schema } from './storedAppInputV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '../machines/identity/installationIdentity.js';
+import { MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { MachineConnectorSecretGrantSubjectV1Schema, MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema } from './machineSecretGrantV1.js';
 
@@ -46,7 +47,9 @@ export const EnvironmentSecretAdmissionRequestV1Schema = z.union([
 ]);
 export type EnvironmentSecretAdmissionRequestV1 = z.infer<typeof EnvironmentSecretAdmissionRequestV1Schema>;
 
-const installation = z.strictObject({ machineId: id, installationId: id, publicKey: MachineInstallationPublicKeySchema });
+/** `xWingPublicKey` is the installation's `machine-secret-grant` recipient; `publicKey` stays its signer. */
+const installation = z.strictObject({ machineId: id, installationId: id, publicKey: MachineInstallationPublicKeySchema,
+    xWingPublicKey: MachineInstallationXWingPublicKeySchema });
 /** Facts from the accepted Domain job and its verified controller; never caller-authored grant authority. */
 export const EnvironmentDomainSecretLaunchAdmissionV1Schema = z.strictObject({
     controller: installation, target: installation, actionOperationId: id,

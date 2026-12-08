@@ -47,6 +47,7 @@ import { PLUGIN_MANIFEST as SUPABASE_MANIFEST } from '../../../../../packages/pl
 import { supabaseDatabaseRuntime } from '../../../../../packages/plugins/deployment-supabase/src/data/database';
 import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './ownServer/nativePostgresql.testkit';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Exercise the real engine and dialect, substituting only the external mysql2 connection.
 const { createConnection } = vi.hoisted(() => ({ createConnection: vi.fn() }));
@@ -285,6 +286,7 @@ describe('managed database attachment at the deployment owner', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: stored.host.installationId, publicKey: encodeBase64(keys.publicKey, 'base64url'),
             privateKey: encodeBase64(keys.secretKey, 'base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const resourceId = 'fixture-managed-writer';
         stored.state.environment.content.bindings = [{ purpose: 'dataRole', targetLinkId: target.targetLinkId, role: 'write',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }];
@@ -306,9 +308,9 @@ describe('managed database attachment at the deployment owner', () => {
                 return { status: 200, data: { resourceId: savedReaderId, revision: 1 } };
             }
             return { status: 200, data: { ok: true, grants: [
-                sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: environment.environmentId,
+                await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: environment.environmentId,
                     machineId: stored.host.machineId, installationId: stored.host.installationId, resourceId, resourceRevision: 1 },
-                    installationPublicKey: keys.publicKey, content: { kind: 'secret', value: writeUrl } }),
+                    installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: writeUrl } }),
             ] } };
         });
         const host = { ...stored.host, credentials: { encryption: null, token: `header.${encodeBase64(
@@ -637,6 +639,7 @@ describe('managed database attachment at the deployment owner', () => {
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
                 installationId: stored.host.installationId, publicKey: encodeBase64(keys.publicKey, 'base64url'),
                 privateKey: encodeBase64(keys.secretKey, 'base64url') });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const grantedRoles: ('readOnlyPassword' | 'write')[] = [];
             const grants = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
                 const { materialization } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(data);
@@ -644,10 +647,10 @@ describe('managed database attachment at the deployment owner', () => {
                 const role = materialization.role ?? 'readOnlyPassword';
                 grantedRoles.push(role);
                 const login = role === 'write' ? 'workbench_writer:fixture-writer' : 'workbench_reader:fixture-reader';
-                return { status: 200, data: { ok: true, grants: [sealMachineSecretGrant({
+                return { status: 200, data: { ok: true, grants: [await sealMachineSecretGrant({
                     subject: { v: 1, kind: 'secret', environmentId: environment.environmentId, machineId: stored.host.machineId,
                         installationId: stored.host.installationId, resourceId: role, resourceRevision: 1 },
-                    installationPublicKey: keys.publicKey,
+                    installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
                     content: { kind: 'secret', value: `postgresql://${login}@localhost:${postgres.port}/postgres` },
                 })] } };
             });

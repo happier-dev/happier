@@ -1,4 +1,4 @@
-import { prepareEnvironmentSecretBindingsV1 } from '@happier-dev/deployments';
+import { prepareEnvironmentSecretBindingsV1, type EnvironmentSecretInstallation } from '@happier-dev/deployments';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -12,7 +12,7 @@ const materialMissing = () => new PluginError({ code: 'secret_missing', message:
     failureCause: { phase: 'deployment.bindings.prepare.material', errorClass: 'Error', errorCode: 'secret_missing', httpStatus: null } });
 
 export type EnvironmentOperationalSecretBinding = Exclude<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
-export type EnvironmentSecretInstallation = Readonly<{ machineId: string; installationId: string; publicKey: Uint8Array }>;
+export type { EnvironmentSecretInstallation };
 type OperationalDestination = Readonly<{
     binding: EnvironmentOperationalSecretBinding;
     /** Produced by the destination/Domain/data owner under the same admitted mutation. */

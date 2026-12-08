@@ -22,6 +22,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
@@ -137,9 +138,12 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     physicalProjectName: 'native-database', toolVersion: '2.40.1', services: ['database'], profiles: [], bindings: [variable], images: [],
                     members: [{ machineId: 'machine-a', installationId: installation.installationId }] }) };
                 const publicKey = Buffer.from(installation.publicKey, 'base64url');
-                const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
+                // Production opens with the installed identity's own X-Wing seed; seal to that recipient.
+                const installationXWingPublicKey = Buffer.from(await readInstallationXWingPublicKey(installation,
+                    statsSetup ? join(homeDir, 'stats-fixture-identity.json') : undefined), 'base64url');
+                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
                     machineId: 'machine-a', installationId: installation.installationId, resourceId: 'native-role', resourceRevision: 1 },
-                    installationPublicKey: publicKey, content: { kind: 'secret', value: 'private-native-password' } });
+                    installationXWingPublicKey, content: { kind: 'secret', value: 'private-native-password' } });
                 const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
                 if (!action) throw new Error('Expected the canonical database Action identity');
                 const statement = {

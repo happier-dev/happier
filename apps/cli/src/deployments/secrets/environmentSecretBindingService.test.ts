@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('prepareEnvironmentSecretBindings single-flight materializer', () => {
     it('invokes an async materializer factory only once when resolving multiple unique secrets concurrently', async () => {
@@ -41,7 +42,8 @@ describe('prepareEnvironmentSecretBindings single-flight materializer', () => {
                 secretBinding('THREE', 'secret-3', '00000000-0000-4000-8000-000000000043'),
             ],
             previousBindings: [],
-            runtimeInstallations: [{ machineId: 'machine-1', installationId: 'inst-1', publicKey: rawEd25519PublicKey }],
+            runtimeInstallations: [{ machineId: 'machine-1', installationId: 'inst-1', publicKey: rawEd25519PublicKey,
+                xWingPublicKey: (await machineSecretGrantTestKeys()).xWingPublicKey }],
             existingGrants: [],
             materializer: materializerFactory,
             assertCurrent,

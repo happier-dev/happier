@@ -44,6 +44,7 @@ import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId, ty
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { configuration } from '@/configuration';
 import * as installation from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const socketBoundary = vi.hoisted(() => ({ create: undefined as (() => unknown) | undefined }));
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => {
@@ -106,6 +107,7 @@ async function fixture(run: (value: Readonly<{
         const engineId = 'prune-engine';
         const docker = await createOwnServerDockerBoundary(join(root, 'tools'), { engineId });
         vi.stubEnv('PATH', `${join(root, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
+        vi.spyOn(installation, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installation, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: 'installation-a', publicKey: 'fixture-public-key', privateKey: 'fixture-private-key' });
         // The alias regression needs only the active/retained protection and

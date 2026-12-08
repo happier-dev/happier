@@ -51,6 +51,7 @@ import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const sourceFixtures: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>[] = [];
 const bindingGrantRef = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
@@ -138,16 +139,19 @@ it.each([
     }) : undefined;
     if (sourceFixture) sourceFixtures.push(sourceFixture);
     const seed = new Uint8Array(32).fill(31), keys = nacl.sign.keyPair.fromSeed(seed);
-    const installation = { machineId: 'machine-a', installationId: 'installation-a', publicKey: Buffer.from(keys.publicKey).toString('base64url') };
+    const installation = { machineId: 'machine-a', installationId: 'installation-a', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey };
     const requesterIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home',
         hostAccountAutomation: { accountId: 'owner', custodianAccountId: 'owner', machineId: installation.machineId,
             installationId: installation.installationId } });
     const builderKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
-    const builder = { machineId: 'machine-c', installationId: 'installation-c', publicKey: Buffer.from(builderKeys.publicKey).toString('base64url') };
+    const builder = { machineId: 'machine-c', installationId: 'installation-c', publicKey: Buffer.from(builderKeys.publicKey).toString('base64url'),
+        xWingPublicKey: (await machineSecretGrantTestKeys(builderKeys.secretKey)).wire.xWingPublicKey };
     const controllerSeed = new Uint8Array(32).fill(33);
     const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
     const controller = { machineId: 'machine-controller', installationId: 'installation-controller',
-        publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url') };
+        publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+        xWingPublicKey: (await machineSecretGrantTestKeys(controllerSeed)).wire.xWingPublicKey };
     const managedDataLink = managedDataRole ? createDeploymentTargetLinkHeaderV1({ id: 'managed-data-link',
         environmentId: detail.environment.id, role: 'data', targetKind: 'database', machines: [], members: [],
         source: { kind: 'plugin', contribution: { pluginId: 'fixture.data', localId: 'database' } } }) : undefined;
@@ -170,6 +174,7 @@ it.each([
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: installation.installationId, publicKey: installation.publicKey,
         privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
+    vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const ref = formatSharedSavedSecretRefV1('credential');
     const operational: EnvironmentSecretBindingV1[] = atomicMove ? [
         { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
@@ -212,12 +217,12 @@ it.each([
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
     const content = { ...detail.content, bindings };
-    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? (preTargetWithBuilder ? [installation] : [installation, builder]).map(recipient => sealMachineSecretGrant({
+    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
             installationId: recipient.installationId, resourceId: 'credential', resourceRevision: 1 },
-        installationPublicKey: Buffer.from(recipient.publicKey, 'base64url'),
+        installationXWingPublicKey: Buffer.from(recipient.xWingPublicKey, 'base64url'),
         content: { kind: 'secret', value: 'private-runtime-value' },
-    })) : [];
+    }))) : [];
     let grants: readonly MachineSecretGrantV1[] = incumbentOperationalGrants;
     const documents = new Map<string, unknown>();
     const put = (id: string, value: unknown) => documents.set(id, { id, ownerAccountId: 'owner', access: 'owner',
@@ -503,8 +508,8 @@ it.each([
                     actionId: 'deployments.bindings.set', environmentId: environment.id }));
                 if (managedDataLink) {
                     expect(written.grants).toHaveLength(1);
-                    expect(openMachineSecretGrant({ grant: written.grants[0]!, machineId: controller.machineId,
-                        installationId: controller.installationId, installationPrivateSeed: controllerSeed }))
+                    expect(await openMachineSecretGrant({ grant: written.grants[0]!, machineId: controller.machineId,
+                        installationId: controller.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(controllerSeed)).xWingSeed }))
                         .toEqual({ kind: 'secret', value: 'private-runtime-value' });
                 } else expect(written).toMatchObject({ grants: incumbentOperationalGrants,
                     referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] });
@@ -641,8 +646,8 @@ it.each([
         expect(JSON.stringify(result).includes('private-runtime-value')).toBe(false);
         if (managedDataLink) {
             expect(result.grants).toHaveLength(1);
-            expect(openMachineSecretGrant({ grant: result.grants[0]!, machineId: controller.machineId,
-                installationId: controller.installationId, installationPrivateSeed: controllerSeed }))
+            expect(await openMachineSecretGrant({ grant: result.grants[0]!, machineId: controller.machineId,
+                installationId: controller.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(controllerSeed)).xWingSeed }))
                 .toEqual({ kind: 'secret', value: 'private-runtime-value' });
         } else {
             const prepared = readDeploymentEnvironmentArtifactV1(result,
@@ -651,7 +656,7 @@ it.each([
             if (!prepared.ok) throw new Error(prepared.error);
             const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: detail.environment.id,
                 machineId: installation.machineId, installationId: installation.installationId,
-                installationPrivateSeed: seed, phase: 'runtime', bindings: prepared.content.bindings, grants,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings: prepared.content.bindings, grants,
 
                 async assertCurrent() {} });
             expect(launch.env.SECRET === 'private-runtime-value').toBe(true);
@@ -747,7 +752,7 @@ it.each([
             if (!opened.ok) throw new Error(opened.error);
             const copied = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: environment.id,
                 machineId: installation.machineId, installationId: installation.installationId,
-                installationPrivateSeed: seed, phase: 'runtime', bindings: opened.content.bindings, grants: authoredResult.grants,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings: opened.content.bindings, grants: authoredResult.grants,
 
                 async assertCurrent() {} });
             expect(copied.env.COPIED).toBe('private-runtime-value');
@@ -795,7 +800,7 @@ it.each([
         if (!movedContent.ok) throw new Error(movedContent.error);
         const build = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: environment.id,
             machineId: installation.machineId, installationId: installation.installationId,
-            installationPrivateSeed: seed, phase: 'build', bindings: movedContent.content.bindings, grants: moved.grants,
+            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'build', bindings: movedContent.content.bindings, grants: moved.grants,
 
             async assertCurrent() {} });
         expect(build.env.BUILD_SECRET).toBe('private-runtime-value');

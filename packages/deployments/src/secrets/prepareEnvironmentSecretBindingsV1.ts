@@ -35,7 +35,9 @@ function sameUses(left: readonly EnvironmentSecretBindingV1[], right: readonly E
 }
 
 export type EnvironmentOperationalSecretBinding = Exclude<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
-export type EnvironmentSecretInstallation = Readonly<{ machineId: string; installationId: string; publicKey: Uint8Array }>;
+/** `publicKey` is the installation signer; `xWingPublicKey` is its `machine-secret-grant` recipient. */
+export type EnvironmentSecretInstallation = Readonly<{ machineId: string; installationId: string; publicKey: Uint8Array;
+    xWingPublicKey: Uint8Array }>;
 export type EnvironmentDomainSecretDestinationsV1 = Readonly<{
     status: 'complete' | 'incomplete';
     domains: readonly Readonly<{ domainId: string; installations: readonly EnvironmentSecretInstallation[] }>[];
@@ -98,11 +100,11 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     previousDestinations?: Destinations;
     existingGrants: readonly MachineSecretGrantV1[];
     resolveSecret?: (binding: Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>) => Promise<string>;
-    sealGrant: (input: Readonly<{ subject: MachineSecretGrantSubjectV1; installationPublicKey: Uint8Array;
+    sealGrant: (input: Readonly<{ subject: MachineSecretGrantSubjectV1; installationXWingPublicKey: Uint8Array;
         content: Readonly<{ kind: 'secret'; value: string }>
             | Readonly<{ kind: 'environmentValues'; binding: Pick<EnvironmentVariableBindingV1,
                 'purpose' | 'phase' | 'name' | 'grantRef'>;
-                definition: Exclude<EnvironmentSecretBindingV1['source'], { kind: 'secret' }> }> }>) => MachineSecretGrantV1;
+                definition: Exclude<EnvironmentSecretBindingV1['source'], { kind: 'secret' }> }> }>) => Promise<MachineSecretGrantV1>;
     /** Canonical admission rechecks principal, exact purpose owners, resources, installations and approval. */
     assertCurrent: () => Promise<void>;
 }>) {
@@ -193,11 +195,11 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
                 const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
                 const value = resolved.get(resourceKey);
                 if (value === undefined) return refuse('secret_missing');
-                grants.push(input.sealGrant({ subject, installationPublicKey: installation.publicKey, content: { kind: 'secret', value } }));
+                grants.push(await input.sealGrant({ subject, installationXWingPublicKey: installation.xWingPublicKey, content: { kind: 'secret', value } }));
             } else if (subject.kind === 'environmentValues') {
                 const binding = uses[0];
                 if (binding.source.kind === 'secret' || binding.purpose !== 'variable' || !binding.grantRef) return refuse('secret_missing');
-                grants.push(input.sealGrant({ subject, installationPublicKey: installation.publicKey,
+                grants.push(await input.sealGrant({ subject, installationXWingPublicKey: installation.xWingPublicKey,
                     content: { kind: 'environmentValues', binding: { purpose: 'variable', phase: binding.phase,
                         name: binding.name, grantRef: binding.grantRef }, definition: binding.source } }));
             }

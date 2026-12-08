@@ -40,7 +40,6 @@ import { machineSetupPlansRequireAdministratorV1 } from '@happier-dev/cli-common
 import { prepareMachineSetupUpdatesPlanV1 } from './machineSetupUpdatesAction';
 import { logger } from '@/ui/logger';
 import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { withReachabilityJoinCredential } from '../reachability/prepareReachabilityJoinCredential';
 import { builtinTailscaleMembershipSelection } from '../reachability/readMachineReachability';
@@ -670,7 +669,6 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           return withReachabilityJoinCredential({ selection: credentialSelection,
             target: { serverId: params.homeId, machineId: params.machineId, installationId: identity.installationId },
             runtime, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId },
-            installationPublicKey: decodeBase64(identity.publicKey, 'base64url'),
             context: { ...context, ...operation, signal: cancellationSignal }, signal: cancellationSignal,
             isCurrent: isActive }, grant => executeNative(grant.grantRequest));
         })() : await executeNative();

@@ -61,6 +61,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it('serves Machine service Actions and accepted Project Starts through the installed Api lifecycle and existing RPC registration', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-api-machine-services-'));
@@ -362,6 +363,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
     const credentialMaterial = keyHoldingAccount ? authorCredentials : { token, encryption: null };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId, createdAt: 1,
         publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     let client: ApiMachineClient | undefined;
     let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let project: NativeComposeEnvironmentProject | undefined;
@@ -405,19 +407,19 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
         const binding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'SECRET',
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('original-secret'), resourceRevision: 3 } };
         const sentinel = 'original-generation-secret-7210';
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'original-secret', resourceRevision: 3 },
-            installationPublicKey: key.publicKey, content: { kind: 'secret', value: sentinel } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: sentinel } });
         const newerBinding = { ...binding, source: { ...binding.source,
             ref: formatSharedSavedSecretRefV1('newer-secret'), resourceRevision: 4 } };
-        const newerGrant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const newerGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'newer-secret', resourceRevision: 4 },
-            installationPublicKey: key.publicKey, content: { kind: 'secret', value: 'newer-generation-secret-9162' } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'newer-generation-secret-9162' } });
         // The Home knows the installation public key and exact public subject.
         // It can return a valid first-read seal without knowing A's real value.
-        const substitutedGrant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const substitutedGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'original-secret', resourceRevision: 3 },
-            installationPublicKey: key.publicKey, content: { kind: 'secret', value: 'home-authored-decoy-6841' } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'home-authored-decoy-6841' } });
         const restoration = custody === 'restoration' || custody === 'restoration-activation-handoff';
         const activationHandoff = custody === 'activation-handoff' || custody === 'restoration-activation-handoff';
         const activationUpWait = custody === 'activation-up-wait';
@@ -436,8 +438,8 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                 return { executablePath: docker.executablePath, launch: { executablePath: docker.executablePath } };
             } } });
         const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal, isCurrent: () => true,
-            prepare: () => prepareEnvironmentSecretBindingsForLaunch({ environmentId, machineId: target.machineId, installationId,
-                installationPrivateSeed: key.secretKey.slice(0, 32),
+            prepare: async () => prepareEnvironmentSecretBindingsForLaunch({ environmentId, machineId: target.machineId, installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys(key.secretKey.slice(0, 32))).xWingSeed,
                 bindings: [restoration ? newerBinding : binding], phase: 'runtime', grants: [grant, newerGrant],
                 async assertCurrent() {} }) });
         const nativeCaptures = new Set<import('@/plugins/runtime/invocation/services/exec').ProjectNativeEffectCaptureForHost>();
@@ -488,7 +490,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             // startup recovery wiring exists: the canonical opener authenticates
             // the exact subject/use, while the native incumbent retains A's bytes.
             const reopened = await prepareEnvironmentSecretBindingsForLaunch({ environmentId,
-                machineId: target.machineId, installationId, installationPrivateSeed: key.secretKey.subarray(0, 32),
+                machineId: target.machineId, installationId, installationXWingSeed: (await machineSecretGrantTestKeys(key.secretKey.subarray(0, 32))).xWingSeed,
                 bindings: [binding], phase: 'runtime', grants: [substitutedGrant],
                 async assertCurrent() {} });
             const reconstructed = createProviderRedactionLease({ values: reopened.secretValues });

@@ -13,6 +13,7 @@ import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHo
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { prepareOwnServerDeploymentCandidate } from './prepareCandidate';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -21,6 +22,7 @@ it.each([undefined, ['db']] as const)('discovers only the requested service imag
     const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
         controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     const keys = nacl.sign.keyPair();
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'builder-installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') });

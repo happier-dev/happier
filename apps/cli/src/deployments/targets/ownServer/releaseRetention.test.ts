@@ -20,6 +20,7 @@ import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHo
 import { resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput, OwnServerDeploymentRequest } from './ownServerDeploymentTarget';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const file = (relativePath: string, bytes: string) => ({ kind: 'file' as const, relativePath, sizeBytes: Buffer.byteLength(bytes),
     executable: false, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` });
@@ -69,6 +70,7 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             v: 1, homeServerIdentityId: 'srv_retention_home', canonicalServerUrl: profile.serverUrl, revision: 1,
             endpoints: [{ kind: 'https', url: profile.serverUrl }],
         } });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: 'installation-a', publicKey: 'installed-public-key', privateKey: 'unused-by-retention' });
         const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: root,
@@ -282,6 +284,7 @@ it('admits retention once across unrelated edits and refuses a changed active re
             v: 1, homeServerIdentityId, canonicalServerUrl: profile.serverUrl, revision: 1,
             endpoints: [{ kind: 'https', url: profile.serverUrl }],
         } });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: 'installation-a', publicKey: 'installed-public-key', privateKey: 'unused-by-retention' });
         const placement = { deploymentRoot: join(root, 'servers', 'home', 'deployments'),

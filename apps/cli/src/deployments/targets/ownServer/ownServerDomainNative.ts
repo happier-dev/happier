@@ -23,7 +23,7 @@ import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-prot
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { ApiClient } from '@/api/api';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -660,15 +660,16 @@ export function createOwnServerDomainNative(host: Readonly<{
                         environmentId: job.input.environmentId, targetLinkId: job.capture.placement.targetLinkId,
                         context, signal, materialization: { kind: 'domain', domainId: job.input.domainId,
                             expectedDomainRevision: job.expectedDomainRevision, actionOperationId: job.actionOperationId!, capture: job.capture, use } });
-                    const seed = decodeBase64(identity.privateKey, 'base64url').slice(0, 32);
+                    let seed: Uint8Array | undefined;
                     let material: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
                     try {
+                        seed = await readOrCreateInstallationXWingSeed(identity);
                         material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: job.input.environmentId,
-                            machineId: host.machineId, installationId: identity.installationId, installationPrivateSeed: seed,
+                            machineId: host.machineId, installationId: identity.installationId, installationXWingSeed: seed,
                             use, bindings: environmentContent.bindings, grants: admission.grants,
                             assertCurrent: admission.assertCurrent });
                         return material.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? refuse('secret_missing');
-                    } finally { seed.fill(0); material?.dispose(); await admission.release?.(); }
+                    } finally { seed?.fill(0); material?.dispose(); await admission.release?.(); }
                 };
                 if (domain.basicAuth) {
                     const password = await readCredential('basicAuth');

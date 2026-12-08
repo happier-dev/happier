@@ -89,7 +89,7 @@ async function withStorageFixture(run: (fixture: Readonly<{
             systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
         const createEnvPort = () => createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal, isCurrent: () => true,
             prepare: ({ phase }: Readonly<{ phase: 'build' | 'runtime'; signal: AbortSignal }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: new Uint8Array(32),
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: new Uint8Array(32),
                 bindings: [], grants: [], assertCurrent: () => source.assertCurrent() }) });
         try {
             await run({ get sourcePath() { return source.rootPath; }, nativeMutations, renderedBindSources, incumbentReceiptReads,

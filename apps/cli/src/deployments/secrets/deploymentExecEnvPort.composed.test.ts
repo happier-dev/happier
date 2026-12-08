@@ -23,6 +23,7 @@ import { createDeploymentGitRegistry } from '../targets/ownServer/exactCommitRel
 import { createDeploymentExecEnvPortForHost } from './deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const executable = { kind: 'systemTool', id: 'fixture.node' } as const;
 const sentinel = 'opaque-exec-composed-sentinel-71ad';
@@ -157,7 +158,7 @@ async function withInvocation(run: (input: Readonly<{
         const materializer = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [],
             resources, resourceCatalogState: 'ready', isCurrent: () => true });
         const installation = { machineId: source.machineId, installationId: source.installationId,
-            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
         const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings,
             previousBindings: [], runtimeInstallations: [installation],
             ...(connections === 'retainedBuilder' ? { buildInstallation: installation } : {}),
@@ -186,14 +187,14 @@ async function withInvocation(run: (input: Readonly<{
         const port = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal: controller.signal,
             isCurrent: () => !controller.signal.aborted,
             prepare: async ({ phase }) => material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 phase, bindings, grants: prepared.grants.filter(grant => connections !== 'revokedDirect'
                     || grant.kind !== 'secret' || grant.resourceId !== 'direct-connection'), assertCurrent,
                 resolveNonSecret: async () => { throw new Error('collector_unreachable'); } }) });
         const buildPort = connections === 'retainedBuilder' ? createDeploymentExecEnvPortForHost({ source,
             phase: 'build', signal: controller.signal, isCurrent: () => !controller.signal.aborted,
-            prepare: ({ phase }) => prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+            prepare: async ({ phase }) => prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 phase, bindings, grants: prepared.grants, assertCurrent }) }) : undefined;
         try { await run({ service, source, port, outside, buildPort, readMaterial: () => material }); }
         finally { controller.abort(); await source.abort(); }

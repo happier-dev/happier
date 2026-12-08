@@ -28,6 +28,7 @@ import { createNativeComposeLifecycle, type NativeComposeEnvironmentProject, typ
 import { machineNativeEffectAdmission, type MachineNativeEffectContext } from './machineNativeEffectAdmission';
 import { readNativeComposeArchiveTransportIdentity, resolveNativeComposeDeploymentImageReferences } from './nativeComposeImageIdentity';
 import { nativeRailpackBuildVariableAliases } from './nativeComposeRailpack';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 /** The launch phase the canonical secret-binding owner accepts. */
 type LaunchPhase = NonNullable<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['phase']>;
@@ -184,11 +185,12 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             return { ...data, manifest, manifestDigest: nativeBuildFixtureDigest(manifest) };
         };
         const seed = new Uint8Array(32).fill(83);
-        const runtimeInstallations = [options?.coincidentRuntime
+        const runtimeInstallations = await Promise.all([options?.coincidentRuntime
             ? { machineId: source.machineId, installationId: source.installationId, seed }
             : { machineId: 'runtime-a', installationId: 'installation-a', seed: new Uint8Array(32).fill(84) },
             { machineId: 'runtime-b', installationId: 'installation-b', seed: new Uint8Array(32).fill(85) }]
-            .map(installation => ({ ...installation, publicKey: nacl.sign.keyPair.fromSeed(installation.seed).publicKey }));
+            .map(async installation => ({ ...installation, publicKey: nacl.sign.keyPair.fromSeed(installation.seed).publicKey,
+                xWingPublicKey: (await machineSecretGrantTestKeys(installation.seed)).xWingPublicKey })));
         const bindings: EnvironmentSecretBindingV1[] = [
             createDeploymentVariableBindingV1({ phase: 'build', name: 'BUILD_PUBLIC', source: { kind: 'value', value: 'visible-build-value' } }),
             createDeploymentVariableBindingV1({ phase: 'build', name: 'PUBLIC_IMAGE_REGISTRY', source: { kind: 'value', value: 'registry.example.test' } }),
@@ -216,23 +218,24 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         if (hasRegistry) bindings.push(registryUse);
         const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings, previousBindings: [],
             runtimeInstallations, buildInstallation: { machineId: source.machineId, installationId: source.installationId,
-                publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey }, existingGrants: [],
+                publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }, existingGrants: [],
             operationalDestinations: hasRegistry ? [{ binding: registryUse, installations: [{ machineId: source.machineId,
-                installationId: source.installationId, publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey }] }] : [],
+                installationId: source.installationId, publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+                xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }] }] : [],
             materializer: createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources,
                 resourceCatalogState: 'ready', isCurrent: () => true }), assertCurrent: source.assertCurrent });
         const exec = createStablePluginExecService({ signal,
             isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async path => String(path),
             systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
         const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'build', signal,
-            isCurrent: () => true, prepare: ({ phase }: Readonly<{ phase: LaunchPhase }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+            isCurrent: () => true, prepare: async ({ phase }: Readonly<{ phase: LaunchPhase }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 registryUses: hasRegistry && !options?.preapprovalIndex ? [registryUse] : [], registryConfigBaseDir: join(root, 'registry-configs'),
                 bindings, grants: prepared.grants, assertCurrent: source.assertCurrent,
                 ...(options?.railpack ? { railpack: true, buildVariableAliases: nativeRailpackBuildVariableAliases(['BUILD_PUBLIC']) } : {}) }) });
         const registryEnvPort = createDeploymentExecEnvPortForHost({ bindingIdentity: environmentSecretBindingIdentityV1(registryUse), signal,
-            isCurrent: () => true, prepare: () => prepareEnvironmentSecretBindingsForLaunch({ use: registryUse, environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
+            isCurrent: () => true, prepare: async () => prepareEnvironmentSecretBindingsForLaunch({ use: registryUse, environmentId: source.environmentId,
+                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                 registryConfigBaseDir: join(root, 'registry-configs'), bindings, grants: prepared.grants,
                  assertCurrent: source.assertCurrent }) });
         const assertRegistryOnly = async (request: Parameters<ProjectNativeToolchainIo['run']>[0]) => {
@@ -512,11 +515,12 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             await writeFile(request.args[request.args.indexOf('--metadata-file') + 1], JSON.stringify(metadata));
             return { exitCode: 0, stdout: '' };
         } };
+        const builderKeys = await machineSecretGrantTestKeys(seed);
         const strategy = options?.railpack ? { railpack: options.railpack, railpackRuntimeVariableNames: ['RUNTIME_SECRET'] } : {};
         const createProject = (images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', executionDirectory, exec, envPort, source,
             ...strategy, files: [composeFile], services: options?.sourceCompose?.services ?? (options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker']), images,
             ...(options?.publication ? { imageAcquisition: createOwnServerNativeImageAcquisition({ source,
-                runtime: { exec, buildExecutionDirectory: executionDirectory, secrets: { installationPrivateSeed: seed,
+                runtime: { exec, buildExecutionDirectory: executionDirectory, secrets: { installationXWingSeed: builderKeys.xWingSeed,
                     grants: prepared.grants, registryConfigBaseDir: join(root, 'registry-configs') } },
                 environment: { name: 'Native builder', retainPreviousDeployments: 3,
                     definition: { kind: 'repository', ref: 'fixture-source', compose: { path: composeFile, profiles: [], services: ['web', 'worker'] } }, bindings },
@@ -535,8 +539,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             assert.ok(installation, 'Runtime must use a prepared installation');
             const runtimeSource = { ...source, machineId: installation.machineId, installationId: installation.installationId };
             const runtimeEnvPort = createDeploymentExecEnvPortForHost({ source: runtimeSource, phase: 'runtime', signal,
-                isCurrent: () => true, prepare: ({ phase }: Readonly<{ phase: LaunchPhase }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
-                    machineId: installation.machineId, installationId: installation.installationId, installationPrivateSeed: installation.seed,
+                isCurrent: () => true, prepare: async ({ phase }: Readonly<{ phase: LaunchPhase }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
+                    machineId: installation.machineId, installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(installation.seed)).xWingSeed,
                     bindings, grants: prepared.grants, assertCurrent: source.assertCurrent }) });
             const archives = await Promise.all((selection?.images ?? []).map(async image => {
                 const archive = [...archiveAliases].find(([, value]) => value.image.service === image.service

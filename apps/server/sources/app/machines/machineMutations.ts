@@ -1,4 +1,5 @@
 import { auth } from "@/app/auth/auth";
+import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
 import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
@@ -461,6 +462,7 @@ export async function revokeMachineInTx(
                 },
             });
             deletedAccessKeys = deleted.count;
+            await deleteMachineSessionSecretGrantsInTx(fencedTx, params.machineId);
         },
     });
 

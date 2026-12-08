@@ -56,6 +56,7 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import type { ProjectNativeRuntimeFacts } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Socket.IO is the network boundary; native ownership, crypto and RPC codecs stay real.
 const serviceReferenceSocket = vi.hoisted(() => ({ io: vi.fn() }));
@@ -145,6 +146,7 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const document = 'services: {web: {image: app}}';
     const definition = { kind: 'stored' as const, contentRevision: 2, document,
         composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['web'] };
@@ -236,6 +238,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const root = await mkdtemp(join(tmpdir(), 'happier-backup-definition-'));
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
@@ -271,6 +274,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const sourceRequester = physicalOwnerSourceRequester();
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home',
             machineId: 'machine', rootPath: '/provider-built-source', source: { sourceId: 'source', revision: 1 }, createdAtMs: 1 })]);
@@ -296,6 +300,7 @@ describe('own-server installed host acquisition', () => {
         const keys = nacl.sign.keyPair();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation',
             createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
             resolveHostIdentity: async () => ({ machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' }) });
         const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
@@ -568,11 +573,12 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase, name: 'PORT', grantRef: randomUUID(),
             source: { kind: 'value', value: '3000' } });
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', binding: { purpose: 'variable', phase, grantRef: binding.grantRef } },
-            installationPublicKey: keys.publicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: { kind: 'value', value: '3000' } } });
         let withdrawn = false;
         const network = vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -658,7 +664,7 @@ describe('own-server installed host acquisition', () => {
                     await source.commit();
                     await acquired.release();
                     expect(signal.aborted).toBe(false);
-                    expect(acquired.secrets.installationPrivateSeed.every(byte => byte === 0)).toBe(true);
+                    expect(acquired.secrets.installationXWingSeed.every(byte => byte === 0)).toBe(true);
                     await expect(acquired.assertCurrent()).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
                     await expect(port.prepare({ source, phase })).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
                     await expect(acquired.exec.run({ executable: tool.executable, cwd, deploymentEnv: preparedAgain,
@@ -674,6 +680,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const bindings = [
             { purpose: 'variable', phase: 'runtime', name: 'ENVIRONMENT_NAME', source: { kind: 'deploymentFact', fact: 'environmentName' } },
             { purpose: 'variable', phase: kind === 'review' ? 'build' : 'runtime', name: 'DEPLOYMENT_ID',
@@ -687,14 +694,14 @@ describe('own-server installed host acquisition', () => {
                     source: { kind: 'deploymentFact', fact: 'primaryUrl' } },
             ] : []),
         ].map(binding => EnvironmentVariableBindingV1Schema.parse({ ...binding, grantRef: randomUUID() }));
-        const grants = bindings.map(binding => {
+        const grants = await Promise.all(bindings.map(async binding => {
             if (binding.source.kind === 'secret') throw new Error('Non-secret fixture required');
-            return sealMachineSecretGrant({ subject: {
+            return await sealMachineSecretGrant({ subject: {
                 v: 1, kind: 'environmentValues', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
                 binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef },
-            }, installationPublicKey: keys.publicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
+            }, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: binding.source } });
-        });
+        }));
         // The Home HTTP boundary admits the installation; sealing, opening,
         // exact definitions and phase selection remain the real P42 path.
         const materializations: unknown[] = [];
@@ -808,6 +815,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const document = 'services: {db: {image: database}}';
         const definition = { kind: 'stored' as const, contentRevision: 1, document,
             composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['db'] };
@@ -831,9 +839,9 @@ describe('own-server installed host acquisition', () => {
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', grantRef: randomUUID(),
             source: { kind: 'reference', environmentId: 'data', export: 'database', via: 'privateNetwork' } });
         if (binding.source.kind === 'secret') throw new Error('Expected non-secret reference binding');
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } },
-            installationPublicKey: keys.publicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: binding.source } });
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         let privateAddress = '100.64.0.7';
@@ -963,6 +971,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const network = vi.spyOn(axios, 'request').mockImplementation(async () => { throw new Error('Stored source must not read SCM or workspace rows'); });
         const document = 'services: {web: {image: app}}';
         const definition = { kind: 'stored' as const, contentRevision: 2, document,
@@ -973,9 +982,9 @@ describe('own-server installed host acquisition', () => {
         const admissions: unknown[] = [];
         const registryUse = { purpose: 'registry', targetLinkId: 'link', registryOrigin: 'https://registry.example.test', access: 'pull',
             source: { kind: 'secret', ref: 'happier:shared-secret:v1:registry', resourceRevision: 1 } } as const satisfies EnvironmentSecretBindingV1;
-        const registryGrant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const registryGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', resourceId: 'registry', resourceRevision: 1 },
-            installationPublicKey: keys.publicKey,
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: JSON.stringify({ username: 'deploy', password: 'current-registry-sentinel' }) } });
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'token', encryption: null }, serverId: 'home',
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
@@ -1098,6 +1107,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'builder-installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const document = 'services: {web: {image: app}}';
         const definition = { kind: 'stored' as const, contentRevision: 2, document,
             composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['web'] };
@@ -1183,12 +1193,13 @@ describe('own-server installed host acquisition', () => {
         const installed = { version: 1 as const, installationId: 'installation', createdAt: 1,
             publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'), privateKey: Buffer.from(installationKeys.secretKey).toString('base64url') };
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase: 'runtime', name: 'COMMIT_SHA', grantRef: randomUUID(),
             source: { kind: 'deploymentFact', fact: 'commitSha' } });
         if (binding.source.kind !== 'deploymentFact') throw new Error('Deployment fact fixture required');
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation',
-            binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } }, installationPublicKey: installationKeys.publicKey,
+            binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } }, installationXWingPublicKey: (await machineSecretGrantTestKeys(installationKeys.secretKey)).xWingPublicKey,
             content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: binding.source } });
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home',
@@ -1286,7 +1297,7 @@ describe('own-server installed host acquisition', () => {
             await acquired.assertCurrent();
             await acquired.release();
             await acquired.release();
-            expect(acquired.secrets.installationPrivateSeed.every(value => value === 0)).toBe(true);
+            expect(acquired.secrets.installationXWingSeed.every(value => value === 0)).toBe(true);
             } finally { await acquired.release(); }
         } finally { await rm(nativeRoot, { recursive: true, force: true }); }
         } finally { try { await mounted.dispose(); } finally { await rm(sourceRoot, { recursive: true, force: true }); } }
@@ -1297,6 +1308,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.alloc(32).toString('base64url'),
             privateKey: Buffer.alloc(64).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: true,
             source: { id: 'source', revision: 2, name: 'Source', audience: [], createdByAccountId: 'owner',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

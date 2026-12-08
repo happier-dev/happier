@@ -1976,6 +1976,7 @@ model Session {
     publisherGenerationLastActiveAt DateTime?
     /// Exact nonsecret placement committed by the admitted runtime publisher; retained when it closes.
     runtimeMachineTarget Json?
+    machineSecretGrants MachineSecretGrant[]
     /// Non-content profile digest fixed at Session birth for lifecycle triggers.
     launchProfileDigest String?
     meaningfulActivityAt DateTime?
@@ -5729,14 +5730,23 @@ model MachineSecretGrant {
     providerLocalId String?
     connectorId String?
     contentEnvelope String
+    /// Session grants: the one Session this credential was delivered for.
+    sessionId String?
+    /// Session connected-service grants: the qualified connected account id.
+    connectedAccountId String?
+    /// Refresh write-back (R6): the refreshed credential sealed write-only to the
+    /// Account X-Wing key, pending import by a trusted device; never Machine-readable.
+    accountRefreshEnvelope String?
 
     machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
     environment DeploymentEnvironment? @relation(fields: [environmentId], references: [id], onDelete: Cascade)
     resource SavedSecretResource? @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+    session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
     @@index([environmentId, machineId, installationId], map: "MSG_environment_installation_idx")
     @@index([machineId, installationId], map: "MSG_installation_idx")
     @@index([resourceId], map: "MSG_resource_idx")
+    @@index([sessionId, machineId, installationId], map: "MSG_session_installation_idx")
 }
 
 model EphemeralRunnerActivation {

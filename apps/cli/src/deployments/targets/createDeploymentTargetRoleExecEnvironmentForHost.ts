@@ -3,7 +3,7 @@ import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { createDeploymentExecEnvPortForHost } from '../secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '../secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { resolveEnvironmentDeploymentFactForHost } from '../secrets/deploymentFacts';
@@ -38,7 +38,7 @@ export function createDeploymentTargetRoleExecEnvironmentForHost(input: Readonly
             const identity = readInstallationIdentityIfExistsSync();
             if (!identity || identity.installationId !== placement.installationId) return unavailable();
             const privateKey = decodeBase64(identity.privateKey, 'base64url');
-            const seed = privateKey.slice(0, 32);
+            const seed = await readOrCreateInstallationXWingSeed(identity);
             const forwards = createServiceReferenceForwardCustody({ signal, async acquire(selected, forwardSignal) {
                 return acquirePrivateServiceReferenceForwardForHost(selected, remote => {
                     if (!host.acquireServiceExportForward) return unavailable();
@@ -57,7 +57,7 @@ export function createDeploymentTargetRoleExecEnvironmentForHost(input: Readonly
                     actionOperationId: admission.receipt.deployment.actionOperationId, context: input.context, signal });
                 const material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
                     machineId: placement.machineId, installationId: placement.installationId,
-                    installationPrivateSeed: seed, phase, bindings: admission.environment.content.bindings, grants: custody.grants,
+                    installationXWingSeed: seed, phase, bindings: admission.environment.content.bindings, grants: custody.grants,
                     assertCurrent: async () => { signal.throwIfAborted(); await source.assertCurrent(); },
                     async resolveNonSecret(binding) {
                         if (binding.kind === 'deploymentFact') return resolveEnvironmentDeploymentFactForHost(binding.fact, {

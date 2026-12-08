@@ -12,6 +12,7 @@ import { prepareEnvironmentSecretBindings } from './environmentSecretBindingServ
 import { createDeploymentExecEnvPortForHost } from './deploymentExecEnvPort';
 import { authorizePluginExecLaunchForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const seed = new Uint8Array(32).fill(43);
 const registryPassword = 'registry-custody-sentinel-a80d';
@@ -21,31 +22,31 @@ const use = EnvironmentSecretBindingV1Schema.parse({ purpose: 'registry', target
     source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('registry-credential'), resourceRevision: 2 } });
 if (use.purpose !== 'registry') throw new Error('Registry fixture must use the canonical registry arm');
 
-function launchInput(baseDir: string, assertCurrent = async () => {}, value = credential) {
-    const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+async function launchInput(baseDir: string, assertCurrent = async () => {}, value = credential) {
+    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
         machineId: 'runtime', installationId: 'installed', resourceId: 'registry-credential', resourceRevision: 2 },
-    installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+    installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
     content: { kind: 'secret', value } });
     return { environmentId: 'environment', machineId: 'runtime', installationId: 'installed',
-        installationPrivateSeed: seed, bindings: [use], use, grants: [grant],
+        installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [use], use, grants: [grant],
         registryConfigBaseDir: baseDir, assertCurrent };
 }
 
-function buildLaunchInput(baseDir: string) {
-    const base = launchInput(baseDir);
+async function buildLaunchInput(baseDir: string) {
+    const base = await launchInput(baseDir);
     const build: EnvironmentSecretBindingV1 = { purpose: 'variable', phase: 'build', name: 'BUILD_TOKEN',
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('build-token'), resourceRevision: 2 } };
     const runtime: EnvironmentSecretBindingV1 = { ...build, phase: 'runtime', name: 'RUNTIME_TOKEN',
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('runtime-token'), resourceRevision: 2 } };
     const registryUses = [{ ...use, access: 'pushPull' as const },
         { ...use, registryOrigin: 'https://base.example.test', access: 'pull' as const }];
-    const seal = (resourceId: string, value: string) => sealMachineSecretGrant({
+    const seal = async (resourceId: string, value: string) => await sealMachineSecretGrant({
         subject: { v: 1, kind: 'secret', environmentId: base.environmentId, machineId: base.machineId,
             installationId: base.installationId, resourceId, resourceRevision: 2 },
-        installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, content: { kind: 'secret', value } });
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value } });
     return { ...base, use: undefined, phase: 'build' as const, registryUses,
         bindings: [build, runtime, ...registryUses],
-        grants: [seal('build-token', 'build-secret-sentinel-47be'), seal('registry-credential', credential)] };
+        grants: await Promise.all([seal('build-token', 'build-secret-sentinel-47be'), seal('registry-credential', credential)]) };
 }
 
 describe('current registry grants through operation-private Docker config custody', () => {
@@ -56,10 +57,11 @@ describe('current registry grants through operation-private Docker config custod
         ['https://registry.example.test', 'registry.example.test'],
     ])('admits a registry binding at write and supplies Docker with auth for both pull and push at %s', async (registryOrigin, host) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-registry-origin-'));
-        const input = launchInput(root);
+        const input = await launchInput(root);
         const binding = { ...use, registryOrigin, access: 'pushPull' as const };
         const installation = { machineId: input.machineId, installationId: input.installationId,
-            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
         try {
             const prepared = await prepareEnvironmentSecretBindings({ ...input, bindings: [binding], previousBindings: [],
                 buildInstallation: installation, runtimeInstallations: [installation], existingGrants: input.grants });
@@ -82,10 +84,11 @@ describe('current registry grants through operation-private Docker config custod
     it.each(['http://registry.example.test:5000', 'http://0.0.0.0:5000'])(
         'refuses a new or changed non-loopback HTTP binding with the same code as native use at %s', async registryOrigin => {
         const root = await mkdtemp(join(tmpdir(), 'happier-registry-origin-refusal-'));
-        const input = launchInput(root);
+        const input = await launchInput(root);
         const binding = { ...use, registryOrigin };
         const installation = { machineId: input.machineId, installationId: input.installationId,
-            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
         const write = { ...input, bindings: [binding], runtimeInstallations: [installation], existingGrants: input.grants };
         try {
             expect(EnvironmentSecretBindingStoredReadV1Schema.parse(binding)).toEqual(binding);
@@ -106,7 +109,7 @@ describe('current registry grants through operation-private Docker config custod
     it('creates an explicitly empty private Docker config without opening either variable phase', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-public-registry-'));
         const opens = vi.spyOn(grantCustody, 'openMachineSecretGrant');
-        const input = buildLaunchInput(root);
+        const input = await buildLaunchInput(root);
         try {
             for (const phase of [undefined, 'build'] as const) {
                 const material = await prepareEnvironmentSecretBindingsForLaunch({ ...input, phase,
@@ -128,7 +131,7 @@ describe('current registry grants through operation-private Docker config custod
         const executable = { kind: 'systemTool', id: 'docker-fixture' } as const;
         const opens = vi.spyOn(grantCustody, 'openMachineSecretGrant');
         try {
-            const input = buildLaunchInput(root);
+            const input = await buildLaunchInput(root);
             const controller = new AbortController();
             const exec = createStablePluginExecService({ signal: controller.signal,
                 isOccurrenceCurrent: () => true, resolvePath: async () => root,
@@ -159,7 +162,7 @@ describe('current registry grants through operation-private Docker config custod
         const resolveExecutable = vi.fn(async () => ({ command: process.execPath }));
         const exec = createStablePluginExecService({ signal: controller.signal,
             isOccurrenceCurrent: () => true, resolvePath: async () => root, resolveExecutable });
-        const input = buildLaunchInput(root);
+        const input = await buildLaunchInput(root);
         const wrongOrigin = input.registryUses.map(row => ({ ...row, registryOrigin: 'https://unadmitted.example.test' }));
         const wrongAccess = input.registryUses.map(row => ({ ...row, access: 'pushPull' as const }));
         try {
@@ -185,7 +188,7 @@ describe('current registry grants through operation-private Docker config custod
         // opener, installation crypto and materializer remain unchanged.
         const opens = vi.spyOn(grantCustody, 'openMachineSecretGrant');
         try {
-            const input = launchInput(root);
+            const input = await launchInput(root);
             const runtime = await prepareEnvironmentSecretBindingsForLaunch({ ...input, use: undefined, phase: 'runtime' });
             try {
                 expect(runtime.env).toEqual({});
@@ -209,7 +212,7 @@ describe('current registry grants through operation-private Docker config custod
         const originalConfig = JSON.stringify({ auths: { 'unrelated.example.test': { auth: 'global-config-must-stay' } } });
         await writeFile(join(globalConfig, 'config.json'), originalConfig);
         vi.stubEnv('DOCKER_CONFIG', globalConfig);
-        const input = launchInput(registryConfigs);
+        const input = await launchInput(registryConfigs);
         const first = await prepareEnvironmentSecretBindingsForLaunch(input);
         const second = await prepareEnvironmentSecretBindingsForLaunch(input);
         try {
@@ -251,7 +254,7 @@ describe('current registry grants through operation-private Docker config custod
             } });
         const bindingIdentity = environmentSecretBindingIdentityV1(use);
         const port = createDeploymentExecEnvPortForHost({ bindingIdentity, signal, isCurrent: () => true,
-            prepare: () => prepareEnvironmentSecretBindingsForLaunch(launchInput(root)) });
+            prepare: async () => prepareEnvironmentSecretBindingsForLaunch(await launchInput(root)) });
         try {
             const handle = await port.prepare({ bindingIdentity });
             expect(JSON.stringify(handle)).toBe('{}');
@@ -280,7 +283,7 @@ describe('current registry grants through operation-private Docker config custod
         try {
             for (const native of [{ auth: Buffer.from(`deployer:${registryPassword}`).toString('base64') },
                 { identitytoken: `${registryPassword}\nsecond-line` }, { registrytoken: registryPassword }]) {
-                const material = await prepareEnvironmentSecretBindingsForLaunch(launchInput(root, async () => {}, JSON.stringify(native)));
+                const material = await prepareEnvironmentSecretBindingsForLaunch(await launchInput(root, async () => {}, JSON.stringify(native)));
                 try {
                     expect(JSON.parse(await readFile(join(material.env.DOCKER_CONFIG, 'config.json'), 'utf8')))
                         .toEqual({ auths: { 'registry.example.test': native } });
@@ -301,7 +304,7 @@ describe('current registry grants through operation-private Docker config custod
     it('uses the captured registry origin if a caller later mutates its input', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-registry-captured-use-'));
         let reads = 0;
-        const basis = launchInput(root);
+        const basis = await launchInput(root);
         const mutableUse = { ...basis.use };
         const input = { ...basis, use: mutableUse, async assertCurrent() {
             if (++reads === 2) mutableUse.registryOrigin = 'https://unadmitted.example.test';
@@ -326,7 +329,7 @@ describe('current registry grants through operation-private Docker config custod
         let current = true;
         const bindingIdentity = environmentSecretBindingIdentityV1(use);
         const port = createDeploymentExecEnvPortForHost({ bindingIdentity, signal: controller.signal, isCurrent: () => true,
-            prepare: () => prepareEnvironmentSecretBindingsForLaunch(launchInput(root, async () => {
+            prepare: async () => prepareEnvironmentSecretBindingsForLaunch(await launchInput(root, async () => {
                 if (!current) throw Object.assign(new Error('secret_missing'), { code: 'secret_missing' });
             })) });
         try {
@@ -362,7 +365,7 @@ describe('current registry grants through operation-private Docker config custod
                         if (outcome === 'cancel' && chunk.includes('ready')) controller.abort();
                     } });
                 const port = createDeploymentExecEnvPortForHost({ bindingIdentity, signal: controller.signal, isCurrent: () => true,
-                    prepare: () => prepareEnvironmentSecretBindingsForLaunch(buildLaunchInput(root)) });
+                    prepare: async () => prepareEnvironmentSecretBindingsForLaunch(await buildLaunchInput(root)) });
                 const deploymentEnv = await port.prepare({ bindingIdentity });
                 if (outcome === 'spawnFailure') {
                     await expect(exec.spawn({ executable, deploymentEnv, args: ['bad\0argument'] }))
@@ -390,7 +393,7 @@ describe('current registry grants through operation-private Docker config custod
 
     it('rejects stale identity/access/material and malformed native config without writing a file', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-registry-refusal-'));
-        const input = launchInput(root);
+        const input = await launchInput(root);
         try {
             for (const changed of [
                 { installationId: 'replacement' },
@@ -403,7 +406,7 @@ describe('current registry grants through operation-private Docker config custod
             for (const value of [registryPassword, JSON.stringify({ auth: 'not-base64' }),
                 JSON.stringify({ username: 'deployer', password: registryPassword, credsStore: 'unsafe-helper' }),
                 JSON.stringify({ auths: { 'another.example.test': { identitytoken: registryPassword } } })]) {
-                await expect(prepareEnvironmentSecretBindingsForLaunch(launchInput(root, async () => {}, value)))
+                await expect(prepareEnvironmentSecretBindingsForLaunch(await launchInput(root, async () => {}, value)))
                     .rejects.toMatchObject({ data: { code: 'invalid_request' } });
                 expect(await readdir(root)).toEqual([]);
             }

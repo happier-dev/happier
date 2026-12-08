@@ -1,11 +1,10 @@
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { DatabaseOperationClassV1 } from '@happier-dev/plugin-sdk/database';
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
@@ -58,9 +57,9 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
             let seed: Uint8Array | undefined;
             let prepared: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
             try {
-                seed = decodeBase64(installation.privateKey, 'base64url').slice(0, 32);
+                seed = await readOrCreateInstallationXWingSeed(installation);
                 prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: input.environment.environment.id,
-                    machineId: input.host.machineId, installationId: installation.installationId, installationPrivateSeed: seed,
+                    machineId: input.host.machineId, installationId: installation.installationId, installationXWingSeed: seed,
                     bindings: input.environment.content.bindings, grants: admission.grants, use,
                     assertCurrent: admission.assertCurrent });
                 const value = prepared.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();

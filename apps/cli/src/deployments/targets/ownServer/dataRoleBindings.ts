@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { randomUUID } from 'node:crypto';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { applyEnvironmentSecretBindingsPatchV1, isSettledEnvironmentSecretBindingV1,
     type ActionExecutorContext, type DeploymentChildRpcV1 } from '@happier-dev/protocol';
@@ -11,7 +10,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, ActionExecu
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { machineSecretGrantSubjectKey, MachineSecretGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import type { PrepareDataRoleBindingsForHost } from '../../secrets/prepareDeploymentBindingsForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from '../../secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -57,11 +56,11 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
         try {
             if (!isDeepStrictEqual(scope.use, job.use)) return refuse('target_mismatch');
             const signal = context.signal ?? new AbortController().signal;
+            const seed = await readOrCreateInstallationXWingSeed(identity);
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: job.input.environmentId,
-                machineId: job.machineId, installationId: job.installationId,
-                installationPrivateSeed: decodeBase64(identity.privateKey, 'base64url').slice(0, 32),
+                machineId: job.machineId, installationId: job.installationId, installationXWingSeed: seed,
                 bindings: environment.content.bindings, grants: [MachineSecretGrantV1Schema.parse(job.grant)], use: scope.use,
-                assertCurrent: async () => { signal.throwIfAborted(); } });
+                assertCurrent: async () => { signal.throwIfAborted(); } }).finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
                 if (!password) return refuse('secret_missing');

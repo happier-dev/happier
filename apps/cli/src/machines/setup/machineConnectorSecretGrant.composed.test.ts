@@ -28,6 +28,7 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import { createExternalActionMachineRpcExecution, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { runMachineSetupEffectInternal } from './effectInternal';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const roots: string[] = [];
 const uid = process.getuid?.() ?? 0, gid = process.getgid?.() ?? 0;
@@ -115,6 +116,7 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
         // in-process sudo fixture. The child must supply its explicit locator.
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(path =>
             inChild ? readIdentity(path) : readIdentity(path ?? identityFile));
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const request = { credentials: { token }, context, signal: new AbortController().signal,
             serverHttpBaseUrl: 'https://home.test', serverId: 'home', hostMachineId: 'machine', hostInstallationId: 'installation',
             installationIdentityFile: identityFile, subject,
@@ -188,7 +190,7 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
             emit: event => { outward.push(event); },
         } satisfies MachineElevationDependencies;
         const path = join(parent, 'connector.token');
-        const grant = await writeMachineConnectorSecretGrantForHost({ ...request, installationPublicKey: keys.publicKey,
+        const grant = await writeMachineConnectorSecretGrantForHost({ ...request, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             token: new TextEncoder().encode(secrets[0]!) });
         const steps = [{ id: 'connector-token', kind: 'file' as const, path, owner: 'root', group: 'root',
             mode: 0o600, content: { kind: 'secretGrant' as const, grantRef: grant.grantRef } }];
@@ -238,7 +240,7 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
         await unlink(path);
         if (removed.nlink === 1) protectedFs.ownership.delete(removed.ino.toString());
         for (const [index, secret] of secrets.entries()) {
-            if (index) await writeMachineConnectorSecretGrantForHost({ ...request, installationPublicKey: keys.publicKey,
+            if (index) await writeMachineConnectorSecretGrantForHost({ ...request, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
                 token: new TextEncoder().encode(secret) });
             const plan = await checkElevatedMachineSetupPlan({ ...input, basis, steps }, deps);
             expect(plan?.nativeFacts[0]?.status).toBe('drifted');

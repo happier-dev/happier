@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
 import { EnvironmentVariableBindingGrantReferenceV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema, machineSecretGrantSubjectKey, type MachineSecretGrantV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantSubjectStoredReadV1, type MachineConnectorSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema, machineSecretGrantSubjectKey, type MachineSecretGrantV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantSubjectStoredReadV1, type MachineConnectorSecretGrantSubjectV1, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { projectEnvironmentSecretBindingRequiredUsesV1, selectEnvironmentSecretCapturePurposesV1,
     type EnvironmentSecretRequiredUseV1 } from '@happier-dev/deployments';
 import type { Tx } from '@/storage/inTx';
@@ -17,7 +17,7 @@ function invalidGrant(): never {
 }
 
 /** Index encoding only; the public canonical subject remains the grant identity. */
-function storageKey(grant: MachineSecretGrantSubjectStoredReadV1): string {
+export function machineSecretGrantStorageKey(grant: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1): string {
     return createHash('sha256').update(machineSecretGrantSubjectKey(grant)).digest('hex');
 }
 
@@ -26,7 +26,7 @@ export async function readEnvironmentSecretGrantCoverageInTx(tx: Tx, input: Read
     environmentId: string;
     requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
 }>): Promise<Readonly<{ requiredGrantCount: number; missingGrantCount: number }>> {
-    const keys = [...new Set(input.requiredSecretUses.map(use => storageKey({
+    const keys = [...new Set(input.requiredSecretUses.map(use => machineSecretGrantStorageKey({
         v: 1, kind: 'secret', environmentId: input.environmentId, ...use,
     })))];
     let found = 0;
@@ -43,7 +43,7 @@ export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly
     subject: MachineConnectorSecretGrantSubjectV1;
     grant: MachineSecretGrantV1 | null;
 }>): Promise<MachineConnectorSecretGrant | null> {
-    const subjectKey = storageKey(input.subject);
+    const subjectKey = machineSecretGrantStorageKey(input.subject);
     const previous = await tx.machineSecretGrant.findUnique({ where: { subjectKey } });
     if (!input.grant) {
         if (previous) await tx.machineSecretGrant.delete({ where: { subjectKey } });
@@ -63,7 +63,7 @@ export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly
 export async function readMachineConnectorSecretGrantInTx(tx: Tx,
     subject: MachineConnectorSecretGrantSubjectV1,
 ): Promise<MachineConnectorSecretGrant | null> {
-    const row = await tx.machineSecretGrant.findUnique({ where: { subjectKey: storageKey(subject) } });
+    const row = await tx.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(subject) } });
     if (!row) return null;
     const grant = storedGrant(row);
     if (grant.kind !== 'connectorToken') return invalidGrant();
@@ -84,13 +84,13 @@ function storedGrant(row: GrantRow): MachineSecretGrantV1 {
             : { ...common, provider: row.providerPluginId === null
                 ? { kind: 'builtin', id: row.providerLocalId }
                 : { pluginId: row.providerPluginId, localId: row.providerLocalId }, connectorId: row.connectorId });
-    if (!parsed.success || storageKey(parsed.data) !== row.subjectKey) return invalidGrant();
+    if (!parsed.success || machineSecretGrantStorageKey(parsed.data) !== row.subjectKey) return invalidGrant();
     return parsed.data;
 }
 
 function grantRow(grant: z.infer<typeof MachineSecretGrantV1Schema>) {
     return {
-        subjectKey: storageKey(grant), kind: grant.kind, machineId: grant.machineId, installationId: grant.installationId,
+        subjectKey: machineSecretGrantStorageKey(grant), kind: grant.kind, machineId: grant.machineId, installationId: grant.installationId,
         environmentId: grant.kind === 'connectorToken' ? null : grant.environmentId,
         resourceId: grant.kind === 'secret' ? grant.resourceId : null,
         resourceRevision: grant.kind === 'secret' ? grant.resourceRevision : null,
@@ -121,12 +121,12 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     for (const grant of input.grants) {
         const parsed = MachineSecretGrantV1Schema.safeParse(grant);
         if (!parsed.success || parsed.data.kind === 'connectorToken' || parsed.data.environmentId !== input.environmentId) return invalidGrant();
-        const key = storageKey(parsed.data);
+        const key = machineSecretGrantStorageKey(parsed.data);
         if (desired.has(key)) return invalidGrant();
         desired.set(key, parsed.data);
     }
     const existing = input.existingGrants
-        ? new Map(input.existingGrants.map(grant => [storageKey(grant), grant]))
+        ? new Map(input.existingGrants.map(grant => [machineSecretGrantStorageKey(grant), grant]))
         : new Map((await tx.machineSecretGrant.findMany({ where: { environmentId: input.environmentId } }))
             .map(row => [row.subjectKey, storedGrant(row)]));
     const acceptedBuilders = new Set((input.retainAcceptedBuildCustody ? await tx.deployment.findMany({
@@ -190,13 +190,13 @@ export async function setEnvironmentCopyRestoreSealInTx(tx: Tx, input: Readonly<
     requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
     grants: readonly MachineSecretGrantV1[];
 }>): Promise<boolean> {
-    const required = new Set(input.requiredSecretUses.map(use => storageKey({ v: 1, kind: 'secret', environmentId: input.environmentId, ...use })));
+    const required = new Set(input.requiredSecretUses.map(use => machineSecretGrantStorageKey({ v: 1, kind: 'secret', environmentId: input.environmentId, ...use })));
     const desired = new Map<string, Extract<MachineSecretGrantV1, { kind: 'secret' }>>();
     for (const grant of input.grants) {
         const parsed = MachineSecretGrantV1Schema.safeParse(grant);
         if (!parsed.success || parsed.data.kind !== 'secret' || parsed.data.environmentId !== input.environmentId
             || parsed.data.machineId !== input.recipient.machineId || parsed.data.installationId !== input.recipient.installationId) return false;
-        const key = storageKey(parsed.data);
+        const key = machineSecretGrantStorageKey(parsed.data);
         if (!required.has(key) || desired.has(key)) return false;
         desired.set(key, parsed.data);
     }

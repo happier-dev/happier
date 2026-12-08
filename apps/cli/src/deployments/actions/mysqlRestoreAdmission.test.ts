@@ -10,11 +10,13 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import * as identityStore from '@/daemon/identity/store';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeploymentRestoreActionForHost } from './restore';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it('restores MySQL only from the requester’s retained Run for this Environment into the reviewed fresh target', async () => {
     await withTempDir('mysql-restore-admission-', async root => {
         const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
         const { installationId } = identity;
+        vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const installation = vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
         try {
             const target = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,

@@ -30,7 +30,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     environmentId: string;
     machineId: string;
     installationId: string;
-    installationPrivateSeed: Uint8Array;
+    /** The installation's `machine-secret-grant` X-Wing seed; the caller zeroes it. */
+    installationXWingSeed: Uint8Array;
     phase?: 'build' | 'runtime';
     /** From the admitted source intent for a deployment phase. */
     railpack?: boolean;
@@ -175,8 +176,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             // resource ciphertext is opened once per exact installed subject.
             let opened = openedGrants.get(key);
             if (!opened) {
-                opened = openMachineSecretGrant({ grant, machineId: input.machineId,
-                    installationId: input.installationId, installationPrivateSeed: input.installationPrivateSeed }) ?? undefined;
+                opened = await openMachineSecretGrant({ grant, machineId: input.machineId,
+                    installationId: input.installationId, installationXWingSeed: input.installationXWingSeed }) ?? undefined;
                 if (opened) {
                     openedGrants.set(key, opened);
                     refs.push({ resourceId: ref.resourceId, resourceRevision: binding.source.resourceRevision });
@@ -194,8 +195,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
                 : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
             const grant = grants.get(machineSecretGrantSubjectKey(subject));
             if (!grant) return missing();
-            const opened = openMachineSecretGrant({ grant, machineId: input.machineId,
-                installationId: input.installationId, installationPrivateSeed: input.installationPrivateSeed });
+            const opened = await openMachineSecretGrant({ grant, machineId: input.machineId,
+                installationId: input.installationId, installationXWingSeed: input.installationXWingSeed });
             if (!opened || opened.kind !== 'environmentValues'
                 || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
                     name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })

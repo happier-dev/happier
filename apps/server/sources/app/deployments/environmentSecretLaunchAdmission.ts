@@ -288,11 +288,13 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
             installationId: placement.installationId, role: 'target' as const })))];
     const placements = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, recipients);
     if (!placements.ok) return placements;
-    const keys = new Map<string, { machineId: string; installationId: string; publicKey: string }>();
+    const keys = new Map<string, { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }>();
     for (const [machineId, placement] of placements.placements) {
         const publicKey = placements.installationPublicKeys.get(machineId);
-        if (!publicKey) return deploymentFailure('deployment_access_denied');
-        keys.set(machineId, { ...placement, publicKey: Buffer.from(publicKey).toString('base64url') });
+        const xWingPublicKey = placements.installationXWingPublicKeys.get(machineId);
+        if (!publicKey || !xWingPublicKey) return deploymentFailure('deployment_access_denied');
+        keys.set(machineId, { ...placement, publicKey: Buffer.from(publicKey).toString('base64url'),
+            xWingPublicKey: Buffer.from(xWingPublicKey).toString('base64url') });
     }
     if (domainDestinations.domains.some(domain => domain.placements.some(placement =>
         keys.get(placement.machineId)?.publicKey !== placement.installationPublicKey))) return deploymentFailure('deployment_access_denied');
@@ -304,12 +306,14 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
         bindingPreparation: { runtimeInstallations: runtimeMachines.map(member => keys.get(member.machineId)),
             domainDestinations: { status: domainDestinations.status, domains: domainDestinations.domains.map(domain => ({
                 domainId: domain.domainId, installations: domain.placements.map(placement => ({ machineId: placement.machineId,
-                    installationId: placement.installationId, publicKey: placement.installationPublicKey })),
+                    installationId: placement.installationId, publicKey: placement.installationPublicKey,
+                    xWingPublicKey: keys.get(placement.machineId)?.xWingPublicKey })),
             })) },
             ...(loaded.row.buildMachineId ? { buildInstallation: keys.get(loaded.row.buildMachineId) } : {}),
             ...(input.buildMachineId ? { proposedBuildInstallation: keys.get(input.buildMachineId) } : {}),
             ...(dataControllerId ? { controllerInstallation: keys.get(dataControllerId) } : {}),
             ...(copyRestoreRecipient?.ok ? { copyRestoreInstallation: { machineId: copyRestoreRecipient.machineId,
                 installationId: copyRestoreRecipient.installationId,
-                publicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url') } } : {}) } });
+                publicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url'),
+                xWingPublicKey: Buffer.from(copyRestoreRecipient.xWingPublicKey).toString('base64url') } } : {}) } });
 }

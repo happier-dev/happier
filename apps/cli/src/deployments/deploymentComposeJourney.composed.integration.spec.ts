@@ -198,6 +198,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_DBW_TELE
             homeEnv.patch({ HAPPIER_SERVER_URL: home.baseUrl, HAPPIER_ACTIVE_SERVER_ID: home.serverId,
                 HAPPIER_HOME_DIR: join(home.baseDir, 'requester-home') });
             reloadConfiguration();
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const restoreInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             cleanups.push(() => { restoreInstallation.mockRestore(); });
@@ -389,6 +390,7 @@ process.stdin.resume();
 }
 
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 export { createS0DeploymentDaemonIngress } from './deploymentDaemonIngress.composed.testkit';
 
 /** P11 consumes observations from this same enrolled Machine/Investigate hop.
@@ -676,6 +678,7 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
         try {
             // Installation lookup is the OS boundary; Action admission, daemon,
             // content writer, Source mutation and Home readers remain real.
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(sharedHome));
             const credentials = readS0ControllerCredentials(sharedHome);
@@ -899,6 +902,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
     it.each(['stored', 'repository', 'folder-git', 'folder-plain', 'railpack'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const credentials = readS0ControllerCredentials(home);
@@ -1167,6 +1171,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
     }, 180_000);
     it('replays a signed reviewed Duplicate and places its newly created managed database', async () => {
         const credentials = readS0ControllerCredentials(home);
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const restoreInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
             () => installationBoundary.getStore() ?? readS0Installation(home));
         const lifetime = new AbortController();
@@ -1365,6 +1370,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
     it('duplicates selected values and a shared secret through the signed create root without copying live grants', async () => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const credentials = readS0ControllerCredentials(home);
@@ -1592,6 +1598,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
         // P01/P20/P11/P10: non-root enrolled guest, isolation and Docker.
         const cleanup: Array<() => Promise<void>> = [];
         try {
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const controllerMachineId = home.machineId;

@@ -36,6 +36,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0Installation } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { acquireEnrollmentJourneyGuest } from './enrollmentJourney.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Delegated cap admission/release edge cases remain covered by
 // apps/server/sources/app/api/routes/actions/registerExternalActionRoutes.managedOrigination.composed.integration.spec.ts:
@@ -64,6 +65,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     });
     onTestFinished(() => home.close());
     // Each daemon has its own physical installation file in the real system.
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
         () => installationBoundary.getStore() ?? readS0Installation(home));
     const memberKeys = nacl.box.keyPair();

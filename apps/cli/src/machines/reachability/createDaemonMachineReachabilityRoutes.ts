@@ -12,7 +12,6 @@ import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getMachineAdminAccessV1, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1, MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1,
@@ -184,7 +183,7 @@ export async function executeDaemonMachineReachabilityAction(options: MetadataRo
         },
         settleNative: () => custody.release(),
         ...(runtime ? { runtime } : {}), ...(ingress.machineAdmission ? { machineAdmission: ingress.machineAdmission } : {}),
-        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), installationIdentityFile: configuration.installationIdentityFile,
+        installationIdentityFile: configuration.installationIdentityFile,
         elevation: { installationId: target.installationId, ...resolveMachineEffectCli(),
           prompt: question => taskContext.prompt({ ...question, validateResponse: async authorization => {
             await assertMachineSystemTaskResponseCurrent(authorization, {

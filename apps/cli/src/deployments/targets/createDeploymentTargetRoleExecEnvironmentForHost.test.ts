@@ -13,6 +13,7 @@ import { withOwnServerBuildFixture } from './ownServer/buildReceipt.testkit';
 import { createDeploymentSourceMaterializationPort } from './ownServer/exactCommitRelease';
 import { createDeploymentTargetRoleExecEnvironmentForHost } from './createDeploymentTargetRoleExecEnvironmentForHost';
 import { sealMachineSecretGrant } from '../secrets/machineSecretGrant';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each([false, true])('retires a finite runtime Iroh attachment without an unhandled close rejection (close fails: %s)', async closeFails => {
     await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, receipt, root, custody }) => {
@@ -34,12 +35,13 @@ it.each([false, true])('retires a finite runtime Iroh attachment without an unha
         const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-c', createdAt: 1,
             publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const binding = { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL',
             source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' } } as const;
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
             environmentId: environment.environment.id, machineId: host.machineId, installationId: 'installation-c',
             binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name } },
-            installationPublicKey: keys.publicKey, content: { kind: 'environmentValues', definition: binding.source } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', definition: binding.source } });
         // Signed Home HTTP and the TCP forward are genuine system boundaries.
         const http = vi.spyOn(axios, 'request').mockImplementation(async config =>
             config.url?.endsWith('/secret-launch-admission')

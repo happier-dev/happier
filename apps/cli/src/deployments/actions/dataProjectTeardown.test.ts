@@ -13,6 +13,7 @@ import * as railway from '../../../../../packages/plugins/deployment-railway/src
 import { actionIds, deleteActionId, observeRemovalActionId } from '../../../../../packages/plugins/deployment-railway/src/actions';
 import { createDataProjectTeardownForHost } from './dataProjectTeardown';
 import type { DataTeardownHost } from './dataTeardown';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -73,6 +74,7 @@ describe('Railway teardown receipt observation', () => {
     ])('$description', async ({ serviceDeleteConfirmed, observeFails, volumeDeleteConfirmed }) => {
         const installationId = 'fixture-installation';
         const machineId = 'fixture-machine';
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId, createdAt: 1,
             publicKey: encodeBase64(new Uint8Array(32), 'base64url'),

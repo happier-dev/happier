@@ -42,6 +42,7 @@ import { resolvePrivateServiceReferenceForHost } from './privateServiceReference
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { ProjectNativeRuntimeFacts } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const digest = (bytes: string | Buffer) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
@@ -77,6 +78,7 @@ export async function withOwnServerBuildChildHttpFixture(run: (value: Readonly<{
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-c', createdAt: 1, publicKey: Buffer.from(identityKeys.publicKey).toString('base64url'),
             privateKey: Buffer.from(identityKeys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const artifact = (id: string, header: unknown, content: unknown, headerVersion: number, bodyVersion: number) => ({
             id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(header),
@@ -380,8 +382,11 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         const resource = { resourceId: 'build-token', ownerAccountId: 'account-owner', displayName: 'Build token', kind: 'token' as const,
             encryptionMode: 'plain' as const, revision: secretRevision, materialStatus: 'ready' as const, capabilities: { use: true } };
         const registryResource = { ...resource, resourceId: 'registry-token', displayName: 'Registry token', revision: 1 };
+        const recipients = new Map(await Promise.all(installations.map(async installation =>
+            [installation.machineId, (await machineSecretGrantTestKeys(installation.seed)).xWingPublicKey] as const)));
         const destination = (installation: typeof installations[number]) => ({ machineId: installation.machineId,
-            installationId: installation.installationId, publicKey: nacl.sign.keyPair.fromSeed(installation.seed).publicKey });
+            installationId: installation.installationId, publicKey: nacl.sign.keyPair.fromSeed(installation.seed).publicKey,
+            xWingPublicKey: recipients.get(installation.machineId)! });
         // Cross-owner custody comes from the actual complete-destination producer,
         // not a hand-sealed C-only fixture that could hide first-Machine fan-out.
         const prepared = await prepareEnvironmentSecretBindings({ environmentId: environment.environment.id,
@@ -546,7 +551,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 await assertCurrent();
                 return { buildExecutionDirectory: executionDirectory, exec, nativeIo,
                     projectManagedServices: mounted.lease.registry.projectManagedServices, source: sourceAdmission,
-                    secrets: { installationPrivateSeed: seed, grants: prepared.grants.filter(grant => grant.machineId === 'builder-c'),
+                    secrets: { installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, grants: prepared.grants.filter(grant => grant.machineId === 'builder-c'),
                         resolveNonSecret: source => source.kind === 'reference' ? resolvePrivateServiceReferenceForHost({ source,
                             environment, host, context: request.context, actionId: request.actionId, signal: acquisitionSignal,
                             readEnvironment: async () => referenceEnvironment, owner: mounted.lease.registry.projectManagedServices,

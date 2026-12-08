@@ -30,6 +30,7 @@ import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema 
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readDeploymentCreationDefaultInputsForHost } from '../readCreationDefaultsForHost';
@@ -1010,8 +1011,8 @@ it('applies admitted Project defaults and preserves Team content audience throug
             const path = new URL(request.url!).pathname;
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [],
                 bindingPreparation: { runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey } } } };
+                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
+                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
             if (request.method === 'GET') return originalRequest(request);

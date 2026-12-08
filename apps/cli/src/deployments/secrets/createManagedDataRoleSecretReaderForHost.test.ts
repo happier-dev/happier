@@ -9,6 +9,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import * as installationStore from '@/daemon/identity/store';
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import { createManagedDataRoleSecretReaderForHost } from './createManagedDataRoleSecretReaderForHost';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -23,6 +24,7 @@ describe('managed data-role secret reader', () => {
     function install() {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: 'installation-a', publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     }
 
     function reader(bindings: readonly EnvironmentSecretBindingV1[], access: 'read' | 'write' = 'read',
@@ -37,9 +39,9 @@ describe('managed data-role secret reader', () => {
 
     it('lazily opens only the admitted managed-link binding through P42', async () => {
         install();
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-read-role', resourceRevision: 1 },
-        installationPublicKey: keys.publicKey, content: { kind: 'secret', value: 'managed-read-role-password' } });
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'managed-read-role-password' } });
         const sent: unknown[] = [];
         const boundary = vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof: _proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(config.data);
@@ -77,9 +79,9 @@ describe('managed data-role secret reader', () => {
         install();
         const write: EnvironmentSecretBindingV1 = { ...binding, role: 'write',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('managed-write-role'), resourceRevision: 1 } };
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-write-role', resourceRevision: 1 },
-        installationPublicKey: keys.publicKey, content: { kind: 'secret', value: 'postgresql://writer:private@selected/neondb' } });
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'postgresql://writer:private@selected/neondb' } });
         const sent: unknown[] = [];
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof: _proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(config.data);
@@ -103,9 +105,9 @@ describe('managed data-role secret reader', () => {
     ])('checks the reviewed write URL for $description', async ({ value, matches }) => {
         install();
         const write: EnvironmentSecretBindingV1 = { ...binding, role: 'write' };
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-read-role', resourceRevision: 1 },
-        installationPublicKey: keys.publicKey, content: { kind: 'secret', value } });
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value } });
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, grants: [grant] } });
         const read = reader([write], 'write', matches ? 'mysql' : 'postgresql')({ role: 'write' });
         if (matches) await expect(read).resolves.toBe(value);

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Schema, type EnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -18,6 +17,7 @@ import { executeOwnServerMigration, MIGRATION_PENDING_CHECK_STEP, MIGRATION_STEP
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { archive, database, installRestoreBoundary } from './nativeRestore.testkit';
 import { createOwnServerDatabaseUsernameReaderForHost } from './backupDestination';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('own-server migration native backup consumer', () => {
     it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'unknown', 'cancel', 'dumpFailure', 'unconfigured'] as const)(
@@ -49,10 +49,10 @@ describe('own-server migration native backup consumer', () => {
                 const bindings = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
                     purpose: 'backupDestination', configKey: 'destination', role,
                     source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } }));
-                const grants = roles.map(role => sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                    resourceId: role, resourceRevision: 1 }, installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
-                    content: { kind: 'secret', value: `private-${role}` } }));
+                    resourceId: role, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
+                    content: { kind: 'secret', value: `private-${role}` } })));
                 const data = [{ engine: 'postgres' as const, service: 'worker', logicalBackup: { adapter: 'postgres-v1' as const } }];
                 const configuration: DeploymentBackupConfigurationV1 = { configRevision: 1,
                     destinationRef: { pluginId: 'example.storage', localId: 's3' }, occurrenceId: 'storage', config: { bucket: 'backup' },
@@ -98,7 +98,7 @@ describe('own-server migration native backup consumer', () => {
                             },
                             ...(mode === 'unconfigured' ? {} : { async prepareBackup() {
                                 const preparation = { environmentId: source.environmentId, machineId: source.machineId,
-                                    installationId: source.installationId, installationPrivateSeed: seed, bindings,
+                                    installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings,
                                     backupDestinationUses: bindings, grants, backupConfigBaseDir: root, assertCurrent: source.assertCurrent };
                                 const environment = createDeploymentBackupEnvironmentForHost({ repository: 's3:https://fixture.invalid/backup',
                                     signal: context.operation.signal!, isCurrent: () => true, preparation });

@@ -1,4 +1,5 @@
 import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
+import { deleteSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { applySessionArchiveTransitionToManagerInTx } from "@/app/session/follow/sessionManagerService";
@@ -59,6 +60,7 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
             source: { kind: 'session', sessionId: session.id }, endedAt: params.archivedAt?.getTime() ?? null });
     }
     if (!params.wasArchived && params.archivedAt !== null) {
+        await deleteSessionSecretGrantsInTx(params.tx, params.sessionId);
         await publishSessionProviderBrokerConsumersChangedInTx(params.tx, params.sessionId);
         await admitSessionLifecycleAutomationRunsTx({
             tx: params.tx,

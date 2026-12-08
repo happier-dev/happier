@@ -51,6 +51,7 @@ import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const connectorFs = vi.hoisted(() => ({ directory: '' }));
 // Substitute protected OS paths only. Real bytes/modes, root CHECK/APPLY,
@@ -591,7 +592,7 @@ it.each([
             expect(captureNativeSetup).not.toHaveBeenCalled();
             return;
         }
-        const sealed = sealMachineSecretGrant({ subject: connectorSubject, installationPublicKey: fixture.receiver.publicKey,
+        const sealed = await sealMachineSecretGrant({ subject: connectorSubject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
             content: { kind: 'connectorToken', token } });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (connectorRetirement === 'none' || new URL(request.url!).pathname !== '/v1/deployments/machines/receiver/connector-secret-grant') {

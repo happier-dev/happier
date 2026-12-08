@@ -153,6 +153,8 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './targets/ownServer/paths';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Socket.IO is the network boundary; the pending observer and runner stay real.
 const pendingSocket = vi.hoisted(() => {
@@ -285,6 +287,7 @@ describe('installed deployment storage and target composition', () => {
         const serverHttpBaseUrl = 'https://adopt-preparation.test';
         const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -515,6 +518,7 @@ describe('installed deployment storage and target composition', () => {
         const receipt = createDeploymentReceiptDetailV1();
         receipt.deployment = { ...receipt.deployment, environmentId: detail.environment.id, targetLinkId: link.id };
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
             publicKey: Buffer.from(keys.publicKey).toString('base64url'),
@@ -732,6 +736,7 @@ describe('installed deployment storage and target composition', () => {
                 targetLinks: detail.targetLinks.map(row => row.targetLink) } };
         });
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
             publicKey: Buffer.from(keys.publicKey).toString('base64url'),
@@ -1413,6 +1418,7 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } }));
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -2075,6 +2081,7 @@ describe('installed deployment storage and target composition', () => {
                 return { status: 200, data: { id, success: true, headerVersion: rootApproval || reviewedDomainDelete ? version : 1, bodyVersion: rootApproval || reviewedDomainDelete ? version : 1 } };
             });
             const identity = tweetnacl.sign.keyPair();
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(MachineInstallationIdentityV1Schema.parse({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),
                 privateKey: Buffer.from(identity.secretKey).toString('base64url') }));
@@ -3846,6 +3853,7 @@ describe('installed deployment storage and target composition', () => {
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -4135,6 +4143,7 @@ describe('installed deployment storage and target composition', () => {
         let sourceRevision = 1;
         const artifacts = new Map<string, unknown>();
         const environments: unknown[] = [];
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
             publicKey: Buffer.from(keys.publicKey).toString('base64url'),
@@ -4452,6 +4461,7 @@ describe('installed deployment storage and target composition', () => {
             return { status: documents.has(id) ? 200 : 404, data: documents.get(id) ?? {} };
         });
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -4804,6 +4814,7 @@ describe('installed deployment storage and target composition', () => {
             put('caller-candidate', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: source.content.definition, images: [newerImage] });
             const keys = tweetnacl.sign.keyPair();
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -5284,6 +5295,7 @@ describe('installed deployment storage and target composition', () => {
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                 : Buffer.from(encryptWithDataKey(value, seededKey.dataKey)).toString('base64');
             const keys = tweetnacl.sign.keyPair();
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
@@ -6048,7 +6060,8 @@ describe('installed deployment storage and target composition', () => {
                     environmentId: environment.environment.id,
                     bindings: environment.content.bindings,
                     previousBindings: [],
-                    runtimeInstallations: [{ machineId: 'machine-a', installationId: 'installation-a', publicKey: keys.publicKey }],
+                    runtimeInstallations: [{ machineId: 'machine-a', installationId: 'installation-a', publicKey: keys.publicKey,
+                        xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey }],
                     existingGrants: [],
                     assertCurrent: async () => {},
                 });
@@ -6965,6 +6978,7 @@ describe('installed deployment storage and target composition', () => {
             const credentials: StoredCredentials = { token, encryption: null };
             const keys = tweetnacl.sign.keyPair();
             const target = { kind: 'machine' as const, machineId: 'machine-a' };
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId: 'installation-a', createdAt: 1,
                 publicKey: Buffer.from(keys.publicKey).toString('base64url'),

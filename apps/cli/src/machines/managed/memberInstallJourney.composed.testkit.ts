@@ -32,6 +32,7 @@ import { installApprovalCommonModuleMocks } from '../../../../ui/sources/compone
 import { TokenStorage } from '../../../../ui/sources/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '../../../../ui/sources/sync/domains/server/serverProfiles';
 import { createDefaultActionExecutor } from '../../../../ui/sources/sync/ops/actions/defaultActionExecutor';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 installApprovalCommonModuleMocks();
 const readiness = createEnrollmentJourneyIsolationReadinessSystem(999);
@@ -49,6 +50,7 @@ export async function runMemberInstallJourney(installRolesReceiver: boolean): Pr
         prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
             encryptionVariant: 'dataKey' }).encodeStored(metadata) });
     onTestFinished(() => home.close());
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
         () => installationBoundary.getStore() ?? readS0Installation(home));
     const keys = nacl.box.keyPair();

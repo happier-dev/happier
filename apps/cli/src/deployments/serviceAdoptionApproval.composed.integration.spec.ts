@@ -28,6 +28,7 @@ import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentAction
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials,
     readS0Installation } from './deploymentDaemonIngress.composed.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -44,6 +45,7 @@ describe.skipIf(process.platform !== 'linux')('approved native Compose adoption'
         try {
             // Installation lookup, Machine metadata persistence and the external Docker
             // process are boundaries. Approval/replay, signed HTTP, admission and Project storage stay real.
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const credentials = readS0ControllerCredentials(home);

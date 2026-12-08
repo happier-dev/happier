@@ -201,16 +201,25 @@ async function readActiveJobCaptureInTx(tx: Tx, input: DomainCaptureInput & Read
 }
 export type DeploymentDomainJobAdmission = NonNullable<Awaited<ReturnType<typeof readActiveJobCaptureInTx>>>;
 
-/** Project the accepted job using the controller key already verified by authentication; no new admission or key read. */
-export function projectAcceptedDeploymentDomainSecretLaunchAdmission(job: DeploymentDomainJobAdmission,
-    controller: Readonly<{ machineId: string; installationId: string; publicKey: Uint8Array }>,
-): EnvironmentDomainSecretLaunchAdmissionV1 | null {
+/**
+ * Project the accepted job using the controller keys already verified by authentication. The only read is the
+ * captured target's current `machine-secret-grant` recipient; a target without one (or replaced since capture) is refused.
+ */
+export async function projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(tx: Tx, job: DeploymentDomainJobAdmission,
+    controller: Readonly<{ machineId: string; installationId: string; publicKey: Uint8Array; xWingPublicKey: Uint8Array | null }>,
+): Promise<EnvironmentDomainSecretLaunchAdmissionV1 | null> {
     if (job.execution.controller.machineId !== controller.machineId
-        || job.execution.controller.installationId !== controller.installationId) return null;
+        || job.execution.controller.installationId !== controller.installationId || !controller.xWingPublicKey) return null;
+    const { machineId, installationId } = job.capture.placement;
+    const target = machineId === controller.machineId && installationId === controller.installationId
+        ? { installationId, installationXWingPublicKey: controller.xWingPublicKey }
+        : await tx.machine.findFirst({ where: { id: machineId, installationId, revokedAt: null, replacedByMachineId: null },
+            select: { installationId: true, installationXWingPublicKey: true } });
+    if (!target?.installationXWingPublicKey) return null;
     return { controller: { machineId: controller.machineId, installationId: controller.installationId,
-        publicKey: encodeBase64(controller.publicKey, 'base64url') },
-        target: { machineId: job.capture.placement.machineId, installationId: job.capture.placement.installationId,
-            publicKey: job.capture.installationPublicKey },
+        publicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: encodeBase64(controller.xWingPublicKey, 'base64url') },
+        target: { machineId, installationId, publicKey: job.capture.installationPublicKey,
+            xWingPublicKey: encodeBase64(target.installationXWingPublicKey, 'base64url') },
         actionOperationId: job.capture.placement.actionOperationId };
 }
 

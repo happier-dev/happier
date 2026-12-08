@@ -24,6 +24,7 @@ import { configuration } from '@/configuration';
 import * as installationStore from '@/daemon/identity/store';
 import { createScmContractTempDirectory } from '@/testkit/scm/scmBackendContractFixtures';
 import { removeTempDir } from '@/testkit/fs/tempDir';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 export async function validatePreparedDeploymentHead(input: Readonly<{
     sha: string;
@@ -66,6 +67,7 @@ export async function validatePreparedDeploymentHead(input: Readonly<{
         await removeTempDir(validationRoot);
       }
     });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
       installationId: 'prepare-pr-installation', createdAt: 1,
       publicKey: Buffer.from(installation.publicKey).toString('base64url'),

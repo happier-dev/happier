@@ -26,6 +26,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, computeContentPublicKeyFingerprint,
     sealEncryptedDataKeyEnvelopeV1, encodeBase64, type ActionId, type JsonValue } from '@happier-dev/protocol';
 import { acquireEnrollmentJourneyGuest } from './enrollmentJourney.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -47,6 +48,7 @@ it.skipIf(process.platform !== 'linux')('public-only author enrolls its retained
         prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
             encryptionVariant: 'dataKey' }).encodeStored(metadata) });
     onTestFinished(() => home.close());
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
         () => installationBoundary.getStore() ?? readS0Installation(home));
     let controller: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;

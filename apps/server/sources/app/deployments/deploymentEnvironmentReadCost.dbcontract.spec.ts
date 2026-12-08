@@ -24,6 +24,9 @@ import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLau
 import { listDeploymentEnvironmentsInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentInTx, readDeploymentMachineReferencesInTx } from './deploymentReadService';
 
+/** An opaque X-Wing recipient public key: the server stores and projects it, never opens to it. */
+const installationXWingPublicKey = () => new Uint8Array(1216).fill(53);
+
 const serverId = `srv_${'c'.repeat(32)}`;
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
@@ -60,6 +63,7 @@ it('reads target placement once after admitting the Environment and checks curre
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, metadata: '{}',
         installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationXWingPublicKey: installationXWingPublicKey(),
     } });
     const environment = await db.deploymentEnvironment.create({ data: {
         projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
@@ -208,7 +212,8 @@ it('reads target placement once after admitting the Environment and checks curre
         expect(await run(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, {
             kind: 'clientBindings', serverId, environmentId: environment.id, expectedRevision: environment.revision,
         }))).toMatchObject({ ok: true, bindingPreparation: { runtimeInstallations: [
-            { machineId: machine.id, installationId: machine.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url') },
+            { machineId: machine.id, installationId: machine.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                xWingPublicKey: Buffer.from(installationXWingPublicKey()).toString('base64url') },
         ] } });
         costs.bindingKeyReads = [statementsFrom('Machine'), 2];
 
@@ -289,6 +294,7 @@ it('narrows accepted and registry Environment reads without dropping saved secre
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, metadata: '{}',
         installationId: originalInstallationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        installationXWingPublicKey: installationXWingPublicKey(),
     } });
     const secretId = randomUUID();
     await db.savedSecretResource.create({ data: {

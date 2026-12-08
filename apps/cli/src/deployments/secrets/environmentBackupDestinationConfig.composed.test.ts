@@ -10,6 +10,7 @@ import { authorizePluginExecLaunchForHost, createStablePluginExecService } from 
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { prepareEnvironmentSecretBindingsV1 } from '@happier-dev/deployments';
 import { createEnvironmentBackupDestinationConfigForHost } from './environmentBackupDestinationConfig';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const seed = new Uint8Array(32).fill(47);
 const roles = ['repositoryPassword', 'accessKeyId', 'secretAccessKey', 'sessionToken'] as const;
@@ -28,15 +29,15 @@ it('refuses a host-key pin for another endpoint and retires the protected scratc
 
 it('opens only the selected local or SFTP role group and keeps the SSH identity in protected files', async () => {
     await withTempDir('backup-destination-transports-', async root => {
-        const request = input(root);
+        const request = await input(root);
         const privateKey = 'ssh-private-key-sentinel';
         const sshBinding: Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> = {
             purpose: 'backupDestination', configKey: 'destination', role: 'sshPrivateKey',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('sshPrivateKey'), resourceRevision: 2 },
         };
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: 'runtime', installationId: 'installed', resourceId: 'sshPrivateKey', resourceRevision: 2 },
-            installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, content: { kind: 'secret', value: privateKey } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: privateKey } });
         for (const uses of [[request.bindings[0]], [request.bindings[0], sshBinding]]) {
             const material = await prepareEnvironmentSecretBindingsForLaunch({ ...request,
                 bindings: [...request.bindings, sshBinding], grants: [...request.grants, grant], backupDestinationUses: uses,
@@ -61,29 +62,30 @@ it('opens only the selected local or SFTP role group and keeps the SSH identity 
     });
 });
 
-function input(baseDir: string) {
+async function input(baseDir: string) {
     const uses = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
         purpose: 'backupDestination', configKey: 'destination', role,
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 2 },
     }));
-    const grants = uses.map((_use, index) => sealMachineSecretGrant({
+    const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({
         subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'runtime', installationId: 'installed',
             resourceId: roles[index], resourceRevision: 2 },
-        installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
         content: { kind: 'secret', value: values[index] },
-    }));
-    return { environmentId: 'environment', machineId: 'runtime', installationId: 'installed', installationPrivateSeed: seed,
+    })));
+    return { environmentId: 'environment', machineId: 'runtime', installationId: 'installed', installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
         bindings: uses, backupDestinationUses: uses, backupConfigBaseDir: baseDir, grants,
         assertCurrent: async () => {} };
 }
 
 it('prepares saved backup secrets for admitted runtime recipients and opens only their private restic credentials', async () => {
     await withTempDir('backup-destination-custody-', async root => {
-        const request = input(root);
+        const request = await input(root);
         const installation = { machineId: request.machineId, installationId: request.installationId,
-            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
         const second = { machineId: 'second-runtime', installationId: 'second-installation',
-            publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).publicKey };
+            publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).publicKey,
+            xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(23))).xWingPublicKey };
         const prepared = await prepareEnvironmentSecretBindingsV1({ environmentId: request.environmentId,
             bindings: request.bindings, previousBindings: [], runtimeInstallations: [installation, second],
             buildInstallation: { ...installation, machineId: 'builder', installationId: 'builder-installation' },
@@ -113,7 +115,7 @@ it('prepares saved backup secrets for admitted runtime recipients and opens only
 
 it('refuses a foreign installation, undeclared role or incomplete required S3 roles before writing credentials', async () => {
     await withTempDir('backup-destination-refusal-', async root => {
-        const request = input(root);
+        const request = await input(root);
         for (const invalid of [
             { ...request, installationId: 'foreign' },
             { ...request, backupDestinationUses: request.backupDestinationUses.slice(0, 2) },
@@ -129,7 +131,7 @@ it('refuses a foreign installation, undeclared role or incomplete required S3 ro
 
 it('uses the captured role group if a caller later mutates its selection', async () => {
     await withTempDir('backup-destination-selection-change-', async root => {
-        const request = input(root);
+        const request = await input(root);
         let checks = 0;
         request.assertCurrent = async () => {
             if (++checks === 2) request.backupDestinationUses.pop();
@@ -143,7 +145,7 @@ it('uses the captured role group if a caller later mutates its selection', async
 
 it('keeps cancellation/currentness through materialization and removes owned files when admission is withdrawn', async () => {
     await withTempDir('backup-destination-withdrawal-', async root => {
-        const request = input(root);
+        const request = await input(root);
         let current = true;
         const assertCurrent = async () => { if (!current) throw Object.assign(new Error('withdrawn'), { code: 'secret_missing' }); };
         const material = await prepareEnvironmentSecretBindingsForLaunch({ ...request, assertCurrent });
@@ -158,7 +160,7 @@ it('keeps cancellation/currentness through materialization and removes owned fil
 
 it('allows an optional session token to be absent without opening or delivering it', async () => {
     await withTempDir('backup-destination-no-session-', async root => {
-        const request = input(root);
+        const request = await input(root);
         const material = await prepareEnvironmentSecretBindingsForLaunch({ ...request,
             backupDestinationUses: request.backupDestinationUses.slice(0, 3) });
         try {
@@ -172,7 +174,7 @@ it('allows an optional session token to be absent without opening or delivering 
 
 it.each(['dispose', 'cancel', 'cancelBetweenCommands'] as const)('loans one backup preparation to three sequential Exec commands and retires it at job %s', async end => {
     await withTempDir('backup-destination-exec-', async root => {
-        const request = input(root);
+        const request = await input(root);
         const controller = new AbortController();
         const job = new AbortController();
         let preparations = 0;
@@ -234,12 +236,12 @@ it.each(['dispose', 'cancel', 'cancelBetweenCommands'] as const)('loans one back
 
 it('refuses a NUL-bearing process credential without exposing its value in a spawn error cause', async () => {
     await withTempDir('backup-destination-nul-', async root => {
-        const request = input(root);
+        const request = await input(root);
         const credential = 'private-nul-prefix\0private-nul-suffix';
-        request.grants[2] = sealMachineSecretGrant({
+        request.grants[2] = await sealMachineSecretGrant({
             subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'runtime', installationId: 'installed',
                 resourceId: 'secretAccessKey', resourceRevision: 2 },
-            installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: credential },
         });
         const controller = new AbortController();

@@ -20,6 +20,7 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
 import { withOwnServerRemoteReferenceFixture } from './buildReceipt.testkit';
 import { resolvePrivateServiceExportAdmissionForHost } from './privateServiceReference';
 import { restorePrivateServiceReferencesForHost } from './privateServiceReferenceRecovery';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)('composes a native private service forward for %s', async scenario => {
     const marker = 'retained private service';
@@ -48,6 +49,7 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
             if (!lease) throw new Error('Real service owner missing');
             const publisher = referenceEnvironment.targetLinks[0]!.targetLink.members[0]!;
             const installedKeys = nacl.sign.keyPair.fromSeed(custody.installations.find(value => value.machineId === publisher.machineId)!.seed);
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: publisher.installationId, createdAt: 1, publicKey: Buffer.from(installedKeys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(installedKeys.secretKey).toString('base64url') });

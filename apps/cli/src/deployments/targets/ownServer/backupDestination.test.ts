@@ -46,6 +46,7 @@ import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryp
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -80,6 +81,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'controller-installation', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
+        vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const content = { v: 1 as const, name: 'Backup', kind: 'token' as const, value: 'private-candidate-backup-secret' };
         const storedContent = key.mode === 'plain'
             ? sealSavedSecretResourceStoredContentV1({ resourceId: 'credential', mode: 'plain', content })
@@ -325,23 +327,23 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
         }
         await withTempDir('backup-operands-', async root => {
             const seed = new Uint8Array(32).fill(73);
-            const publicKey = nacl.sign.keyPair.fromSeed(seed).publicKey;
+            const installationXWingPublicKey = (await machineSecretGrantTestKeys(seed)).xWingPublicKey;
             const subject = { v: 1 as const, environmentId: 'environment', machineId: 'machine', installationId: 'installed' };
             const databaseDefinition = { kind: 'value' as const, value: 'actual_database' };
             const database = createDeploymentVariableBindingV1({ phase: 'runtime', name: 'DB_NAME', source: databaseDefinition });
             const uses = configuration.credentialBindings.map(binding => ({ ...binding,
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(binding.role), resourceRevision: 1 } }));
-            const grants = uses.map(binding => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret',
-                resourceId: binding.role, resourceRevision: 1 }, installationPublicKey: publicKey,
-                content: { kind: 'secret', value: `credential-${binding.role}` } }));
-            grants.push(sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
-                binding: { purpose: 'variable', phase: 'runtime', grantRef: database.grantRef } }, installationPublicKey: publicKey,
+            const grants = await Promise.all(uses.map(async binding => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret',
+                resourceId: binding.role, resourceRevision: 1 }, installationXWingPublicKey,
+                content: { kind: 'secret', value: `credential-${binding.role}` } })));
+            grants.push(await sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
+                binding: { purpose: 'variable', phase: 'runtime', grantRef: database.grantRef } }, installationXWingPublicKey,
                 content: { kind: 'environmentValues', binding: { purpose: 'variable', phase: 'runtime',
                     name: database.name, grantRef: database.grantRef }, definition: databaseDefinition } }));
             const data = { engine: 'postgres', service: 'postgres', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } } as const;
             const unrelated = { engine: 'mysql', service: 'mysql', logicalBackup: { adapter: 'mysql-v1' } } as const;
             const operands = { registry, configuration, data: [unrelated, data], context: {}, signal: request.signal, isCurrent: () => true,
-                preparation: { ...subject, installationPrivateSeed: seed, bindings: [...uses, database], grants,
+                preparation: { ...subject, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [...uses, database], grants,
                     backupConfigBaseDir: root, assertCurrent: async () => {} } };
             const prepared = await prepareOperands(operands);
             try {

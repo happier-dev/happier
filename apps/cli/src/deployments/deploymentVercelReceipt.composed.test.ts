@@ -44,6 +44,7 @@ import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeatu
 
 import * as vercel from '../../../../packages/plugins/deploy-vercel/src/index';
 import { PLUGIN_MANIFEST as vercelAccountManifest } from '../../../../packages/plugins/machine-vercel/src/manifest';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Only Home persistence and provider HTTP are replaced. The actual Vercel
 // Account artifact, role admission, reviewed child and transition writer stay real.
@@ -95,6 +96,7 @@ it.each([
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'installation-a', createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
         privateKey: encodeBase64(installation.secretKey, 'base64url') });

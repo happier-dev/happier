@@ -19,6 +19,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -108,8 +109,8 @@ it.each((['create', 'existing'] as const).flatMap(kind => [true, false].map(refu
                 data: { ok: true, projectSourceId: 'project', sourceRevision: 1, revision: 0, content: null } };
             if (request.method === 'GET' && path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: {
-                runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey }],
-                buildInstallation: { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey } } } };
+                runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }],
+                buildInstallation: { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: current.environment, targetLinks: [link.targetLink], secretScope: {
                     status: incomplete ? 'unavailable' : 'ready', reason: incomplete ? 'secret_scope_requirements_unavailable' : 'secret_scope_current',

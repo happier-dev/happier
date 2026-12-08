@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import { create as createTar } from 'tar';
 import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -13,6 +12,7 @@ import { createOwnServerNativeImageAcquisition } from '@/deployments/targets/own
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
 import * as grants from '@/deployments/secrets/machineSecretGrant';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 async function fixture(run: (fixture: {
     activate(): Promise<void>;
@@ -60,9 +60,9 @@ async function fixture(run: (fixture: {
         targetLinkId: 'link', registryOrigin: 'https://registry.example.test', access,
         source: { kind: 'secret', ref: 'happier:shared-secret:v1:registry', resourceRevision: 1 } };
     const seed = new Uint8Array(32).fill(17);
-    const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
         machineId: 'receiver', installationId: 'installation', resourceId: 'registry', resourceRevision: 1 },
-        installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+        installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
         // Current runtime admission permits only pull; the seal authenticates
         // the exact resource and installation independently of that use.
         content: { kind: 'secret', value: JSON.stringify({ username: 'deploy', password: 'registry-test-secret' }) } });
@@ -71,7 +71,7 @@ async function fixture(run: (fixture: {
         signal: controller.signal, assertCurrent: source.assertCurrent,
         environment: { name: 'Fixture', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main',
             compose: { path: 'compose.yaml', profiles: [], services: ['app'] } }, bindings: [binding] },
-        runtime: { exec, secrets: { installationPrivateSeed: seed, grants: launchGrants, registryConfigBaseDir: registryRoot } } });
+        runtime: { exec, secrets: { installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, grants: launchGrants, registryConfigBaseDir: registryRoot } } });
     let local = true;
     let pullExit = 0;
     let substitution = false;

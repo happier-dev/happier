@@ -72,6 +72,8 @@ export interface MachineInstallationProofPayloadV1 {
     liveStreamSourceAdmission?: MachineLiveStreamSourceAdmissionBindingV1;
     nativeCredentialBindingRead?: { requestBodyDigest: string };
     deploymentSecretLaunch?: { requestBodyDigest: string };
+    /** Session grant read or refresh write-back by the exact admitted installation. */
+    sessionSecretGrant?: { requestBodyDigest: string };
     deploymentTransition?: {
         serverId: string; environmentId: string; deploymentId: string; actionOperationId: string;
         expectedRevision: number; requestBodyDigest: string;
@@ -126,6 +128,9 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
         requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     })),
     deploymentSecretLaunch: z.optional(z.strictObject({
+        requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    })),
+    sessionSecretGrant: z.optional(z.strictObject({
         requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     })),
     deploymentTransition: z.optional(z.strictObject({
@@ -273,6 +278,12 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
         || value.contentPublicKeyFingerprint)) {
         ctx.addIssue({ code: 'custom', message: 'Session birth proof must bind only its exact native body and source' });
     }
+    if (value.sessionSecretGrant && (!value.accountId || value.deploymentSecretLaunch || value.nativeCredentialBindingRead
+        || value.deploymentTransition || value.deploymentDomainTransition || value.sessionCreation || value.externalActionOrigin
+        || value.rpcAdmission || value.managedPolicy || value.managedPolicyCensus || value.liveStreamSourceAdmission
+        || value.replacesMachineId || value.replacementReason || value.contentPublicKeyFingerprint)) {
+        ctx.addIssue({ code: 'custom', message: 'Session grant proof must bind only its exact installed receiver and body' });
+    }
     if (value.deploymentTransition && (!value.accountId || value.deploymentSecretLaunch || value.sessionCreation || value.externalActionOrigin || value.rpcAdmission
         || value.managedPolicy || value.managedPolicyCensus || value.replacesMachineId || value.replacementReason
         || value.contentPublicKeyFingerprint)) {
@@ -317,6 +328,9 @@ export function buildMachineInstallationProofPayloadBytes(
         } } : {}),
         ...(normalized.deploymentSecretLaunch ? { deploymentSecretLaunch: {
             requestBodyDigest: normalized.deploymentSecretLaunch.requestBodyDigest,
+        } } : {}),
+        ...(normalized.sessionSecretGrant ? { sessionSecretGrant: {
+            requestBodyDigest: normalized.sessionSecretGrant.requestBodyDigest,
         } } : {}),
         ...(normalized.deploymentTransition ? { deploymentTransition: {
             serverId: normalized.deploymentTransition.serverId,

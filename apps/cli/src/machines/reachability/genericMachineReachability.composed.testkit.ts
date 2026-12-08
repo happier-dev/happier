@@ -1513,7 +1513,7 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
       } },
       agentIsolation: { read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
       happyHomeDir, runtime: accountRuntime, machineAdmission: { actorAccountId: 'generic-owner', custodianAccountId: 'generic-owner' },
-      installationPublicKey: keys.publicKey, installationIdentityFile, runNative: hostNative.runNative,
+      installationIdentityFile, runNative: hostNative.runNative,
       elevation: { installationId, installedCli: join(directory, 'installed-happier'),
         readPolicy: async () => {
           const read = await getMachineAdminAccessV1(metadata.port);

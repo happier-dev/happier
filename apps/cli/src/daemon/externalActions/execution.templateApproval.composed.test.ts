@@ -30,6 +30,8 @@ import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protoco
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { DeploymentOwnServerTargetMachinesV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { machineSecretGrantTestKeysForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 import { terrariaCommit, terrariaDocument, terrariaIndex } from './terrariaTemplate.testkit';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
@@ -51,6 +53,9 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
     scenario === 'remote_controller' ? { authentication: 'terminal', deploymentRuntimeMachine: true } : undefined);
   const runtimeMachineId = h.deploymentRuntime?.machineId ?? 'machine';
   const runtimeInstallation = h.deploymentRuntime?.installation ?? h.installation;
+  const installedXWingPublicKey = await readInstallationXWingPublicKey(h.installation);
+  const runtimeXWingPublicKey = h.deploymentRuntime
+    ? (await machineSecretGrantTestKeysForIdentity(h.deploymentRuntime.installation)).wire.xWingPublicKey : installedXWingPublicKey;
   const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
   const nativeDirectory = await mkdtemp(join(tmpdir(), 'happier-template-approval-'));
   const native = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
@@ -258,7 +263,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         }
         return { status: 200, data: { ok: true, grants: persistedGrants } };
       }
-      if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [{ machineId: runtimeMachineId, installationId: runtimeInstallation.installationId, publicKey: runtimeInstallation.publicKey }], buildInstallation: { machineId: 'machine', installationId: h.installation.installationId, publicKey: h.installation.publicKey } } } };
+      if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [{ machineId: runtimeMachineId, installationId: runtimeInstallation.installationId, publicKey: runtimeInstallation.publicKey, xWingPublicKey: runtimeXWingPublicKey }], buildInstallation: { machineId: 'machine', installationId: h.installation.installationId, publicKey: h.installation.publicKey, xWingPublicKey: installedXWingPublicKey } } } };
       if (input.method === 'POST' && path === '/v1/account/saved-secrets/resources') { generated = SharedSavedSecretCreateInputV1Schema.parse(input.data); return { status: 200, data: { resourceId: generated.resourceId, revision: 1 } }; }
       if (input.method === 'POST' && (path === '/v1/deployments/environments' || path.endsWith('/bindings'))) {
         const body = readCarrierMutation(input.data);

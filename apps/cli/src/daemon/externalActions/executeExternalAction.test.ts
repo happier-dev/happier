@@ -103,6 +103,7 @@ import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resul
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
 beforeEach(async () => { currentnessChannel = await createRequesterCurrentnessSocketHarness(); });
@@ -1114,7 +1115,8 @@ describe('executeExternalAction', () => {
     const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } };
     const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret) };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
-    const installed = { machineId: 'machine-a', installationId: 'installation-a', publicKey: encodeBase64(installation.publicKey, 'base64url') };
+    const installed = { machineId: 'machine-a', installationId: 'installation-a', publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      xWingPublicKey: (await machineSecretGrantTestKeys(installation.secretKey)).wire.xWingPublicKey };
     const target = { kind: 'machine' as const, machineId: installed.machineId };
     const actionId = 'deployments.bindings.set';
     const detail = createDeploymentEnvironmentDetailV1();
@@ -1173,6 +1175,7 @@ describe('executeExternalAction', () => {
     const identity = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
       installationId: installed.installationId, publicKey: installed.publicKey,
       privateKey: encodeBase64(installation.secretKey, 'base64url'), createdAt: 1 });
+    vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
@@ -1264,7 +1267,7 @@ describe('executeExternalAction', () => {
       expect(materialReads).toBe(1);
       const grants: MachineSecretGrantV1[] = writes[0]!.grants;
       const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: detail.environment.id,
-        machineId: installed.machineId, installationId: installed.installationId, installationPrivateSeed: installation.secretKey.subarray(0, 32),
+        machineId: installed.machineId, installationId: installed.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(installation.secretKey.subarray(0, 32))).xWingSeed,
         phase: 'runtime', bindings: [selectedBinding], grants, async assertCurrent() {} });
       expect(launch.env.SECRET === 'private-binding-value').toBe(true);
       launch.dispose();
@@ -1860,6 +1863,7 @@ describe('executeExternalAction', () => {
     const installation = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
       installationId: 'installation', publicKey: encodeBase64(keyPair.publicKey, 'base64url'),
       privateKey: encodeBase64(keyPair.secretKey, 'base64url'), createdAt: 1 });
+    vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountPrincipal.accountId } };

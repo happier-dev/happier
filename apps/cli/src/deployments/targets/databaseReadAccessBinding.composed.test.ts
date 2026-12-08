@@ -58,6 +58,8 @@ import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActio
 import { sealMachineSecretGrant } from '../secrets/machineSecretGrant';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServer/ownServerDeploymentHostRuntime';
 import { bindReviewedReadLoginForHost } from './bindReviewedReadLoginForHost';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -91,6 +93,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
   });
   const lifetime = new AbortController();
   try {
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(
       installationStore,
       'readInstallationIdentityIfExistsSync',
@@ -260,7 +263,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       return {
         ref: formatSharedSavedSecretRefV1(resourceId),
         resourceRevision: 1,
-        grant: sealMachineSecretGrant({
+        grant: await sealMachineSecretGrant({
           subject: {
             v: 1,
             kind: 'secret',
@@ -270,7 +273,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
             resourceId,
             resourceRevision: 1,
           },
-          installationPublicKey: home.keys.publicKey,
+          installationXWingPublicKey: (await machineSecretGrantTestKeys(home.keys.secretKey)).xWingPublicKey,
           content: { kind: 'secret', value },
         }),
       };

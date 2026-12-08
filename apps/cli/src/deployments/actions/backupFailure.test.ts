@@ -5,12 +5,14 @@ import * as identityStore from '@/daemon/identity/store';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDeploymentRestoreActionForHost } from './restore';
 import { createDeploymentBackupActionForHost } from './backups';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
 it('projects an unexpected backup failure with its native step', async () => {
     const identity = await withTempDir('backup-admission-', async root =>
         identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json')));
+    vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const backup = createDeploymentBackupActionForHost({
         serverId: 'home', machineId: 'machine', assertCurrent: async () => {},
@@ -28,6 +30,7 @@ it('preserves the receipt owner’s typed unavailability through restore and bac
     await withTempDir('backup-history-refusal-', async root => {
         const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
         // Installation identity is the filesystem boundary; receipt scope and reads remain real.
+        vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
         const runtime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
             resolveAccountId: async () => 'account', projectOpenReceiptPersistence: null });

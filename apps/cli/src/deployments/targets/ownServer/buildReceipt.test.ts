@@ -9,6 +9,7 @@ import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets
 import { buildOwnServerDeploymentReceipt, isOwnServerBuildReceiptComplete, requiresOwnServerBuildReceipt } from './buildReceipt';
 import { withOwnServerBuildFixture as withBuilder, withNativeDependencyBuildReceipt, withOwnServerBuildChildHttpFixture } from './buildReceipt.testkit';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const digest = (bytes: Buffer) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
@@ -327,7 +328,7 @@ describe('admitted builder receipt production', () => {
             for (const installation of custody.installations) {
                 const phase = installation.machineId === 'builder-c' ? 'build' : 'runtime';
                 const launchInput = { environmentId: request.input.environmentId, machineId: installation.machineId,
-                    installationId: installation.installationId, installationPrivateSeed: installation.seed,
+                    installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(installation.seed)).xWingSeed,
                     bindings: custody.bindings, grants: custody.grants.filter(grant => grant.machineId === installation.machineId),
                      async assertCurrent() {} };
                 const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...launchInput, phase });

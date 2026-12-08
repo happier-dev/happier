@@ -301,7 +301,7 @@ import { warn } from '@/utils/logging/log';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { readDeploymentChildAdmissionInTx, readDeploymentChildMachineReadInTx, isDeploymentPreparationMachineReadHttpPurposeInTx,
     type DeploymentChildAdmission, type DeploymentChildMachineRead } from '@/app/deployments/deploymentChildAuthorization';
-import { projectAcceptedDeploymentDomainSecretLaunchAdmission } from '@/app/deployments/deploymentDomainService';
+import { projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx } from '@/app/deployments/deploymentDomainService';
 import { readDeploymentChildHttpPurposeInTx, readDeploymentChildPeerGrantTarget } from './deploymentChildHttpPurpose';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireResourceInTx, resolveManagedActionMachineAdmissionInTx, resolveSessionPresetActionMachineAdmissionInTx } from './externalActionManagedAdmission';
 import { resolveManagedNativeCredentialActionMachineAdmissionInTx, type ExternalActionManagedAdmissionContext } from './externalActionManagedNativeAdmission';
@@ -2501,6 +2501,7 @@ async function verifyCommon(
             replacedByMachineId: true,
             installationId: true,
             installationPublicKey: true,
+            installationXWingPublicKey: true,
         },
     });
     const verifySignature = (publicKey: Uint8Array, installationId = binding.installationId) => verifyExternalActionMachineRequestV1({
@@ -2662,8 +2663,9 @@ async function verifyCommon(
             actionOperationId: materialization.actionOperationId, capture: materialization.capture,
         });
         if (!domainJob) return refuse('deployment_child_admission');
-        const domainAdmission = projectAcceptedDeploymentDomainSecretLaunchAdmission(domainJob,
-            { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey });
+        const domainAdmission = await projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(db, domainJob,
+            { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey,
+                xWingPublicKey: machine.installationXWingPublicKey });
         if (!domainAdmission) return refuse('deployment_child_admission');
         const routing = DeploymentChildRoutingV1Schema.safeParse({ v: 1, kind: 'domain', actionId: effectActionId.data,
             input: { serverId: binding.serverIdentityId, environmentId: input.environmentId, domainId: materialization.domainId },
@@ -6860,8 +6862,9 @@ export async function verifyExternalActionMachineRpcExecution(
             }, deploymentChildAdmission ?? undefined);
         }
         if (deploymentChildAdmission.domainJob) {
-            const domainAdmission = projectAcceptedDeploymentDomainSecretLaunchAdmission(deploymentChildAdmission.domainJob,
-                { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey });
+            const domainAdmission = await projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(db, deploymentChildAdmission.domainJob,
+                { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey,
+                    xWingPublicKey: machine.installationXWingPublicKey });
             if (!domainAdmission) return refuseExternalActionExecutionRequest('deployment_child_routing', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
             deploymentChildAdmission = { ...deploymentChildAdmission, domainAdmission };
         }

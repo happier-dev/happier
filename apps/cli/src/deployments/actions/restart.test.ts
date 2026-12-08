@@ -25,6 +25,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { StoredCredentials } from '@/persistence';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Account observation retains its real supervisor over a deterministic Socket.IO boundary.
 vi.mock('socket.io-client', async () => {
@@ -39,6 +40,7 @@ describe('existing deployment native restart', () => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();
         const keys = tweetnacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
             publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),

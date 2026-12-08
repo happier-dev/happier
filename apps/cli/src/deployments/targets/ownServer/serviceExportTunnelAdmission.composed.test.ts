@@ -18,6 +18,7 @@ import { withOwnServerBuildFixture } from './buildReceipt.testkit';
 import { resolvePrivateServiceExportAdmissionForHost } from './privateServiceReference';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['requester access loss', 'applied export retirement'] as const)(
     'admits the requester against the current export and closes its open stream on %s', async mode => {
@@ -32,6 +33,7 @@ it.each(['requester access loss', 'applied export retirement'] as const)(
             if (!lease) throw new Error('Real managed service owner missing');
             const installedKeys = nacl.sign.keyPair.fromSeed(custody.installations[0]!.seed);
             // Installed identity is the OS boundary. B's export reader and managed owner stay real.
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const installedIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-c', createdAt: 1, publicKey: Buffer.from(installedKeys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(installedKeys.secretKey).toString('base64url') });

@@ -22,6 +22,7 @@ import { readDeploymentAuthorizationFailure } from '../deploymentAuthorizationFa
 import { projectDeploymentFailure } from '../deploymentFailure';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -39,6 +40,7 @@ describe('installed Environment secret launch reader', () => {
     function install() {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: 'installation', publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     }
 
     it('keeps author preparation unavailable when only signed HTTP authority is present', async () => {
@@ -237,9 +239,9 @@ describe('installed Environment secret launch reader', () => {
             desired: true, listener: 'public' as const };
         const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(46));
         const domainAdmission = { controller: { machineId: 'machine', installationId: 'installation',
-            publicKey: encodeBase64(keys.publicKey, 'base64url') },
+            publicKey: encodeBase64(keys.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey },
             target: { machineId: 'target', installationId: 'target-installation',
-                publicKey: encodeBase64(receiver.publicKey, 'base64url') }, actionOperationId: 'operation' };
+                publicKey: encodeBase64(receiver.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(46))).wire.xWingPublicKey }, actionOperationId: 'operation' };
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain', environmentId: request.environmentId,
             targetLinkId: request.targetLinkId, revision: 2, state: 'applying', ...capture.content,
             createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1, placements: [capture] });
@@ -277,10 +279,10 @@ describe('installed Environment secret launch reader', () => {
                         if (body.operation !== 'set') throw new Error('Expected the admitted connector writer');
                         expect(body.subject).toMatchObject({ machineId: 'target', installationId: 'target-installation',
                             provider: { kind: 'builtin', id: 'cloudflareNamed' }, connectorId: 'template-tunnel' });
-                        expect(openMachineSecretGrant({ grant: body.grant, machineId: 'target', installationId: 'target-installation',
-                            installationPrivateSeed: receiver.secretKey.subarray(0, 32) })).toEqual({ kind: 'connectorToken', token: 'template-connector-token' });
-                        expect(openMachineSecretGrant({ grant: body.grant, machineId: 'target', installationId: 'target-installation',
-                            installationPrivateSeed: seed })).toBeNull();
+                        expect(await openMachineSecretGrant({ grant: body.grant, machineId: 'target', installationId: 'target-installation',
+                            installationXWingSeed: (await machineSecretGrantTestKeys(receiver.secretKey.subarray(0, 32))).xWingSeed })).toEqual({ kind: 'connectorToken', token: 'template-connector-token' });
+                        expect(await openMachineSecretGrant({ grant: body.grant, machineId: 'target', installationId: 'target-installation',
+                            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed })).toBeNull();
                         connectorGrants.push(machineSecretGrantSubjectKey(body.subject));
                         return { status: 200, data: { ok: true, grant: body.grant } };
                     }
@@ -413,8 +415,8 @@ describe('installed Environment secret launch reader', () => {
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('domain-password'), resourceRevision: 1 } };
         const materialization = { kind: 'domain' as const, domainId: 'domain', expectedDomainRevision: 2,
             actionOperationId: 'operation', capture, use };
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'machine',
-            installationId: 'installation', resourceId: 'domain-password', resourceRevision: 1 }, installationPublicKey: keys.publicKey,
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'machine',
+            installationId: 'installation', resourceId: 'domain-password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: 'domain-custody-password' } });
         let available = true;
         const boundary = vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -426,7 +428,7 @@ describe('installed Environment secret launch reader', () => {
         });
         const admission = await reader.readEnvironmentDomainSecretLaunchAdmissionForHost({ ...request, materialization });
         const opened = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: 'machine',
-            installationId: 'installation', installationPrivateSeed: seed, bindings: [use], use,
+            installationId: 'installation', installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [use], use,
             grants: admission.grants, assertCurrent: admission.assertCurrent });
         await opened.recheck();
         expect([...opened.operationalValues.values()]).toEqual(['domain-custody-password']);
@@ -449,9 +451,9 @@ describe('installed Environment secret launch reader', () => {
         const materialization = { kind: 'domain' as const, domainId: 'domain', expectedDomainRevision: 2,
             actionOperationId: 'operation', capture };
         const domainAdmission = { controller: { machineId: 'machine', installationId: 'installation',
-            publicKey: encodeBase64(keys.publicKey, 'base64url') },
+            publicKey: encodeBase64(keys.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey },
             target: { machineId: 'target', installationId: 'target-installation',
-                publicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url') }, actionOperationId: 'operation' };
+                publicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys()).wire.xWingPublicKey }, actionOperationId: 'operation' };
         let complete = true;
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(config.data);
@@ -479,12 +481,14 @@ describe('installed Environment secret launch reader', () => {
             requestId: 'request', nativeServer: 'public' },
             content: { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 }, desired: true, listener: 'public' as const };
         const domainAdmission: EnvironmentDomainSecretLaunchAdmissionV1 = {
-            controller: { machineId: 'machine', installationId: 'installation', publicKey: encodeBase64(keys.publicKey, 'base64url') },
-            target: { machineId: 'receiver', installationId: 'receiver-installation', publicKey: encodeBase64(receiver.publicKey, 'base64url') },
+            controller: { machineId: 'machine', installationId: 'installation', publicKey: encodeBase64(keys.publicKey, 'base64url'),
+                xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey },
+            target: { machineId: 'receiver', installationId: 'receiver-installation', publicKey: encodeBase64(receiver.publicKey, 'base64url'),
+                xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(46))).wire.xWingPublicKey },
             actionOperationId: 'operation',
         };
         const siblingAdmission = { ...domainAdmission, target: { machineId: 'sibling', installationId: 'sibling-installation',
-            publicKey: encodeBase64(sibling.publicKey, 'base64url') } };
+            publicKey: encodeBase64(sibling.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(new Uint8Array(32).fill(47))).wire.xWingPublicKey } };
         const domainAdmissions = [domainAdmission, siblingAdmission];
         const bytes = new TextEncoder().encode('connector-token-for-receiver');
         const provider = { pluginId: 'acme.alpha', localId: 'network' };
@@ -507,12 +511,12 @@ describe('installed Environment secret launch reader', () => {
                 deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } }, proof, publicKey: keys.publicKey })).toBe(true);
             if (body.operation !== 'set') throw new Error('Expected the existing connector writer');
             const target = isSibling ? siblingSubject : subject;
-            expect(openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
-                installationPrivateSeed: (isSibling ? sibling : receiver).secretKey.subarray(0, 32) })).toEqual({ kind: 'connectorToken', token: 'connector-token-for-receiver' });
-            expect(openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
-                installationPrivateSeed: (isSibling ? receiver : sibling).secretKey.subarray(0, 32) })).toBeNull();
-            expect(openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
-                installationPrivateSeed: seed })).toBeNull();
+            expect(await openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys((isSibling ? sibling : receiver).secretKey)).xWingSeed })).toEqual({ kind: 'connectorToken', token: 'connector-token-for-receiver' });
+            expect(await openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys((isSibling ? receiver : sibling).secretKey)).xWingSeed })).toBeNull();
+            expect(await openMachineSecretGrant({ grant: body.grant, machineId: target.machineId, installationId: target.installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed })).toBeNull();
             if (failSibling && isSibling) throw new AxiosError('lost sibling acknowledgement', 'ECONNRESET', undefined, {});
             return { status: 200, data: { ok: true, grant: body.grant } };
         });
@@ -575,8 +579,8 @@ describe('installed Environment secret launch reader', () => {
         const subject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'receiver', installationId: 'receiver-installation',
             provider: { kind: 'builtin' as const, id: 'cloudflareNamed' }, connectorId: 'domain-connector' };
         const bytes = new TextEncoder().encode('private-domain-connector');
-        let stored: ReturnType<typeof sealMachineSecretGrant> | undefined = operation === 'remove'
-            ? sealMachineSecretGrant({ subject, installationPublicKey: fixture.receiver.publicKey, content: { kind: 'connectorToken', token: 'private-domain-connector' } }) : undefined;
+        let stored: Awaited<ReturnType<typeof sealMachineSecretGrant>> | undefined = operation === 'remove'
+            ? await sealMachineSecretGrant({ subject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey, content: { kind: 'connectorToken', token: 'private-domain-connector' } }) : undefined;
         const observed: { operation: string; accountProof: boolean; httpProof: boolean }[] = [];
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof, ...body } = MachineConnectorSecretGrantInputV1Schema.parse(config.data);
@@ -602,7 +606,7 @@ describe('installed Environment secret launch reader', () => {
             installationId: fixture.root.binding.installationId, publicKey: encodeBase64(fixture.controller.publicKey, 'base64url'),
             privateKey: encodeBase64(fixture.controller.secretKey, 'base64url') });
         const grantRef = operation === 'add' ? (await reader.writeMachineConnectorSecretGrantForHost({ ...controllerRequest,
-            installationPublicKey: fixture.receiver.publicKey, token: bytes })).grantRef :
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey, token: bytes })).grantRef :
             (await import('@happier-dev/protocol/deployments/machineSecretGrantV1')).machineSecretGrantSubjectKey(subject);
         vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(fixture.installed);
         const material = await reader.materializeMachineConnectorSecretGrantForHost({ ...base, hostMachineId: 'receiver',
@@ -690,7 +694,7 @@ describe('installed Environment secret launch reader', () => {
         };
         const connectorRequest = { credentials: request.credentials, serverId: request.serverId, serverHttpBaseUrl: request.serverHttpBaseUrl,
             hostMachineId: 'machine', hostInstallationId: 'installation', subject, context: request.context, signal: request.signal, assertCurrent };
-        let stored: ReturnType<typeof sealMachineSecretGrant> | undefined;
+        let stored: Awaited<ReturnType<typeof sealMachineSecretGrant>> | undefined;
         const boundary = vi.spyOn(axios, 'request').mockImplementation(async config => {
             expect(config.url).toBe('https://home.test/v1/deployments/machines/machine/connector-secret-grant');
             expect(JSON.stringify(config.data)).not.toContain('connector-custody-sentinel');
@@ -704,7 +708,7 @@ describe('installed Environment secret launch reader', () => {
         });
         const tokenBytes = new TextEncoder().encode('\uFEFFconnector-custody-sentinel');
         const written = await reader.writeMachineConnectorSecretGrantForHost({ ...connectorRequest,
-            installationPublicKey: keys.publicKey, token: tokenBytes });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, token: tokenBytes });
         const beforeAcquisition = { requests: boundary.mock.calls.length, admissions,
             identities: vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mock.calls.length };
         const material = await reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest, grantRef: written.grantRef });
@@ -714,7 +718,7 @@ describe('installed Environment secret launch reader', () => {
         expect(vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mock.calls.length - beforeAcquisition.identities).toBe(1);
         expect(beforeAcquisition.admissions).toBe(1);
         await material.assertCurrent();
-        stored = sealMachineSecretGrant({ subject, installationPublicKey: keys.publicKey,
+        stored = await sealMachineSecretGrant({ subject, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'connectorToken', token: 'rotated-connector-custody-sentinel' } });
         current = false;
         const beforeRetirement = boundary.mock.calls.length;
@@ -756,12 +760,12 @@ describe('installed Environment secret launch reader', () => {
             .rejects.toMatchObject({ code: 'secret_missing' });
         const beforeRefusal = boundary.mock.calls.length;
         await expect(reader.writeMachineConnectorSecretGrantForHost({ ...connectorRequest, context: {},
-            installationPublicKey: keys.publicKey, token: new TextEncoder().encode('connector-custody-sentinel') }))
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, token: new TextEncoder().encode('connector-custody-sentinel') }))
             .rejects.toMatchObject({ code: 'operation_unavailable' });
         const cancelled = new AbortController();
         cancelled.abort();
         await expect(reader.writeMachineConnectorSecretGrantForHost({ ...connectorRequest, signal: cancelled.signal,
-            installationPublicKey: keys.publicKey, token: new TextEncoder().encode('connector-custody-sentinel') }))
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, token: new TextEncoder().encode('connector-custody-sentinel') }))
             .rejects.toMatchObject({ code: 'cancelled' });
         expect(boundary.mock.calls.length).toBe(beforeRefusal);
     });
@@ -772,9 +776,9 @@ describe('installed Environment secret launch reader', () => {
         if (!reader) return;
         install();
         const secret = 'reader-keyless-custody-sentinel';
-        const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
             resourceId: 'resource', resourceRevision: 1, machineId: 'machine', installationId: 'installation' },
-            installationPublicKey: keys.publicKey, content: { kind: 'secret', value: secret } });
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret } });
         const admitted = EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants: [grant] });
         if (!admitted.ok) throw new Error('Expected successful launch admission');
         let response: EnvironmentSecretLaunchAdmissionResultV1 = admitted;
@@ -791,7 +795,7 @@ describe('installed Environment secret launch reader', () => {
         const controller = new AbortController();
         const admission = await reader.readEnvironmentSecretLaunchAdmissionForHost({ ...request, signal: controller.signal });
         const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: 'machine',
-            installationId: 'installation', installationPrivateSeed: seed, phase: 'runtime', bindings: [binding],
+            installationId: 'installation', installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings: [binding],
             grants: admission.grants,  assertCurrent: admission.assertCurrent });
         expect(launch.env.S0_SECRET).toBe(secret);
         expect(launch.secretValues).toEqual([secret]);

@@ -29,10 +29,10 @@ describe('Machine reinstall re-seals every grant from sources the person still h
         grantRef: '00000000-0000-4000-8000-000000000021', source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('api-token'), resourceRevision: 2 } };
     const value: EnvironmentSecretBindingV1 = { purpose: 'variable', phase: 'runtime', name: 'MODE',
         grantRef: '00000000-0000-4000-8000-000000000020', source: { kind: 'value', value: 'production' } };
-    const installation = (installationId: string) => [{ machineId: 'machine', installationId, publicKey: new Uint8Array(32) }];
+    const installation = (installationId: string) => [{ machineId: 'machine', installationId, publicKey: new Uint8Array(32), xWingPublicKey: new Uint8Array(1216) }];
     // The installation key adapter is the only substituted boundary: the subject names the recipient installation.
     const sealGrant: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['sealGrant'] = input =>
-        sealMachineSecretGrantEnvelopeV1({ ...input, seal: plaintext => Buffer.from(plaintext).toString('base64') });
+        sealMachineSecretGrantEnvelopeV1({ ...input, seal: async plaintext => Buffer.from(plaintext).toString('base64') });
     const prepare = (installationId: string, existingGrants: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['existingGrants'],
         resolveSecret: () => Promise<string>) => prepareEnvironmentSecretBindingsV1({ environmentId: 'environment',
         bindings: [secret, value], previousBindings: [secret, value], runtimeInstallations: installation(installationId),
@@ -68,7 +68,7 @@ describe('Environment reference grant preparation', () => {
         // The host crypto adapter is the only substituted boundary; preparation
         // and the canonical envelope author both run unchanged.
         const sealGrant: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['sealGrant'] = input =>
-            sealMachineSecretGrantEnvelopeV1({ ...input, seal(plaintext) {
+            sealMachineSecretGrantEnvelopeV1({ ...input, async seal(plaintext) {
                 const iv = randomBytes(12);
                 const cipher = createCipheriv('aes-256-gcm', key, iv);
                 const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
@@ -81,7 +81,7 @@ describe('Environment reference grant preparation', () => {
             return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString('utf8'));
         };
         const input = { environmentId: 'application-environment',
-            runtimeInstallations: [{ machineId: 'machine', installationId: 'installation', publicKey: new Uint8Array(32) }],
+            runtimeInstallations: [{ machineId: 'machine', installationId: 'installation', publicKey: new Uint8Array(32), xWingPublicKey: new Uint8Array(1216) }],
             sealGrant, async assertCurrent() {} };
         const previousBindings = [reference(previous)];
         const initial = await prepareEnvironmentSecretBindingsV1({ ...input, bindings: previousBindings,
@@ -101,11 +101,11 @@ describe('Environment reference grant preparation', () => {
 });
 
 describe('managed database login replacement', () => {
-    const controller = { machineId: 'controller', installationId: 'controller-installation', publicKey: new Uint8Array(32) };
+    const controller = { machineId: 'controller', installationId: 'controller-installation', publicKey: new Uint8Array(32), xWingPublicKey: new Uint8Array(1216) };
     const login = (resourceId: string): Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }> => ({ purpose: 'dataRole', targetLinkId: 'database-link', role: 'write',
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } });
     const sealGrant: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['sealGrant'] = input =>
-        sealMachineSecretGrantEnvelopeV1({ ...input, seal: plaintext => Buffer.from(plaintext).toString('base64') });
+        sealMachineSecretGrantEnvelopeV1({ ...input, seal: async plaintext => Buffer.from(plaintext).toString('base64') });
     const prepare = (operationalDestinations: readonly ReturnType<typeof login>[], resolved: string[]) =>
         prepareEnvironmentSecretBindingsV1({ environmentId: 'environment', bindings: [login('public-login')],
             previousBindings: [login('private-login')], runtimeInstallations: [], existingGrants: [], sealGrant,
@@ -132,10 +132,10 @@ describe('managed database login replacement', () => {
 describe('concurrent secret resolution', () => {
     it('resolves unique unretained secrets concurrently with one post-resolution assertCurrent before sealing', async () => {
         const sealGrant: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['sealGrant'] = input =>
-            sealMachineSecretGrantEnvelopeV1({ ...input, seal: plaintext => Buffer.from(plaintext).toString('base64') });
+            sealMachineSecretGrantEnvelopeV1({ ...input, seal: async plaintext => Buffer.from(plaintext).toString('base64') });
         const installations = [
-            { machineId: 'machine-a', installationId: 'inst-a', publicKey: new Uint8Array(32) },
-            { machineId: 'machine-b', installationId: 'inst-b', publicKey: new Uint8Array(32) },
+            { machineId: 'machine-a', installationId: 'inst-a', publicKey: new Uint8Array(32), xWingPublicKey: new Uint8Array(1216) },
+            { machineId: 'machine-b', installationId: 'inst-b', publicKey: new Uint8Array(32), xWingPublicKey: new Uint8Array(1216) },
         ];
         const secretBinding = (name: string, resourceId: string, grantRef: string): EnvironmentSecretBindingV1 => ({
             purpose: 'variable', phase: 'runtime', name, grantRef,

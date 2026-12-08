@@ -48,6 +48,7 @@ import { readOwnServerDeploymentStageLogs } from './stageLog';
 import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentTargetForHost,
     type OwnServerDeploymentTargetHostInput, type OwnServerDeploymentRequest, type OwnServerDeploymentReceipt,
     type OwnServerDeploymentMemberRouteEnrollmentForHost } from './ownServerDeploymentTarget';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -470,6 +471,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
             serverId: 'home', environmentId: environment.environment.id });
         return join(identity.deploymentRoot, identity.environmentInstanceId);
     };
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => identities.get(selectedMachine) ?? null);
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         if (request.url?.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [] } };

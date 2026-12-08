@@ -195,14 +195,16 @@ function unavailableDeploymentMachines(inputs: readonly DeploymentMachineInput[]
  * receives it. The seal writer, its key read and the restore mint consume this one decision. */
 export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccountId: string,
     recipient: Readonly<{ machineId: string; installationId: string }>,
-): Promise<Readonly<{ ok: true; machineId: string; installationId: string; publicKey: Uint8Array }> | DeploymentFailure> {
+): Promise<Readonly<{ ok: true; machineId: string; installationId: string; publicKey: Uint8Array;
+    xWingPublicKey: Uint8Array }> | DeploymentFailure> {
     const machine = await tx.machine.findUnique({ where: { id: recipient.machineId }, select: { accountId: true,
-        installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        installationId: true, installationPublicKey: true, installationXWingPublicKey: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine || machine.accountId !== actorAccountId || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== recipient.installationId || !machine.installationPublicKey) {
+        || machine.installationId !== recipient.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
         return deploymentFailure('deployment_access_denied', { phase: 'deployment.copy_restore.recipient', causeKind: 'access_denied' });
     }
-    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationPublicKey };
+    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationPublicKey,
+        xWingPublicKey: machine.installationXWingPublicKey };
 }
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
@@ -270,6 +272,8 @@ export async function readDeploymentDefinitionMachinesInTx(tx: Tx,
 export type AdmittedDeploymentMachineRow = Readonly<{
     installationId: string | null;
     installationPublicKey: Uint8Array | null;
+    /** The `machine-secret-grant` recipient; grant producers refuse a placement without it. */
+    installationXWingPublicKey?: Uint8Array | null;
     revokedAt: Date | null;
     replacedByMachineId: string | null;
 }>;
@@ -290,11 +294,13 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
     }
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+            select: { id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+                revokedAt: true, replacedByMachineId: true } });
         rows.forEach(row => machines.set(row.id, row));
     }
     const placements = new Map<string, Readonly<{ machineId: string; installationId: string }>>();
     const installationPublicKeys = new Map<string, Uint8Array>();
+    const installationXWingPublicKeys = new Map<string, Uint8Array>();
     const failed: DeploymentMachineInput[] = [];
     for (const input of inputs) {
         const machine = machines.get(input.machineId);
@@ -305,10 +311,11 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
         } else {
             placements.set(input.machineId, { machineId: input.machineId, installationId: machine.installationId });
             if (machine.installationPublicKey) installationPublicKeys.set(input.machineId, machine.installationPublicKey);
+            if (machine.installationXWingPublicKey) installationXWingPublicKeys.set(input.machineId, machine.installationXWingPublicKey);
         }
     }
     const first = failed[0];
     return unavailableDeploymentMachines(failed,
         first && !access.get(first.machineId) ? sourceMachineAccessMissing : undefined)
-        ?? { ok: true as const, placements, installationPublicKeys };
+        ?? { ok: true as const, placements, installationPublicKeys, installationXWingPublicKeys };
 }
