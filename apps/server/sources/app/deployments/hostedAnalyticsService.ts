@@ -9,6 +9,7 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
+import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
@@ -80,9 +81,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         url, retentionDays,
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
-    const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim()
-        || env.HANDY_MASTER_SECRET?.trim()
-        || undefined;
+    const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim() || undefined;
+    const ingestionConfigured = visitorSaltSecret !== undefined || !requiresHappierCloudTerms(env);
     const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
 
     async function admitPublic(input: PublicRequest) {
@@ -116,7 +116,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }
 
     async function preflightHostedAnalytics(input: PublicRequest) {
-        if (!store) return unavailable;
+        if (!store || !ingestionConfigured) return unavailable;
         if (!input.origin) return refuse(403, 'origin_not_allowed');
         // Browsers omit Authorization credentials on preflight. The public key travels in the URL.
         const admission = await admitPublic(input);
@@ -124,7 +124,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }
 
     async function ingestHostedAnalyticsEvents(input: EventRequest) {
-        if (!store) return unavailable;
+        if (!store || !ingestionConfigured) return unavailable;
         const admission = await admitPublic(input);
         if (!admission.admitted) return admission.response;
         const response = await ingestAdmitted(input, admission.owner, admission.accountId, admission.partition, store);

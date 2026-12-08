@@ -107,9 +107,10 @@ lookup plus process-local and fail-closed owner-checked Redis `SET NX PX`
 in-flight locks across replicas), and transient settlement errors are retried
 without ever releasing a reservation after a durable ClickHouse write.
 
-Set `HAPPIER_ANALYTICS_VISITOR_SALT_SECRET` (falling back to
-`HANDY_MASTER_SECRET`) so cookieless daily rotating visitor hashes remain
-consistent across server restarts and multi-replica Cloud deployments.
+Set `HAPPIER_ANALYTICS_VISITOR_SALT_SECRET` to the same dedicated secret on all
+replicas so daily rotating visitor hashes remain consistent across restarts.
+Happier Cloud preflight and ingestion require this setting. Reads remain available
+if the salt is missing.
 
 Both self-hosted collectors (`GET /v1/analytics/script.js`) and Happier Cloud
 (`GET /v1/hosted/analytics/script.js`) serve the canonical minified browser

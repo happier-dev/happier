@@ -11,6 +11,8 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 
+import { createHostedAnalyticsService } from './hostedAnalyticsService';
+
 const serverId = `srv_${'a'.repeat(32)}`;
 const endpoint = '/v1/hosted/analytics/events';
 const origin = 'https://analytics.example.test';
@@ -154,6 +156,24 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+    it('uses the dedicated visitor salt for Cloud analytics and refuses Cloud ingest without it', async () => {
+        await start();
+        const f = await fixture();
+        const cloud = { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev',
+            HANDY_MASTER_SECRET: 'separate-fake-master', HAPPIER_ANALYTICS_VISITOR_SALT_SECRET: '' };
+        const request = { key: f.key, origin, ip: '192.0.2.1', userAgent: 'test-browser',
+            body: { events: [{ name: 'pageview' }] }, privacyOptOut: false };
+        expect((await createHostedAnalyticsService(cloud).ingestHostedAnalyticsEvents(request)).status).toBe(503);
+        const analytics = { ...cloud, HAPPIER_ANALYTICS_VISITOR_SALT_SECRET: 'fake-analytics-salt' };
+        for (const master of ['replica-one-master', 'replica-two-master']) {
+            const service = createHostedAnalyticsService({ ...analytics, HANDY_MASTER_SECRET: master });
+            expect((await service.ingestHostedAnalyticsEvents(request)).status).toBe(200);
+        }
+        expect(writes).toHaveLength(2);
+        expect(writes[0][0].actor_id).toMatch(/^[a-f0-9]{64}$/u);
+        expect(writes[0][0].actor_id).toBe(writes[1][0].actor_id);
+    });
 
     it('authenticates public writes and preflight against the exact Environment and verified origin', async () => {
         await start();
@@ -375,7 +395,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(script.body).toContain('happierAnalytics');
 
         const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
-        const envWithSecret = { ...process.env, HANDY_MASTER_SECRET: 'shared-cloud-visitor-secret' };
+        const envWithSecret = { ...process.env, HAPPIER_ANALYTICS_VISITOR_SALT_SECRET: 'shared-cloud-visitor-secret' };
         const replicaA = createHostedAnalyticsService(envWithSecret);
         const replicaB = createHostedAnalyticsService(envWithSecret);
         const f = await fixture();
