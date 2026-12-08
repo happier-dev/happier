@@ -129,7 +129,7 @@ describe('Copilot plugin manifest', () => {
     expect(PLUGIN_MANIFEST).not.toHaveProperty('uses');
     expect(PLUGIN_MANIFEST).not.toHaveProperty('permissions');
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activationEvents');
-    expect(PLUGIN_MANIFEST).toMatchObject({ entrypoints: { daemon: './.happier-plugin/daemon.js' } });
+    expect(PLUGIN_MANIFEST).toMatchObject({ entrypoints: { daemon: './.happier-plugin-build/daemon.js' } });
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
     expect(PLUGIN_MANIFEST).toMatchObject({
       hostAccess: {
@@ -151,7 +151,11 @@ describe('Copilot plugin manifest', () => {
             auth: {
               support: 'login_terminal',
               environmentVariables: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'],
-              credentialPaths: ['~/.copilot/config.json'],
+              nativeLoginRecord: {
+                nativeHome: { environmentKey: 'COPILOT_HOME', defaultRelativePath: '.copilot' },
+                filename: 'config.json', accountsField: 'loggedInUsers', loginField: 'login',
+              },
+              githubCliFallback: { hostEnvironmentVariables: ['COPILOT_GH_HOST', 'GH_HOST'] },
               missingCredentialState: 'unknown',
               loginLaunches: [{ kind: 'primary', args: ['login'] }],
             },

@@ -105,6 +105,10 @@ export async function runCliCommandBestEffort(params: Readonly<{
   }
 }
 
+export function hasEnvironmentCredential(environmentVariables: readonly string[], processEnv: NodeJS.ProcessEnv): boolean {
+  return environmentVariables.some((name) => Boolean(processEnv[name]?.trim()));
+}
+
 export function readJsonFileSafe(path: string): unknown | null {
   if (!existsSync(path)) return null;
   try {

@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
+import type { PluginAgentCliAuthMetadata } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { z } from 'zod';
 
 import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
@@ -33,7 +34,7 @@ export function createMemberAgentCliLaunchContext(input: Readonly<{
 }
 
 /** Which Agent services were being built when a member launch was unavailable. */
-export type MemberAgentCliLaunchSite = 'agent_invocation_services' | 'retained_runner_agent_services' | 'terminal_launch';
+export type MemberAgentCliLaunchSite = 'agent_invocation_services' | 'retained_runner_agent_services' | 'terminal_launch' | 'agent_sign_in_status';
 
 /** Consume the operation/Session owner's admitted native selection. */
 export function readMemberAgentCliLaunchContext(context: HostAgentIsolationLaunchContext | undefined,
@@ -55,7 +56,24 @@ export function readMemberAgentCliLaunchContext(context: HostAgentIsolationLaunc
 const resolvedRecord = z.object({ t: z.literal('resolved'), launch: z.object({
     source: z.enum(['override', 'system', 'managed']), resolvedPath: z.string(), command: z.string(),
     args: z.array(z.string()), providerExitOwnership: z.literal('direct').optional(),
+    memberExecutionPath: z.string().optional(),
 }).strict().nullable() }).strict();
+
+const authRecord = z.object({ t: z.literal('auth'), installed: z.boolean(),
+    state: z.enum(['logged_in', 'logged_out', 'unknown']),
+}).strict();
+
+async function runNativeAgentCliEffect<T>(member: MemberAgentCliLaunchContext,
+    request: Readonly<Record<string, unknown>>, readRecord: (record: unknown) => T): Promise<T> {
+    const signal = member.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    const environment = buildMemberAgentInstallEnvironment(member.memberIdentity.home);
+    const dispatch = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: member.managedHappierBinaryPath,
+        executable: member.managedHappierBinaryPath, args: ['agent-install-effect'], cwd: member.memberIdentity.home,
+        runtimeHome: member.runtimeHome, environment, selectedEnvironmentKeys: Object.keys(environment),
+        selectedMaterials: [], memberIdentity: member.memberIdentity });
+    return await runMemberAgentEffect({ launch: { ...dispatch, release() {} }, signal, request, readRecord });
+}
 
 /** Filesystem resolution happens after the incumbent RunAs switch, never as the daemon. */
 export async function resolveMemberRunnableAgentCliLaunch(params: Readonly<{
@@ -64,20 +82,25 @@ export async function resolveMemberRunnableAgentCliLaunch(params: Readonly<{
     processEnv: NodeJS.ProcessEnv;
     memberLaunch: MemberAgentCliLaunchContext;
 }>): Promise<AgentCliLaunchSpec> {
-    const member = params.memberLaunch;
-    const signal = member.signal ?? new AbortController().signal;
-    signal.throwIfAborted();
-    const environment = buildMemberAgentInstallEnvironment(member.memberIdentity.home);
-    const dispatch = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: member.managedHappierBinaryPath,
-        executable: member.managedHappierBinaryPath, args: ['agent-install-effect'], cwd: member.memberIdentity.home,
-        runtimeHome: member.runtimeHome, environment, selectedEnvironmentKeys: Object.keys(environment),
-        selectedMaterials: [], memberIdentity: member.memberIdentity });
-    const result = await runMemberAgentEffect({ launch: { ...dispatch, release() {} }, signal,
-        request: { kind: 'resolve', runtimeSpec: params.runtimeSpec,
-            sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv) },
-        readRecord(record) { return resolvedRecord.parse(record); } });
+    const result = await runNativeAgentCliEffect(params.memberLaunch, {
+        kind: 'resolve', runtimeSpec: params.runtimeSpec,
+        sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv),
+    }, (record) => resolvedRecord.parse(record));
     if (!result.launch) throw new PluginError({ code: 'agent_cli_not_runnable', retryable: false,
         message: `Agent '${params.runtimeSpec.title}' cannot run as this member. Install its Happier-managed runtime.`,
         details: { agentId: params.agentId, remedy: 'install_managed_runtime' } });
     return result.launch;
+}
+
+/** The native member process uses the same probe as local CLI inventory. */
+export async function probeMemberAgentCliAuth(params: Readonly<{
+    runtimeSpec: AgentCliRuntimeDescriptor;
+    auth: PluginAgentCliAuthMetadata;
+    processEnv: NodeJS.ProcessEnv;
+    memberLaunch: MemberAgentCliLaunchContext;
+}>): Promise<z.infer<typeof authRecord>> {
+    return await runNativeAgentCliEffect(params.memberLaunch, {
+        kind: 'probeAuth', runtimeSpec: params.runtimeSpec, auth: params.auth,
+        sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv),
+    }, (record) => authRecord.parse(record));
 }

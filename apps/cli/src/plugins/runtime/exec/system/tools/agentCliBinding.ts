@@ -57,7 +57,8 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
     if (params.agentCliLaunch) {
         return createRetainedAgentCliSystemToolService({
             agentId: params.agentId, binding, definition,
-            launch: params.agentCliLaunch.spec, delegate: params.delegate,
+            launch: params.agentCliLaunch.spec, usesGithubCliFallback: params.runtimeSpec?.usesGithubCliFallback,
+            delegate: params.delegate,
         });
     }
     if (!params.runtimeSpec) {
@@ -111,6 +112,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
     agentId: string;
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
+    usesGithubCliFallback?: true;
     resolveLaunch(request: SystemToolResolveRequestV1): AgentCliLaunchSpec | null | Promise<AgentCliLaunchSpec | null>;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
@@ -152,6 +154,8 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
                         detail: { source: launch.source },
                     }),
                 ]),
+                ...(params.usesGithubCliFallback || launch.memberExecutionPath !== undefined
+                    ? { githubCliFallback: Object.freeze({ memberExecutionPath: launch.memberExecutionPath }) } : {}),
                 ...(launch.providerExitOwnership === 'direct' ? { providerExitOwnership: 'direct' as const } : {}),
             });
         },
@@ -175,6 +179,7 @@ export function createAgentCliSystemToolService(params: Readonly<{
         agentId: params.agentId,
         binding: params.binding,
         definition: params.definition,
+        usesGithubCliFallback: params.runtimeSpec.usesGithubCliFallback,
         resolveLaunch: (request) => params.memberLaunch ? resolveMemberRunnableAgentCliLaunch({
             agentId: params.agentId, runtimeSpec: params.runtimeSpec, processEnv: params.processEnv,
             memberLaunch: { ...params.memberLaunch, signal: request.signal ?? params.memberLaunch.signal },
@@ -198,6 +203,7 @@ export function createRetainedAgentCliSystemToolService(params: Readonly<{
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
     launch: AgentCliLaunchSpec;
+    usesGithubCliFallback?: true;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     return createBoundAgentCliSystemToolService({
@@ -205,6 +211,7 @@ export function createRetainedAgentCliSystemToolService(params: Readonly<{
         binding: params.binding,
         definition: params.definition,
         resolveLaunch: () => params.launch,
+        usesGithubCliFallback: params.usesGithubCliFallback,
         delegate: params.delegate,
     });
 }

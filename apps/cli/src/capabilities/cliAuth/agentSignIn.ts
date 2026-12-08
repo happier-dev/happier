@@ -4,8 +4,9 @@ import type { AgentSignInPrepareRequest, AgentSignInPrepareResponse, AgentSignIn
 import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
+import { probeMemberAgentCliAuth, readMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { detectNativeAgentCliAuthStatus } from './detectNativeAgentCliAuthStatus';
-import type { CliAuthNativeExecution } from './types';
+import type { CliAuthNativeExecution, CliAuthStatus } from './types';
 import { readSystemToolAuthentication, probeSystemToolAuthentication } from './systemToolAuthentication';
 
 /** Manifest order is recommendation order; no host-maintained Agent/service table. */
@@ -35,16 +36,29 @@ export async function probeAgentSignInStatus(agentId: string, nativeExecution?: 
     };
   }
   const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(agentId);
-  const launch = agent?.runtimeSpec && nativeExecution !== null ? resolveAgentCliLaunchSpecForRuntime(agent.runtimeSpec,
-    nativeExecution ? { processEnv: nativeExecution.processEnv, cwd: nativeExecution.cwd } : {}) : null;
-  // null means this execution user's native probe is unavailable, never a
-  // request to retry using the daemon's credentials.
-  const auth = launch && nativeExecution !== null ? await detectNativeAgentCliAuthStatus({ agentId,
-    resolvedPath: launch.resolvedPath, ...(nativeExecution ? { nativeExecution, processEnv: nativeExecution.processEnv } : {}) }) : null;
+  const authMetadata = agent?.cliMetadata?.auth;
+  let auth: Pick<CliAuthStatus, 'state' | 'accountLabel' | 'checkedAt'> | null = null;
+  let installed: AgentSignInStatusResponse['installed'] = null;
+  if (nativeExecution && agent?.runtimeSpec && authMetadata && (authMetadata.nativeLoginRecord || authMetadata.githubCliFallback)) {
+    const memberLaunch = readMemberAgentCliLaunchContext(nativeExecution.agentIsolation, 'agent_sign_in_status');
+    if (memberLaunch) {
+      const checkedAt = Date.now();
+      const native = await probeMemberAgentCliAuth({ runtimeSpec: agent.runtimeSpec, auth: authMetadata,
+        processEnv: nativeExecution.processEnv, memberLaunch: { ...memberLaunch, signal: nativeExecution.signal } });
+      installed = native.installed;
+      auth = { state: native.state, checkedAt };
+    }
+  } else if (nativeExecution !== null) {
+    const launch = agent?.runtimeSpec ? resolveAgentCliLaunchSpecForRuntime(agent.runtimeSpec,
+      nativeExecution ? { processEnv: nativeExecution.processEnv, cwd: nativeExecution.cwd } : {}) : null;
+    installed = Boolean(launch);
+    if (launch) auth = await detectNativeAgentCliAuthStatus({ agentId, resolvedPath: launch.resolvedPath,
+      ...(nativeExecution ? { nativeExecution, processEnv: nativeExecution.processEnv } : {}) });
+  }
   const status = auth?.state === 'logged_in' ? 'signedIn' : auth?.state === 'logged_out' ? 'signedOut' : 'unknown';
   return {
     credentialSource: nativeCredentialSource(status),
-    installed: nativeExecution === null ? null : Boolean(launch),
+    installed,
     status,
     accountLabel: auth?.accountLabel ?? null,
     checkedAt: auth?.checkedAt ?? Date.now(),

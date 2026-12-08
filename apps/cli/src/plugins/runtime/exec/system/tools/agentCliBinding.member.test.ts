@@ -259,3 +259,37 @@ it.skipIf(process.platform !== 'linux' || current.uid <= 0 || current.gid <= 0
                 ? { kind: 'unavailable', code: 'payload_not_accessible' } : { kind: 'member_native_ready' });
         });
     });
+
+it.skipIf(process.platform !== 'linux')('admits a member Copilot launch when the daemon has a signed-out native account', async () => {
+    await withTempDir('member-copilot-auth-launch-', async (root) => {
+        const home = join(root, 'member');
+        const owner = join(root, 'owner');
+        const binary = join(home, '.local', 'bin', 'copilot');
+        await mkdir(dirname(binary), { recursive: true });
+        await mkdir(join(owner, '.copilot'), { recursive: true });
+        await mkdir(join(home, '.copilot'));
+        await copyFile('/usr/bin/true', binary);
+        await writeFile(join(owner, '.copilot', 'config.json'), '{"loggedInUsers":[]}');
+        await writeFile(join(home, '.copilot', 'config.json'), '{"loggedInUsers":[{"login":"member"}]}');
+        const { PLUGIN_MANIFEST: copilot } = await import('@happier-dev/plugins-copilot/manifest');
+        const manifest = PluginManifestV2Schema.parse(copilot);
+        const agents = projectBuiltInAgents({ manifestAgents: manifest.contributes.agents.map(definition => ({
+            ...projectManifestAgentContribution({ definition, pluginId: manifest.id, provenance: 'first_party',
+                source: { kind: 'bundled' }, systemTools: manifest.contributes.systemTools }), hostAccess: manifest.hostAccess,
+        })), registrationBindings: BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.filter(binding => binding.identity.pluginId === manifest.id) });
+        const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+            contributes: createResolvedContributionRegistry({ agents, activationTargets: [] }), pluginIds: [],
+        } });
+        try {
+            const child = await resolveSpawnChildEnvironment({ agentId: 'copilot', resolvedAgentId: 'copilot',
+                options: { directory: home }, pluginRuntimeRegistry: fixture.registry,
+                processEnv: { PATH: '', HOME: owner }, memberAgentCliLaunch: memberLaunch(home),
+                admittedAgentCliLaunch: { ok: true, launchSpec: { source: 'managed', resolvedPath: binary, command: binary, args: [] } },
+                profileEnvironmentVariables: {}, daemonSpawnHooks: null, logDebug() {}, logInfo() {}, logWarn() {},
+            });
+            expect(child, child.ok ? undefined : JSON.stringify(child)).toMatchObject({ ok: true,
+                agentCliLaunchSpec: { resolvedPath: binary },
+            });
+        } finally { await fixture.dispose(); }
+    });
+});

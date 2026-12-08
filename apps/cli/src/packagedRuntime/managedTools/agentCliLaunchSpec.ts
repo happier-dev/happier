@@ -19,6 +19,8 @@ export type AgentCliLaunchSpec = Readonly<{
   args: readonly string[];
   /** The builder launches the provider in this process rather than a shell-shim child. */
   providerExitOwnership?: 'direct';
+  /** Command search path resolved in the admitted member's OS process. */
+  memberExecutionPath?: string;
 }>;
 
 /**
@@ -42,6 +44,7 @@ export function bindAgentCliLaunchSpec(params: Readonly<{
       resolvedPath: params.spec.resolvedPath,
       command: params.spec.command,
       args: Object.freeze([...params.spec.args]),
+      ...(params.spec.memberExecutionPath === undefined ? {} : { memberExecutionPath: params.spec.memberExecutionPath }),
       ...(params.spec.providerExitOwnership ? { providerExitOwnership: params.spec.providerExitOwnership } : {}),
     }),
   });

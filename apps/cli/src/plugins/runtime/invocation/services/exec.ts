@@ -19,6 +19,7 @@ import type {
     ExecProcessHandleV1,
     ExecRunResultV1,
     ExecSystemToolServiceV1,
+    SystemToolLaunchGrantV1,
 } from '../../exec/privateContract';
 
 import { createJsonRpcProcessClient } from '../../exec/jsonRpc';
@@ -57,6 +58,7 @@ import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUser
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
 import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity, type HostRequesterLaunchAdmission } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveGithubCliFallback } from '@/capabilities/cliAuth/githubCliFallback';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -319,6 +321,7 @@ export async function authorizeResolvedAgentNativeExecLaunchForHost(
 
 export type ResolvedPluginExecutable = Readonly<{
     command: string;
+    githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
     args?: readonly string[];
     env?: Readonly<Record<string, string>>;
     allowedArguments?: readonly string[];
@@ -938,6 +941,7 @@ type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerba
     & Readonly<{
         /** Explicit invocation keys selected before merging the ambient environment. */
         launchEnvironmentKeys?: readonly string[];
+        githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
         release?: () => void;
     }>;
 
@@ -1076,7 +1080,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
-    const { launchEnvironmentKeys, ...resolvedLaunch } = input.launch;
+    const { launchEnvironmentKeys, githubCliFallback, ...resolvedLaunch } = input.launch;
     let released = false;
     let nativeExecutable: ResolvedPluginExecutable | undefined;
     let secretRedactionLease = input.launch.secretRedactionLease;
@@ -1114,6 +1118,9 @@ async function finalizeHostExecLaunch(input: Readonly<{
         let cwd = input.launch.cwd;
         let launcherCwd: string | undefined;
         let stdinPreamble = input.launch.stdinPreamble;
+        if (githubCliFallback?.memberExecutionPath !== undefined) {
+            environment = { ...environment, PATH: githubCliFallback.memberExecutionPath };
+        }
         if (input.projectLaunch?.status === 'ready') {
             const native = await produceHostProjectEnvironment({
                 cwd: cwd ?? '', env: environment, projectLaunch: input.projectLaunch,
@@ -1206,7 +1213,18 @@ async function finalizeHostExecLaunch(input: Readonly<{
             launcherCwd = process.cwd();
             stdinPreamble = launch.stdinPreamble;
         }
-        if (!isolated) environment = withGitIdentity(environment);
+        if (!isolated) {
+            environment = withGitIdentity(environment);
+            // Resolve host tools from the final local Project environment. A native
+            // adapter supplies its own target environment and owns tool discovery there.
+            if (githubCliFallback && githubCliFallback.memberExecutionPath === undefined
+                && requesterIdentity?.kind !== 'isolated'
+                && !(input.projectLaunch?.status === 'ready' && input.projectLaunch.nativeAdapter)) {
+                const gh = await resolveGithubCliFallback(environment, cwd ?? input.requestedCwd, sessionProcessEnvironment());
+                assertCurrent();
+                environment = { ...environment, ...gh.pathEnvironment };
+            }
+        }
         const invocation = resolveStablePluginExecInvocation({
             command, args, env: environment,
         });
@@ -1710,6 +1728,7 @@ export function createStablePluginExecService(params: Readonly<{
                         command: resolved.launch.executablePath,
                         args: Object.freeze([...(resolved.launch.args ?? [])]),
                         env: Object.freeze({ ...(resolved.launch.env ?? {}) }),
+                        ...(resolved.githubCliFallback ? { githubCliFallback: resolved.githubCliFallback } : {}),
                         ...(resolved.allowedArguments ? {
                             allowedArguments: Object.freeze([...resolved.allowedArguments]),
                         } : {}),
@@ -2066,6 +2085,7 @@ export function createStablePluginExecService(params: Readonly<{
                 ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                 env: environment,
                 launchEnvironmentKeys,
+                ...(resolved.githubCliFallback ? { githubCliFallback: resolved.githubCliFallback } : {}),
                 ...(cwd ? { cwd } : {}),
                 ...(request.stdin ? { stdin: new Uint8Array(request.stdin) } : {}),
                 ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),

@@ -13,7 +13,8 @@ export { readDeclaredAgentTitle } from '@happier-dev/agents/declaredAgentTitle';
 
 import type { CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { readJsonFileSafe } from '@/capabilities/cliAuth/shared';
+import { hasEnvironmentCredential, readJsonFileSafe } from '@/capabilities/cliAuth/shared';
+import { probeNativeLoginMetadata } from '@/capabilities/cliAuth/probeNativeLoginMetadata';
 import { resolveNativeAgentCliAuthPaths } from '@/capabilities/cliAuth/resolveNativeAgentCliAuthPaths';
 import { readAgentExecutionRunCapabilities, readAgentSessionCapabilities } from './agentContributionDefinition';
 import { resolveFirstPartyLegacyAgentConnectedAccountServiceId } from './connectedAccountPurposeCompatibility';
@@ -27,13 +28,6 @@ export type NativeAgentCliAuthStaticProbe = Readonly<{
     readPresentCredential(processEnv?: NodeJS.ProcessEnv): CliAuthStatusDraft | null;
     missingCredentialStatus(): CliAuthStatusDraft;
 }>;
-
-function hasEnvironmentCredential(environmentVariables: readonly string[], processEnv: NodeJS.ProcessEnv): boolean {
-    return environmentVariables.some((name) => {
-        const value = processEnv[name];
-        return typeof value === 'string' && value.trim().length > 0;
-    });
-}
 
 function recordHasCredentialToken(record: Record<string, unknown>, depth = 0): boolean {
     if (depth > 3) return false;
@@ -103,7 +97,13 @@ export function createNativeAgentCliAuthSpec(
             ...(cli.executable.alternativeBinaryNames ?? []),
         ],
         isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(cli),
-        ...(staticProbe
+        ...(cli.auth.nativeLoginRecord || cli.auth.githubCliFallback
+            ? { observesLocalCredentials: true as const,
+                detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs, nativeExecution }): Promise<CliAuthStatusDraft> => (
+                nativeExecution ? { state: 'unknown', reason: 'unsupported' }
+                    : await probeNativeLoginMetadata(cli.auth, processEnv, { cwd, timeoutMs })
+            ) }
+            : staticProbe
             ? {
                 detectAuthStatus: async ({ processEnv, nativeExecution }): Promise<CliAuthStatusDraft> => (
                     nativeExecution ? { state: 'unknown', reason: 'unsupported' }

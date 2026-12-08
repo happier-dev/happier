@@ -5,7 +5,8 @@ import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AgentInstallJobRegistry } from './agentInstallJobOwner';
-import { resolveMemberAgentInstallCli } from './memberResolveEffect';
+import { PluginAgentCliAuthMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
+import { buildMemberAgentCliResolutionEnvironment, resolveMemberAgentInstallCli } from './memberResolveEffect';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
 // This pipe is private to the admitted host. Declaration data already belongs to
@@ -17,6 +18,8 @@ const OperationSchema = z.discriminatedUnion('kind', [
     runtimeManagedDependencyId: z.string().nullable() }),
   z.strictObject({ kind: z.literal('resolve'), runtimeSpec: z.custom<AgentCliRuntimeDescriptor>(),
     sharedManagedToolsRoot: z.string().optional() }),
+  z.strictObject({ kind: z.literal('probeAuth'), runtimeSpec: z.custom<AgentCliRuntimeDescriptor>(),
+    auth: PluginAgentCliAuthMetadataSchema, sharedManagedToolsRoot: z.string().optional() }),
 ]);
 
 /** Entire acquisition, promotion and verification runs as the native member. */
@@ -39,10 +42,28 @@ export async function runMemberAgentInstallEffect(input: Readable, output: Writa
       const operation = OperationSchema.parse(JSON.parse(line));
       admitted = true;
       if (operation.kind === 'resolve') {
-        write({ t: 'resolved', launch: resolveMemberAgentInstallCli(operation, { ...environment }) });
+        completion = (async () => {
+          const launch = resolveMemberAgentInstallCli(operation, { ...environment });
+          if (launch && operation.runtimeSpec.usesGithubCliFallback) {
+            const { resolveGithubCliFallback } = await import('../cliAuth/githubCliFallback');
+            const memberEnv = buildMemberAgentCliResolutionEnvironment({ ...environment }, operation.sharedManagedToolsRoot);
+            const gh = await resolveGithubCliFallback(memberEnv, memberEnv.HOME);
+            write({ t: 'resolved', launch: { ...launch, memberExecutionPath: gh.pathEnvironment.PATH ?? memberEnv.PATH } });
+          } else write({ t: 'resolved', launch });
+        })();
         continue;
       }
       completion = (async () => {
+        if (operation.kind === 'probeAuth') {
+          const installed = resolveMemberAgentInstallCli(operation, { ...environment }) !== null;
+          const { probeNativeLoginMetadata } = await import('../cliAuth/probeNativeLoginMetadata');
+          const memberEnv = buildMemberAgentCliResolutionEnvironment({ ...environment }, operation.sharedManagedToolsRoot);
+          const state = installed ? (await probeNativeLoginMetadata(operation.auth, memberEnv, {
+            cwd: memberEnv.HOME, signal: controller.signal,
+          })).state : 'unknown';
+          write({ t: 'auth', installed, state });
+          return;
+        }
         const { executeAgentInstall } = await import('./executeAgentInstall');
         const result = await executeAgentInstall(operation.request, controller.signal, {
           accountId: operation.accountId, registry: operation.registry, agent: operation.registry.agents[0]!,

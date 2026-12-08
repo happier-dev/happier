@@ -67,6 +67,8 @@ export type AgentCliCommandResolutionOptions = Readonly<
 export type AgentCliRuntimeDescriptor = Readonly<
   Omit<AgentCliRuntimeSpec, 'id'> & {
     id: string;
+    /** The vendor can invoke GitHub CLI by name for native authentication. */
+    usesGithubCliFallback?: true;
   }
 >;
 

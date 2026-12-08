@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveConfiguredNativeHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 import { detectNativeAgentCliAuthStatus } from './detectNativeAgentCliAuthStatus';
@@ -39,7 +40,17 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   authEnvironmentVariables: readonly string[];
   /** An explicit refresh probes even a held signed-in fact, and records what it observes. */
   fresh?: boolean;
+  /** Launch admission needs a probe that can decide for the effective child. */
+  forLaunch?: true;
 }>): Promise<CliAuthStatus | null> {
+  if (params.forLaunch && params.authSpec === undefined) {
+    return await readCurrentCatalogHook(params.agentId, async (entry) =>
+      readHeldNativeAgentCliAuthStatus({ ...params, authSpec: await entry.getCliAuthSpec?.() ?? null })
+    ).catch(() => null);
+  }
+  if (params.authSpec?.observesLocalCredentials) {
+    return params.forLaunch ? null : await detectNativeAgentCliAuthStatus(params);
+  }
   const env = params.processEnv ?? {};
   const presentAuthVariables = params.authEnvironmentVariables.filter((name) => Boolean(env[name]?.trim())).sort();
   const slot = JSON.stringify([params.agentId, params.resolvedPath, readConfigDir(params.nativeHome, env), presentAuthVariables]);
