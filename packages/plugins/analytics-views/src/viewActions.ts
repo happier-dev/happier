@@ -1,7 +1,4 @@
-import {
-    type DatabaseStatementReadSavedQueryInputV1,
-    type SavedDatabaseQueryTrustStatusV1,
-} from '@happier-dev/database-protocol/v1';
+import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -26,7 +23,7 @@ import {
 } from './viewContract.js';
 import { readAnalyticsViewSeries } from './viewSeriesAction.js';
 import {
-    consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, readAnalyticsViewSourceDefinition, updateAnalyticsView,
+    consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
     type HostedAnalyticsViewsTransport,
 } from './viewStorage.js';
 
@@ -83,12 +80,6 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             async run(raw: JsonValue, context: ActionContext) {
                 const { artifactId, parameters, includeTrust } = AnalyticsViewReadInputV1Schema.parse(raw);
                 const view = await readAnalyticsView(context, artifactId);
-                let trustStatus: SavedDatabaseQueryTrustStatusV1 | undefined;
-                if (includeTrust) {
-                    const definition = await readAnalyticsViewSourceDefinition(context, queryReadAction, view.source.savedQuery);
-                    if (isPluginActionApprovalRequestCreated(definition)) return projectNativeJsonValueForTransport(definition);
-                    trustStatus = definition.status;
-                }
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',
                     savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
@@ -96,8 +87,9 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
                 const result = DatabaseOperationResultV1Schema.parse(output);
-                if (!result.ok && trustStatus === undefined) return projectNativeJsonValueForTransport(result);
-                if (result.ok && result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+                if (!result.ok) return projectNativeJsonValueForTransport(result);
+                if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+                const trustStatus = includeTrust ? result.provenance?.status : undefined;
                 return projectNativeJsonValueForTransport({
                     title: view.title, source: view.source, observedAtMs: context.invokedAtMs, result,
                     ...(trustStatus === undefined ? {} : { trustStatus }),

@@ -243,14 +243,14 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect.objectContaining({ kind: 'status', value: 'Draft', tone: 'warning' }),
                 expect.objectContaining({ kind: 'table', incomplete: true, data: { kind: 'value', value: { rows: expect.arrayContaining([{ c0: 'all', c1: 'R-00001' }]) } } }),
             ]) } });
-            expect(definitionRequests).toEqual(['second-viewer']);
+            expect(definitionRequests).toEqual([]);
             expect(statementRequests).toEqual([{ accountId: 'second-viewer', sessionId: undefined, input: statementRequest() }]);
             await workbench.verify(savedQuery);
             await expect(document()).resolves.toMatchObject({ root: { children: expect.arrayContaining([
                 expect.objectContaining({ kind: 'status', value: 'Verified' }),
             ]) } });
             expect(statementRequests).toHaveLength(2);
-            expect(definitionRequests).toHaveLength(2);
+            expect(definitionRequests).toEqual([]);
             expect(artifactWrites).toBe(1);
             expect(boardBoundary.updates).toHaveLength(1);
 
@@ -278,7 +278,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             await expect(resource.read(denied)).rejects.toMatchObject({ code: sourceRefusalCode });
             expect(workbench.readSecretsFor).toEqual(['second-viewer', 'second-viewer', 'agent-account']);
             expect(statementRequests).toHaveLength(4);
-            expect(definitionRequests).toEqual(['second-viewer', 'second-viewer', 'refused']);
+            expect(definitionRequests).toEqual([]);
             expect(artifactWrites).toBe(1);
             expect(boardBoundary.updates).toHaveLength(1);
 
