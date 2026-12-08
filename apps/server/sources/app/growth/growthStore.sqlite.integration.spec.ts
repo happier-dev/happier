@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedGrowthStore } from './growthStore';
 
@@ -10,6 +11,25 @@ beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-store-', initAuth: false, initEncrypt: true });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
+
+it('erases Cloud Growth placement and history with their Account and retains another Account’s site', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const otherAccount = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const site = { kind: 'site' as const, id: siteId, value: { baseUrl: 'https://example.com' } };
+    const owner = createHostedGrowthStore(account.id);
+    const other = createHostedGrowthStore(otherAccount.id);
+    for (const store of [owner, other]) {
+        await expect(store.createPlacement(siteId, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 1 });
+        await expect(store.writeSiteRows(siteId, 1, [site])).resolves.toEqual({ ok: true });
+    }
+
+    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toEqual({ status: 'deleted' });
+    await expect(owner.readPlacement(siteId)).resolves.toBeNull();
+    await expect(owner.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([]);
+    await expect(other.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([site]);
+});
+
 
 it('cuts over only after an idempotent import at the current placement revision', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
