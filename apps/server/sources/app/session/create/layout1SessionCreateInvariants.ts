@@ -90,6 +90,7 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
 
     if (!validateLayout1SessionStoredContentForMode({
         accountEncryptionMode,
+        recordAssociationKey: prepared.recordAssociationKey,
         effectiveEncryptionMode,
         ownerMetadata: prepared.ownerMetadata,
         metadata: prepared.metadata,

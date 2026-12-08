@@ -40,8 +40,10 @@ export function computeCanonicalDomainSeparatedDigest(domain: string, parts: rea
 /** Private equality commitment at a keyholding resource owner, without exposing the key. */
 export function computeCanonicalDomainSeparatedKeyedDigest(
     key: Uint8Array, domain: string, parts: readonly (string | Uint8Array)[],
+    encoding: 'base64url' | 'hex' = 'base64url',
 ): string {
-    return encodeBase64(hmac(sha256, key, encodeCanonicalLengthDelimited([domain, ...parts])), 'base64url');
+    const digest = hmac(sha256, key, encodeCanonicalLengthDelimited([domain, ...parts]));
+    return encoding === 'hex' ? bytesToHex(digest) : encodeBase64(digest, 'base64url');
 }
 
 /**

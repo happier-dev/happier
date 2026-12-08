@@ -18,6 +18,7 @@ export type { SessionAuthoringCheckoutCreationDraftV1 } from '../authoring/creat
 import { SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
+import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -94,6 +95,8 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
   agentArgs: z.optional(z.array(z.string())),
   creationKey: zMini.optional(SessionCreationKeyV1Schema),
+  /** Opaque Record association from the composing host, committed with Session birth. */
+  recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
   /** Reviewed software setup completes on the selected Machine before Agent startup. */
   machineSetupPlanInput: z.optional(SessionSpawnMachineSetupInputV1Schema),
   /** Place the Session's Agent inside one of the person's managed targets. */

@@ -11,8 +11,9 @@ import {
 } from '@happier-dev/protocol';
 
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1,
+import { buildManagedSessionBirthProofPayloadV1, buildSessionCreationCorrespondence, MANAGED_SESSION_BIRTH_HEADER_V1,
   readManagedSessionBirthProofHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionRecordAssociationKeyV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import * as installationStore from '@/daemon/identity/store';
 
 import { ApiClient } from './api';
@@ -161,6 +162,48 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       expect(mockPost).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('sends the immutable pinned-record key through both Session birth paths and retains a conflicting rejoin refusal', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
+      storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+    } })));
+    mockPost.mockImplementation(async (_url: string, _body: unknown, options: { validateStatus?: (status: number) => boolean }) => {
+      const response = { status: 409, data: { error: 'creation_conflict' } };
+      if (options.validateStatus?.(response.status)) return response;
+      throw Object.assign(new Error('Request failed with status code 409'), { isAxiosError: true, response });
+    });
+    const credentials = { token: '', encryption: null };
+    const correspondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'user', creationKey: 'record-pinned-birth' },
+      recipe: {
+        execution: { machineId: 'target-machine', directory: { kind: 'path', path: '/repo' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      },
+    });
+    const recordAssociationKey = deriveSessionRecordAssociationKeyV1({
+      accountId: 'requester-account', record: { kind: 'workflow', id: 'existing-record' },
+    });
+    const sessionCreationCorrespondence = {
+      ...correspondence,
+      recipe: { ...correspondence.recipe, recordAssociationKey },
+    };
+    const result = await commitDaemonLaunchSession({
+      api: await ApiClient.create(credentials), credentials, directory: '/repo', accountSettings: {},
+      options: { directory: '/repo', sessionCreationTag: correspondence.sessionCreationTag, sessionCreationCorrespondence },
+    }).then(result => result, (error: unknown) => error);
+    const seededResult = await getOrCreateSessionByTag({
+      credentials, tag: correspondence.sessionCreationTag, agentState: null,
+      metadata: { path: '/repo', host: 'test-host', sessionCreationCorrespondenceV1: sessionCreationCorrespondence },
+    }).then(() => null, (error: unknown) => error);
+
+    expect(mockPost.mock.calls.map(([, body]) => body.recordAssociationKey))
+      .toEqual([recordAssociationKey, recordAssociationKey]);
+    expect(result).toMatchObject({ ok: false, result: { type: 'error', errorDetail: {
+      kind: 'session_creation_correspondence_conflict', code: 'creation_conflict',
+    } } });
+    expect(seededResult).toMatchObject({ code: 'creation_conflict' });
+  });
 
   it('retains the currentness timeout at the tagged HTTP creation boundary', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {

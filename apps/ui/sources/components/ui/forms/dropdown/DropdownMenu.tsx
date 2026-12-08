@@ -191,6 +191,8 @@ export type DropdownMenuProps = Readonly<{
     testID?: string;
     header?: React.ReactNode;
     footer?: React.ReactNode | ((selection: DropdownMenuSelection) => React.ReactNode);
+    /** Domain rows before the menu actions, sharing the same scroll viewport. */
+    leadingContent?: React.ReactNode;
     /**
      * One quiet line under the rows (where an account's key stays), set on the rows' own columns: its glyph in the
      * row-glyph column, its words just before the row titles, with the rows' own inset around it.
@@ -1061,6 +1063,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                 onLayout={searchable ? onResultsLayout : undefined}
                                 style={{ paddingBottom: resultsPaddingBottom, minHeight: searchable ? resultsMinHeight : undefined }}
                             >
+                                {props.leadingContent}
                                 <SelectableMenuResults
                                     ref={resultsRef}
                                     itemSource={selectableItemSource}

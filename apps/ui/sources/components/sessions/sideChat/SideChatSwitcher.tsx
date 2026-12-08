@@ -23,6 +23,7 @@ import { t } from '@/text';
 import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 import type { SideChatTarget } from './SideChatProvider';
 import type { SideChatOpenResult } from './sideChatPresentation';
+import { useSideChatRecordHistory } from './useSideChatRecordHistory';
 
 const styles = StyleSheet.create(theme => ({
     divider: {
@@ -42,7 +43,6 @@ export type SideChatSwitcherProps = Readonly<{
     open: (target: SideChatTarget, recordRef?: CurrentUiContextRecordRef) => Promise<SideChatOpenResult>;
     recordRef?: CurrentUiContextRecordRef | null;
     recordScope?: ServerAccountScope | null;
-    recordRows?: readonly SideChatTarget[];
 }>;
 
 const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }: Readonly<{
@@ -73,11 +73,12 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
     });
 });
 
-function SwitcherGroup({ title, name, addresses, onSelect }: Readonly<{
+function SwitcherGroup({ title, name, addresses, onSelect, more }: Readonly<{
     title: string;
     name: string;
     addresses: readonly SideChatTarget[];
     onSelect: (address: SideChatTarget) => void;
+    more?: ActionListItemContent;
 }>) {
     const actions = React.useMemo(() => addresses.map(address => ({
         id: sessionAddressKey(address),
@@ -87,7 +88,7 @@ function SwitcherGroup({ title, name, addresses, onSelect }: Readonly<{
         renderItem: (action: ActionListItemContent, render: (action: ActionListItemContent) => React.ReactNode) =>
             <SwitcherRow address={address} action={action} render={render} />,
     })), [addresses, name, onSelect]);
-    return <ActionListSection title={title} actions={actions} />;
+    return <ActionListSection title={title} actions={more ? [...actions, more] : actions} />;
 }
 
 function ExistingSessionPicker({ serverId, maxHeight, onSelect, onClose }: Readonly<{
@@ -104,10 +105,28 @@ function ExistingSessionPicker({ serverId, maxHeight, onSelect, onClose }: Reado
 }
 
 /** The shell and each chat header anchor the same menu and nested pickers. */
-export function SideChatSwitcher({ active, anchorRef, onClose, onNew, open, recents, recordRef, recordRows, serverId }: SideChatSwitcherProps) {
+export function SideChatSwitcher(props: SideChatSwitcherProps) {
+    const { recordRef, recordScope } = props;
+    if (!recordRef || !recordScope || recordRef.kind === 'artifact-draft') return <SideChatSwitcherContent {...props} />;
+    return <SideChatSwitcherWithHistory {...props} scope={recordScope} record={recordRef}
+        key={JSON.stringify([recordScope.serverId, recordScope.accountId, recordRef.kind, recordRef.id])} />;
+}
+
+function SideChatSwitcherWithHistory({ scope, record, ...props }: SideChatSwitcherProps & Readonly<{
+    scope: ServerAccountScope;
+    record: CurrentUiContextRecordRef;
+}>) {
+    const history = useSideChatRecordHistory(scope, record);
+    return <SideChatSwitcherContent {...props} history={history} />;
+}
+
+function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, recents, recordRef, history, serverId }: SideChatSwitcherProps & Readonly<{
+    history?: ReturnType<typeof useSideChatRecordHistory>;
+}>) {
     const { theme } = useUnistyles();
     const color = theme.colors.text.secondary;
     const isRecordingVisible = useSessionRecordingVisibility();
+    const recordRows = history?.rows;
     const { forRecord, activeChats, recentChats } = React.useMemo(() => {
         const shown = new Set<string>();
         const admit = (rows: readonly SideChatTarget[]) => rows.filter(address => {
@@ -128,7 +147,9 @@ export function SideChatSwitcher({ active, anchorRef, onClose, onNew, open, rece
         if (result.status === 'applied') onClose();
         else Modal.alert(t('common.error'), t('sideChat.unavailable'));
     }, [onClose, open]);
-    const chooseForRecord = React.useCallback((target: SideChatTarget) => choose(target, recordRef ?? undefined), [choose, recordRef]);
+    const chooseForRecord = React.useCallback(({ serverId, sessionId }: SideChatTarget) => {
+        choose({ serverId, sessionId }, recordRef ?? undefined);
+    }, [choose, recordRef]);
     const items = React.useMemo<readonly DropdownMenuItem[]>(() => [
         ...(onNew ? [{
             id: 'new',
@@ -157,7 +178,10 @@ export function SideChatSwitcher({ active, anchorRef, onClose, onNew, open, rece
         },
     ], [choose, color, onNew, recordRef, serverId]);
     const leadingContent = <>
-        <SwitcherGroup name="record" title={t('sideChat.forThisRecord')} addresses={forRecord} onSelect={chooseForRecord} />
+        <SwitcherGroup name="record" title={t('sideChat.forThisRecord')} addresses={forRecord} onSelect={chooseForRecord}
+            more={history?.failed ? { id: 'retry', label: t('common.retry'), onPress: history.retry }
+                : history?.nextCursor ? { id: 'more', testID: 'side-chat-switcher-record-more',
+                    label: t('common.more'), disabled: history.loading, onPress: history.loadNext } : undefined} />
         <SwitcherGroup name="active" title={t('sideChat.active')} addresses={activeChats} onSelect={choose} />
         <SwitcherGroup name="recent" title={t('sideChat.recent')} addresses={recentChats} onSelect={choose} />
         {forRecord.length + activeChats.length + recentChats.length > 0 ? <View style={styles.divider} /> : null}

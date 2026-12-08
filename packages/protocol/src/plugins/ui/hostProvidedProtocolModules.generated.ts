@@ -2870,6 +2870,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1': () => import('../../sessions/listFilter/sessionListFilterV1.js'),
     '@happier-dev/protocol/sessions/listing/cursor': () => import('../../sessions/listing/cursor.js'),
     '@happier-dev/protocol/sessions/listing/query': () => import('../../sessions/listing/query.js'),
+    '@happier-dev/protocol/sessions/listing/recordHistory': () => import('../../sessions/listing/recordHistory.js'),
     '@happier-dev/protocol/sessions/listing/response': () => import('../../sessions/listing/response.js'),
     '@happier-dev/protocol/sessions/media/imageMarksV1': () => import('../../sessions/media/imageMarksV1.js'),
     '@happier-dev/protocol/sessions/media/imageReferenceV1': () => import('../../sessions/media/imageReferenceV1.js'),

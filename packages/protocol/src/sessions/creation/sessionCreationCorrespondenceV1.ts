@@ -32,6 +32,7 @@ import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1
 import { WorkspaceManifestSchema } from '../../workspaces/manifestSchema.js';
 import { WorkspaceContentPolicyV1Schema } from '../control/handoff/workspaceSyncSchemas.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
+import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 
 /** Exact materialized copy endpoints; Session metadata already owns this private origin. */
 export const SessionProjectFilesOriginV1Schema = lazyZodSchema(() => z.strictObject({
@@ -118,6 +119,7 @@ export function buildManagedSessionBirthProofPayloadV1(input: Readonly<{
 
 const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   ...AgentSessionToolPolicyShapeV1,
+  recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
   execution: z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1)),
     directory: SessionDirectoryIntentV1Schema,

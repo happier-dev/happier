@@ -9,6 +9,7 @@ import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCo
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -1334,6 +1335,37 @@ export async function readSessionDetail(input: SessionDetailInput & Readonly<{ s
 }
 export function registerSessionListingRoutes(app: Fastify) {
     registerSessionFilteredListingRoute(app);
+
+    app.post(SESSION_RECORD_HISTORY_PATH_V1, {
+        preHandler: app.authenticate,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'sessions.list') },
+        schema: {
+            body: SessionRecordHistoryRequestV1Schema,
+            response: { 200: SessionRecordHistoryResponseV1Schema },
+        },
+    }, async (request, reply) => {
+        const { associationKey, cursor, limit } = request.body;
+        const cursorDate = cursor ? new Date(cursor.createdAt) : undefined;
+        // Exact owner scope and record key, served by the Session history index.
+        const rows = await inReadSnapshot(tx => tx.session.findMany({
+            where: {
+                accountId: request.userId,
+                recordAssociationKey: associationKey,
+                ...(cursor && cursorDate ? { OR: [
+                    { createdAt: { lt: cursorDate } },
+                    { createdAt: cursorDate, id: { lt: cursor.sessionId } },
+                ] } : {}),
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, createdAt: true },
+            take: limit + 1,
+        }), { singleStatementRead: true });
+        const sessions = rows.slice(0, limit).map(row => ({ sessionId: row.id, createdAt: row.createdAt.getTime() }));
+        return reply.header('Cache-Control', 'no-store').send({
+            sessions,
+            nextCursor: rows.length > limit ? sessions.at(-1)! : null,
+        });
+    });
 
     app.get('/v2/sessions/metadata-upgrades', {
         preHandler: app.authenticate,

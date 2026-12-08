@@ -85,6 +85,13 @@ export function isArtifactWakeAwaitingClassifiedFeed(
  */
 export type HomeAccountChangeEvent = Readonly<{
     serverId: string;
+    sessionRecordHistory?: Readonly<{
+        accountId: string;
+        change: Readonly<
+            | { kind: 'created'; associationKey: string; sessionId: string; createdAt: number }
+            | { kind: 'deleted'; sessionId: string }
+        >;
+    }>;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     /**
@@ -337,6 +344,7 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     reconnect?: HomeAccountReconnectClass;
     artifactKinds?: readonly string[];
     projectAccountRows?: true;
+    sessionRecordHistory?: true;
 }>>();
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
@@ -500,6 +508,8 @@ export function subscribeHomeAccountChange(
         artifactKinds?: readonly string[];
         /** This reader consumes personal Project row changes. */
         projectAccountRows?: true;
+        /** The mounted reader consumes bodyless Session birth and deletion facts. */
+        sessionRecordHistory?: true;
         /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
         reconnect?: HomeAccountReconnectClass;
     }>,
@@ -512,6 +522,7 @@ export function subscribeHomeAccountChange(
         ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),
         ...(options?.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
         ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
+        ...(options?.sessionRecordHistory ? { sessionRecordHistory: true as const } : {}),
     };
     homeAccountChangeObservers.set(observer, subscription);
     if (subscription.serverIds.length > 0) {
@@ -532,6 +543,22 @@ export function publishHomeAccountChange(
     details?: HomeAccountChangeDetails,
 ): void {
     publishHomeAccountChangeForRouting(serverId, entityIds, details);
+}
+
+/** Project existing owner socket rows to their live record-history readers. */
+export function publishSessionRecordHistorySocketUpdate(serverId: string, accountId: string, body: UpdateBody): void {
+    const change = body.t === 'new-session' && body.recordAssociationKey !== undefined
+        ? { kind: 'created' as const, associationKey: body.recordAssociationKey, sessionId: body.id, createdAt: body.createdAt }
+        : body.t === 'delete-session' ? { kind: 'deleted' as const, sessionId: body.sid } : null;
+    if (!change) return;
+    for (const [observer, { serverIds, sessionRecordHistory }] of homeAccountChangeObservers) {
+        if (!sessionRecordHistory || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
+        try {
+            observer({ serverId, source: 'socket', sessionRecordHistory: { accountId, change } });
+        } catch (error) {
+            log.log(`[home-account-change] Record Session history observer failed reason=${error instanceof Error ? error.name : typeof error}`);
+        }
+    }
 }
 
 export type HomeAccountChangeWake = Extract<UpdateBody, { t: 'account-change' | 'account-settings-changed' }>;

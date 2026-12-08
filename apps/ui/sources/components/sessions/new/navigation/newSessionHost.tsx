@@ -43,6 +43,7 @@ export type NewSessionEmbeddedHost = Readonly<{
     /** A contextual embed's Home, independent of the Account's globally selected Home. */
     targetServerId?: string;
     /** Captured by the shell before this Side Chat's first submitted turn. */
+    resolveRecordAssociationKey?: (scope: ServerAccountScope, signal: AbortSignal) => Promise<string>;
     sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
     /** Merges into the host's params; `undefined` clears a key, as `router.setParams` does. */
     setParams: (patch: Readonly<Record<string, unknown>>) => void;

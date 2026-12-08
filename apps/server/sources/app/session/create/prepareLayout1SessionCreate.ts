@@ -2,6 +2,7 @@ import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/session
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import * as z from 'zod/mini';
+import { SESSION_RECORD_ASSOCIATION_CONFLICT, sessionRecordAssociationKeyMatchesAccountModeV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy, resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -56,6 +57,7 @@ export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "encryption-mode-not-allowed"; code: EncryptionPolicyRejectionCode }>
     | Readonly<{ reason: "privacy-upgrade-required" }>
     | Readonly<{ reason: "session-content-root-upgrade-pending" }>
+    | Readonly<{ reason: typeof SESSION_RECORD_ASSOCIATION_CONFLICT }>
     | Readonly<{ reason: "invalid-organization-placement" }>
     | Readonly<{ reason: "session-initial-trigger-invalid"; code: "invalid_input" | "target_unavailable" | "feature_disabled" }>
     | Readonly<{
@@ -80,6 +82,7 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
     manager?: SessionManagerV1;
     accountId: string;
     tag: string;
+    recordAssociationKey?: string;
     /** Shared metadata as stored: canonical JSON for plain, ciphertext for E2EE. */
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
@@ -110,6 +113,7 @@ export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 
     manager?: SessionManagerV1;
     accountId: string;
     tag: string;
+    recordAssociationKey?: string;
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
     initialProjectKey?: string | null;
@@ -179,12 +183,15 @@ function isCanonicalPlainSharedMetadata(metadata: string): boolean {
  */
 export function validateLayout1SessionStoredContentForMode(params: Readonly<{
     accountEncryptionMode: AccountEncryptionMode;
+    recordAssociationKey?: string;
     effectiveEncryptionMode: "e2ee" | "plain";
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
     metadata: string;
     agentState: string | null;
     usageTimingV1?: UsageSessionTimingV1;
 }>): boolean {
+    if (params.recordAssociationKey !== undefined
+        && !sessionRecordAssociationKeyMatchesAccountModeV1(params.recordAssociationKey, params.accountEncryptionMode)) return false;
     if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
         accountMode: params.accountEncryptionMode,
         envelope: params.ownerMetadata,
@@ -265,6 +272,7 @@ export function prepareLayout1SessionCreate(
 
     if (!validateLayout1SessionStoredContentForMode({
         accountEncryptionMode: request.accountEncryptionMode,
+        recordAssociationKey: request.recordAssociationKey,
         effectiveEncryptionMode,
         ownerMetadata: request.ownerMetadata,
         metadata: request.metadata,
@@ -295,6 +303,7 @@ export function prepareLayout1SessionCreate(
             ...(manager.data ? { manager: manager.data } : {}),
             accountId: request.accountId,
             tag: request.tag,
+            ...(request.recordAssociationKey === undefined ? {} : { recordAssociationKey: request.recordAssociationKey }),
             metadata: request.metadata,
             ownerMetadata: request.ownerMetadata,
             initialProjectKey: request.initialProjectKey,

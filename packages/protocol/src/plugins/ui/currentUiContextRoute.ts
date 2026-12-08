@@ -1,10 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-export const SideChatRecordRefV1Schema = lazyZodSchema(() => {
-  const identifier = z.string().check(z.trim(), z.minLength(1));
-  return z.strictObject({ kind: identifier, id: identifier });
-});
+import { SessionRecordRefV1Schema } from '../../sessions/listing/recordHistory.js';
+
+export const SideChatRecordRefV1Schema = SessionRecordRefV1Schema;
 
 /** Private Session owner routing data containing only the renderer and optional record address. */
 export const SideChatCurrentUiRouteV1Schema = lazyZodSchema(() => {

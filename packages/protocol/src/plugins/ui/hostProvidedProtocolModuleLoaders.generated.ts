@@ -2869,6 +2869,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1': () => require('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1'),
     '@happier-dev/protocol/sessions/listing/cursor': () => require('@happier-dev/protocol/sessions/listing/cursor'),
     '@happier-dev/protocol/sessions/listing/query': () => require('@happier-dev/protocol/sessions/listing/query'),
+    '@happier-dev/protocol/sessions/listing/recordHistory': () => require('@happier-dev/protocol/sessions/listing/recordHistory'),
     '@happier-dev/protocol/sessions/listing/response': () => require('@happier-dev/protocol/sessions/listing/response'),
     '@happier-dev/protocol/sessions/media/imageMarksV1': () => require('@happier-dev/protocol/sessions/media/imageMarksV1'),
     '@happier-dev/protocol/sessions/media/imageReferenceV1': () => require('@happier-dev/protocol/sessions/media/imageReferenceV1'),

@@ -780,6 +780,7 @@ export class ApiClient {
             ? { launchProfileId: creationMetadata.profileId } : {}),
           body: {
             tag: opts.tag,
+            ...(recipe?.recordAssociationKey === undefined ? {} : { recordAssociationKey: recipe.recordAssociationKey }),
             ...pickSessionCreateOriginFields(opts),
             ...(managedCreation ? { managedCreation } : {}),
             ...(opts.manager !== undefined ? { manager: opts.manager } : {}),

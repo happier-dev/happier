@@ -31,6 +31,7 @@ export type SessionSpawnNewInputV2 = {
     agentTarget: ActionDtoShape_b219889d3bedadb8;
     agentArgs?: string[] | undefined;
     creationKey?: (string) | undefined;
+    recordAssociationKey?: string | undefined;
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;
     managedTargetPlacement?: ActionDtoShape_5a5dd6576c3edfe7;
     isolationOverride?: 'directly' | undefined;
@@ -148,6 +149,7 @@ export type SessionServerStartSpawnDraftV1 = {
     memoryEnabled?: boolean | undefined;
     teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
     promptStack?: ActionDtoShape_455403265fc74056;
+    recordAssociationKey?: string | undefined;
     managedCreation?: ActionDtoShape_abab25127a501f0b;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;

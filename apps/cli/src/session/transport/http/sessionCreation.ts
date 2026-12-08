@@ -26,7 +26,9 @@ import { encodeBase64 } from '@/api/encryption';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import type { SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
+import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, readSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -88,6 +90,9 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
   const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
+      throw new SessionCreationCorrespondenceConflictError();
+    }
     if (hasTeamCredentialBindings) {
       const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
       if (rejection) throw rejection;
@@ -242,10 +247,12 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   if (params.shouldCommit && !params.shouldCommit()) {
     throw new Error('Session creation commit precondition failed');
   }
+  const recordAssociationKey = readSessionCreationCorrespondence(params.metadata)?.recipe.recordAssociationKey;
   const body = {
     ...pickSessionCreateOriginFields(params),
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     tag: params.tag,
+    ...(recordAssociationKey === undefined ? {} : { recordAssociationKey }),
     ...metadataEnvelopeFields,
     dataEncryptionKey: dataEncryptionKeyPayload,
     ...(params.currentStorageState ? {

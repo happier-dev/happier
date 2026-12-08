@@ -116,6 +116,7 @@ export async function publishSessionCreationInTx(
                 randomKeyNaked(12),
                 projection,
                 viewer,
+                session.recordAssociationKey,
             ),
             recipientFilter: { type: "user-scoped-only" },
         });

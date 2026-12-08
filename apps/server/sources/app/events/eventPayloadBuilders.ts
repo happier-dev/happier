@@ -143,7 +143,7 @@ export function buildNewSessionUpdate(session: {
     ownerMetadata?: SessionOwnerMetadataEnvelopeV1;
     agentState: string | null;
     agentStateVersion: number;
-}>, viewer?: SessionViewerProjectionV1): UpdatePayload {
+}>, viewer?: SessionViewerProjectionV1, ownerRecordAssociationKey?: string | null): UpdatePayload {
     const projected = metadataProjection ?? session;
     return {
         id: updateId,
@@ -151,6 +151,7 @@ export function buildNewSessionUpdate(session: {
         body: {
             t: 'new-session',
             id: session.id,
+            ...(ownerRecordAssociationKey == null ? {} : { recordAssociationKey: ownerRecordAssociationKey }),
             // Compatibility: some clients use `sid` for sessionId.
             sid: session.id,
             ...(viewer ? { viewer } : {}),

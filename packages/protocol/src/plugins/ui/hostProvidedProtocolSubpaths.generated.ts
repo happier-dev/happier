@@ -2868,6 +2868,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1',
     '@happier-dev/protocol/sessions/listing/cursor',
     '@happier-dev/protocol/sessions/listing/query',
+    '@happier-dev/protocol/sessions/listing/recordHistory',
     '@happier-dev/protocol/sessions/listing/response',
     '@happier-dev/protocol/sessions/media/imageMarksV1',
     '@happier-dev/protocol/sessions/media/imageReferenceV1',

@@ -1221,6 +1221,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           },
           organization: normalizedPlacement,
           agentTarget,
+          ...(input.recordAssociationKey === undefined ? {} : { recordAssociationKey: input.recordAssociationKey }),
           modelSelection: resolvedModelSelection ?? null,
           profileId: profileId ?? null,
           ...(identity !== undefined ? { identity } : {}),

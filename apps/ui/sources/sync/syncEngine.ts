@@ -36,6 +36,7 @@ import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments
 import {
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
+    publishSessionRecordHistorySocketUpdate,
     readHomeAccountReadRevision,
     subscribeHomeAccountChange,
     subscribeHomeCredentialChange,
@@ -15451,6 +15452,9 @@ class Sync {
         const sourceServerId = context.serverId;
         const shouldContinue = context.shouldContinue;
         const parsedUpdate = context.parsedUpdate ?? parseUpdateContainer(update);
+        if (!this.embedSessionScope && !context.sessionId && parsedUpdate && this.serverID && shouldContinue()) {
+            publishSessionRecordHistorySocketUpdate(sourceServerId, this.serverID, parsedUpdate.body);
+        }
         if (!this.embedSessionScope && !context.sessionId && shouldContinue()
             && parsedUpdate && socketRequiresSessionMetadataUpgradeDiscovery(parsedUpdate.body)) {
             this.metadataUpgradeDiscovery.invalidate();

@@ -1885,6 +1885,8 @@ model AccountLiveActivityTarget {
 //
 
 model Session {
+    /// Immutable opaque record association established by the Session birth.
+    recordAssociationKey String?
     /// Immutable managed-resource birth relationship; contains ids only, independent of today's controller.
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
@@ -2029,6 +2031,7 @@ model Session {
 
     @@unique([accountId, tag])
     @@unique([accountId, externalIdentityTag])
+    @@index([accountId, recordAssociationKey, createdAt, id], map: "Session_account_record_association_idx")
     @@index([accountId, managedCreationId], map: "Session_account_managed_creation_idx")
     @@index([createdByApiTokenId])
     @@index([accountId, updatedAt(sort: Desc)])

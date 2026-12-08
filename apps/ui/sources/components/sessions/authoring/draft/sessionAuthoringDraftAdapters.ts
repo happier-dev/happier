@@ -1345,6 +1345,7 @@ export function applyWorkflowSelectionToServerStartSpawnDraftV1(params: Readonly
 type SessionSpawnNewInputFromAuthoringParams = Readonly<
     SessionServerStartSpawnDraftFromAuthoringParams & {
         creationKey: string;
+        recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
         initialMessage?: string | null;
         initialStructuredInput?: RawIngressStructuredInputV1 | null;
         initialReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'] | null;
@@ -1368,6 +1369,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
         : null;
     return {
         creationKey,
+        ...(params.recordAssociationKey === undefined ? {} : { recordAssociationKey: params.recordAssociationKey }),
         ...(normalizedInitialMessage || structuredInput?.composerAttachments?.length || params.initialReviewComments
             ? { initialInput: {
                 ...(normalizedInitialMessage ? { text: normalizedInitialMessage } : {}),

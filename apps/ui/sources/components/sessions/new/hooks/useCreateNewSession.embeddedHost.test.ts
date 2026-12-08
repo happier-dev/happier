@@ -233,6 +233,30 @@ const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessi
 await prepareSessionDraftPersistenceStorage();
 
 describe('useCreateNewSession (embedded new chat)', () => {
+  it('keeps a pinned record attached to the ordinary spawn request', async () => {
+    const { useCreateNewSession, storageState } = await setupHarness();
+    const params = createRetryParams(storageState.settings, { directoryKind: 'managed' });
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+    const recordAssociationKey = deriveSessionRecordAssociationKeyV1({
+      accountId: 'account-a', record: { kind: 'workflow', id: 'opaque-record-id' },
+    });
+    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
+      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    }));
+    const host = {
+      ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }),
+      resolveRecordAssociationKey: async () => recordAssociationKey,
+      executeSpawnAction,
+    };
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(SessionSpawnNewInputV2Schema.parse(executeSpawnAction.mock.calls[0]?.[0])).toMatchObject({ recordAssociationKey });
+    await hook.unmount();
+  });
+
   it('keeps a CLI setup failure informational when the host presents the chat in place', async () => {
     const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, { directoryKind: 'managed' });

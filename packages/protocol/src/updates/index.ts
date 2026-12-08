@@ -47,6 +47,7 @@ import { SessionMessageObservationFactsV1Schema } from '../sessions/messages/ses
 import { SessionUpdateBodySchema } from './sessionUpdate.js';
 import { ApiTokenEmbedConfigChangedV1Schema } from '../embed/embedConfigV1.js';
 import { PluginWebhookHeartbeatReceiptEphemeralV1Schema } from '../plugins/webhooks/endpointV1.js';
+import { SessionRecordAssociationKeyV1Schema } from '../sessions/listing/recordHistory.js';
 
 const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0)));
 
@@ -100,6 +101,7 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.looseObject({
     t: z.literal('new-session'),
     id: z.string(),
+    recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
     botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
     projectKey: z.optional(z.nullable(z.string())),
     viewer: z.optional(SessionViewerProjectionV1Schema),

@@ -1032,6 +1032,9 @@ export function useCreateNewSession(params: Readonly<{
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
                                 displayText: opts.inputTextOverride ?? '' },
                             creationKey: buildManualSessionCreationKey(acquisition.requestId),
+                            ...(embeddedHost?.resolveRecordAssociationKey ? {
+                                recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(scope, cancellation.signal),
+                            } : {}),
                             permissionMode: parsePermissionIntentAlias(submitted.permissionMode) ?? 'default',
                             configurationUpdatedAtMs: submitted.authoringDraft.permissionModeUpdatedAt ?? nowServerMs(),
                             initialMessage: opts.initialMessage === 'skip' ? null : opts.inputTextOverride,
@@ -2035,6 +2038,9 @@ export function useCreateNewSession(params: Readonly<{
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
+                        ...(embeddedHost?.resolveRecordAssociationKey ? {
+                            recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),
+                        } : {}),
                         permissionMode: spawnPermissionMode,
                         configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,
                         initialMessage: initialMessageText || null,

@@ -1,0 +1,155 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+
+import {
+    deriveSessionRecordAssociationKeyV1,
+    SESSION_RECORD_HISTORY_PATH_V1,
+    SessionRecordHistoryRequestV1Schema,
+} from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { getHomeAccountChangeDemandedServerIds, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
+import { SideChatSwitcher } from './SideChatSwitcher';
+
+vi.mock('react-native', async () => {
+    const { createRequire } = await import('node:module');
+    const load = createRequire(process.cwd() + '/package.json');
+    return load(load.resolve('react-native-web'));
+});
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+vi.mock('@/utils/web/reactDomCjs', async () => {
+    const dom = await import('react-dom');
+    return { requireReactDOM: () => dom };
+});
+vi.mock('react-native-keyboard-controller', () => ({
+    KeyboardAvoidingView: (props: React.PropsWithChildren<Record<string, unknown>>) => React.createElement('div', props),
+}));
+
+it('loads only visible record history, retires an old page and applies exact row pushes without refetching', async () => {
+    const accountId = 'side-chat-record-account';
+    const firstRecord = { kind: 'workflow', id: 'first-record' };
+    const nextRecord = { kind: 'workflow', id: 'next-record' };
+    const first = { sessionId: 'session-first-record', createdAt: 123 };
+    const next = { sessionId: 'session-next-record', createdAt: 321 };
+    const firstPageKey = deriveSessionRecordAssociationKeyV1({ accountId, record: firstRecord });
+    const nextPageKey = deriveSessionRecordAssociationKeyV1({ accountId, record: nextRecord });
+    let finishOldPage: ((response: Response) => void) | undefined;
+    let socketCount = 0;
+    let rpcCount = 0;
+    const sockets = installDisconnectedServerSocketBoundary(socket => {
+        socketCount++;
+        socket.onAnyOutgoing(event => {
+            if (event === SOCKET_RPC_EVENTS.CALL) rpcCount++;
+        });
+    });
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const homes = await serveAccountHomes({
+        homes: [
+            { key: 'record', serverUrl: 'https://side-chat-record-history.test', accountId },
+            { key: 'focused', serverUrl: 'https://side-chat-focused.test', accountId: 'side-chat-focused-account' },
+        ],
+        route(request) {
+            if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return undefined;
+            const input = SessionRecordHistoryRequestV1Schema.parse(request.body);
+            if (input.associationKey === nextPageKey) return Response.json({ sessions: [next], nextCursor: null });
+            if (input.associationKey !== firstPageKey) return Response.json({ sessions: [], nextCursor: null });
+            if (input.cursor) return new Promise<Response>(resolve => { finishOldPage = resolve; });
+            return Response.json({ sessions: [first], nextCursor: first });
+        },
+    });
+    const home = homes.homes.record!.id;
+    const initialDemand = getHomeAccountChangeDemandedServerIds();
+    const initialSocketCount = socketCount;
+    const initialRpcCount = rpcCount;
+    const recordScope = { serverId: home, accountId };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const close = vi.fn();
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
+    });
+    function Harness({ record, visible = true }: Readonly<{ record?: typeof firstRecord; visible?: boolean }>) {
+        const anchorRef = React.useRef<HTMLButtonElement>(null);
+        return <>
+            <button ref={anchorRef}>Switcher</button>
+            {visible ? <SideChatSwitcher anchorRef={anchorRef} active={[]} recents={[]} serverId={home} open={open} onClose={close}
+                recordScope={recordScope} recordRef={record} /> : null}
+        </>;
+    }
+    const testNode = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+    const historyRow = (id: string) => testNode('side-chat-switcher-record-' + id);
+    const historyRequests = () => homes.httpRequests.filter(request => request.path === SESSION_RECORD_HISTORY_PATH_V1);
+    try {
+        expect(initialDemand).not.toContain(home);
+        await act(async () => root.render(<Harness record={firstRecord} visible={false} />));
+        expect(historyRequests()).toHaveLength(0);
+        expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
+        await act(async () => root.render(<Harness />));
+        await vi.waitFor(() => expect(testNode('side-chat-switcher-open-session')).not.toBeNull());
+        expect(historyRequests()).toHaveLength(0);
+        expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
+
+        await act(async () => root.render(<Harness record={firstRecord} />));
+        await vi.waitFor(() => expect(historyRow(first.sessionId)).not.toBeNull());
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(home);
+        expect(historyRequests()).toHaveLength(1);
+        await act(async () => testNode('side-chat-switcher-record-more')?.click());
+        await vi.waitFor(() => expect(historyRequests()).toHaveLength(2));
+        expect(historyRequests()[1]?.body).toMatchObject({ cursor: first });
+
+        await act(async () => root.render(<Harness record={nextRecord} />));
+        expect(historyRow(first.sessionId)).toBeNull();
+        await vi.waitFor(() => expect(historyRow(next.sessionId)).not.toBeNull());
+        expect(historyRequests()[1]?.signal?.aborted).toBe(true);
+        await act(async () => finishOldPage?.(Response.json({ sessions: [first], nextCursor: null })));
+        expect(historyRow(first.sessionId)).toBeNull();
+        expect(historyRequests()).toHaveLength(3);
+        expect(historyRequests().every(request => request.home === 'record' && request.accountId === accountId)).toBe(true);
+
+        const pushedSession = {
+            t: 'new-session', id: 'pushed-session', createdAt: 456, updatedAt: 456,
+            recordAssociationKey: nextPageKey, seq: 0, metadata: '{}', metadataVersion: 0,
+            agentState: null, agentStateVersion: 0, dataEncryptionKey: null, active: false, activeAt: 0,
+        } as const;
+        await act(async () => {
+            publishSessionRecordHistorySocketUpdate(home, 'another-account', { ...pushedSession, id: 'foreign-account' });
+            publishSessionRecordHistorySocketUpdate('another-home', accountId, { ...pushedSession, id: 'foreign-home' });
+            publishSessionRecordHistorySocketUpdate(home, accountId, {
+                ...pushedSession, id: 'foreign-record', recordAssociationKey: firstPageKey,
+            });
+            publishSessionRecordHistorySocketUpdate(home, accountId, pushedSession);
+        });
+        expect(historyRow('foreign-account')).toBeNull();
+        expect(historyRow('foreign-home')).toBeNull();
+        expect(historyRow('foreign-record')).toBeNull();
+        expect(historyRow(pushedSession.id)).not.toBeNull();
+        expect(historyRow(next.sessionId)).not.toBeNull();
+        expect(historyRequests()).toHaveLength(3);
+
+        await act(async () => historyRow(next.sessionId)?.click());
+        expect(open.mock.calls).toEqual([[{ serverId: home, sessionId: next.sessionId }, nextRecord]]);
+        expect(close).toHaveBeenCalledOnce();
+        await act(async () => root.render(<Harness record={nextRecord} visible={false} />));
+        expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
+        expect(socketCount).toBe(initialSocketCount);
+        expect(rpcCount).toBe(initialRpcCount);
+        const sessionPaths = homes.httpRequests
+            .filter(request => request.home === 'record' && /^\/v[12]\/sessions(?:\/|$)/.test(request.path))
+            .map(request => request.path);
+        expect(sessionPaths).toEqual(Array(3).fill(SESSION_RECORD_HISTORY_PATH_V1));
+    } finally {
+        finishOldPage?.(Response.json({ sessions: [], nextCursor: null }));
+        await act(async () => root.unmount());
+        measure.mockRestore();
+        await homes.dispose();
+        sockets.dispose();
+        container.remove();
+    }
+});

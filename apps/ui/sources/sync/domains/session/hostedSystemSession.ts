@@ -1,5 +1,6 @@
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
     materializeSessionInitialAccessCreateFields, resolveVerifiedSessionRecipientContentPublicKey,
@@ -38,6 +39,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
     accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
     tag: string;
+    recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
     metadata: Readonly<Record<string, unknown>>;
     organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'];
     initialAccess?: SessionSpawnNewInputV2['initialAccess'];
@@ -92,6 +94,7 @@ export type HostedSystemSessionEnsureResult = Readonly<{
 
 type HostedSystemSessionCreateBody = Readonly<{
     tag: string;
+    recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
     organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'];
     initialAccess?: SessionInitialAccessMaterializedV1;
     primaryTeamId?: SessionSpawnNewInputV2['primaryTeamId'];
@@ -135,6 +138,7 @@ async function buildCreateBody(
     // Birth authors no AgentState; null on the storage wire is known empty here.
     const usageTimingV1 = projectUsageSessionTimingV1({ metadata, agentState: {} });
     const buildAccess = async (sessionDataKey: Uint8Array | null) => ({
+        ...(input.recordAssociationKey === undefined ? {} : { recordAssociationKey: input.recordAssociationKey }),
         ...(input.organizationPlacement === undefined ? {} : { organizationPlacement: input.organizationPlacement }),
         ...(input.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: input.teamCredentialBindings }),
         ...(input.manager === undefined ? {} : { manager: input.manager }),
@@ -269,6 +273,12 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
         && Reflect.get(responsePayload, 'error') === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
         throw new HappyError('Selected Machine needs the current content key', true, {
             status: 409, kind: 'config', code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE,
+        });
+    }
+    if (response.status === 409 && responsePayload && typeof responsePayload === 'object'
+        && Reflect.get(responsePayload, 'error') === SESSION_RECORD_ASSOCIATION_CONFLICT) {
+        throw new HappyError('Session creation correspondence conflicts', false, {
+            status: response.status, kind: 'server', code: SESSION_RECORD_ASSOCIATION_CONFLICT,
         });
     }
     if (!response.ok) throw new Error(`Session create/load failed (${response.status})`);

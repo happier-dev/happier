@@ -4,6 +4,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
+import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { parseProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
@@ -163,6 +164,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
 
         function sendSessionCreateRejection(rejection: Layout1SessionCreateRejection) {
             switch (rejection.reason) {
+                case SESSION_RECORD_ASSOCIATION_CONFLICT:
+                    return reply.code(409).send({ error: rejection.reason });
                 case "session-manager-invalid":
                     return reply.code(rejection.result.error === "manager_cycle" ? 400
                         : rejection.result.error === "manager_cas_conflict" ? 409 : 403).send(rejection.result);
@@ -283,6 +286,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 tag,
                 metadata,
                 ownerMetadata: layoutOneRequest.ownerMetadata,
+                recordAssociationKey: layoutOneRequest.recordAssociationKey,
                 initialProjectKey: readSessionBirthProjectHeaderV1(request.headers[SESSION_BIRTH_PROJECT_HEADER_V1]),
                 displayProjectionV1: layoutOneRequest.displayProjectionV1,
                 agentState: agentState ?? null,

@@ -12,6 +12,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveSessionRecordAssociationKey } from '@/sync/domains/session/listing/recordHistory';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 
@@ -37,6 +38,10 @@ export function SideChatDraft(props: Readonly<{
     }, [onCreated, scope.serverId]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...embedded, createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: true, sideChatUiRouteV1: route,
+        ...(route.recordPin && route.recordPin.kind !== 'artifact-draft' ? {
+            resolveRecordAssociationKey: (targetScope, signal) =>
+                resolveSessionRecordAssociationKey({ scope: targetScope, record: route.recordPin!, signal }),
+        } : {}),
     }), [embedded, handoff, route]);
 
     return <View style={styles.root} testID="side-chat-new">

@@ -2,6 +2,7 @@ import { ExternalSessionSourceDatesV1Schema } from '@happier-dev/protocol/sessio
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { UsageSessionTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { z } from 'zod/mini';
+import { SessionRecordAssociationKeyV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionOwnerMetadataEnvelopeV1Schema, SessionDisplayProjectionV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -31,6 +32,7 @@ export const SessionCreateRequestSchema = z.union([z.strictObject({
     tag: z.string(),
     usageTimingV1: z.optional(UsageSessionTimingV1Schema),
     metadataLayoutVersion: z.literal(SESSION_METADATA_LAYOUT_VERSION_V1),
+    recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
     sharedMetadata: z.strictObject({ ciphertext: z.string().check(z.minLength(1)) }),
     ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
     displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),

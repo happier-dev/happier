@@ -2,7 +2,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
-import { getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, type HomeAccountChangeEvent } from './homeAccountChange';
+import { getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, publishSessionRecordHistorySocketUpdate, type HomeAccountChangeEvent } from './homeAccountChange';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
@@ -1643,6 +1643,11 @@ async function connectManagedServer(
                         }
                         return;
                     }
+                    if (impact === 'machines' && !entry.snapshotDemanded) return;
+                    const update = parsedAccountUpdate ?? UpdateContainerSchema.safeParse(raw);
+                    if (ingressAccountId && update.success) {
+                        publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
+                    }
                     if (impact === 'snapshot' || impact === 'archive') {
                         if (entry.snapshotDemanded && accountEvent?.changeKinds?.includes('session')) {
                             const retainedRows = storage.getState().sessionListRowsByServerId[entry.id];
@@ -1653,7 +1658,6 @@ async function connectManagedServer(
                                 });
                             }
                         }
-                        const update = parsedAccountUpdate ?? UpdateContainerSchema.safeParse(raw);
                         if (update.success && update.data.body.t === 'update-session' && update.data.body.metadataDocument === 'omitted') {
                             const sessionId = update.data.body.id;
                             const knownRow = storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId];
@@ -1685,7 +1689,6 @@ async function connectManagedServer(
                     }
                     if (!entry.snapshotDemanded) return;
                     if (impact === 'snapshot') {
-                        const update = parsedAccountUpdate ?? UpdateContainerSchema.safeParse(raw);
                         if (update.success && update.data.body.t === 'pending-changed') {
                             const body = update.data.body;
                             const session = storage.getState().sessions[body.sid];
@@ -1719,7 +1722,6 @@ async function connectManagedServer(
                         }
                     }
                     if (impact === 'delete' || impact === 'archive') {
-                        const update = UpdateContainerSchema.safeParse(raw);
                         if (update.success && (update.data.body.t === 'delete-session'
                             || update.data.body.t === 'session-share-revoked')) {
                             // The shared retirement owner removes every membership for
@@ -1755,8 +1757,7 @@ async function connectManagedServer(
                             }
                         }
                     }
-                    const machineUpdate = impact === 'machines' ? UpdateContainerSchema.safeParse(raw) : null;
-                    const body = machineUpdate?.success ? machineUpdate.data.body : null;
+                    const body = impact === 'machines' && update.success ? update.data.body : null;
                     const machineIds = body?.t === 'account-change' ? accountEvent?.entityIds ?? null
                         : body?.t === 'new-machine' || body?.t === 'update-machine' ? [body.machineId] : null;
                     queueRefresh(entry, 'socket', impact === 'machines' ? 'machines' : 'refresh', machineIds);

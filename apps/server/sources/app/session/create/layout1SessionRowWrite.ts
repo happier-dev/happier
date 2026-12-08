@@ -286,6 +286,7 @@ export async function insertLayout1SessionRowInTx(
             projectKeyNone: projectKey === null,
             metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
             ownerMetadata: JSON.stringify(prepared.ownerMetadata),
+            ...(prepared.recordAssociationKey === undefined ? {} : { recordAssociationKey: prepared.recordAssociationKey }),
             displayProjectionV1: display?.ok ? JSON.stringify(display.projection) : null,
             agentState: prepared.agentState,
             ...(prepared.usageTimingV1 ? { usageTimingV1: prepared.usageTimingV1 } : {}),
