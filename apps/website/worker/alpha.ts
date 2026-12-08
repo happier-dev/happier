@@ -24,6 +24,8 @@ type DiscordResult = 'joined' | 'invalid_state' | 'access_denied' | 'unavailable
 
 const noStore = { 'Cache-Control': 'no-store' };
 
+// Upstream calls use redirect: 'manual' so credentials never follow a redirect; a 3xx is
+// not ok and is logged below. ('error' throws in Workers without fetch_redirect_error.)
 // Upstream failures surface to the visitor only as "unavailable"; log the step and
 // the provider's status and error text (never credentials) so Workers Logs show why.
 async function logUpstreamFailure(step: string, response: Response): Promise<void> {
@@ -61,7 +63,7 @@ async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
         // Kit defaults API-created subscribers to confirmed. Create new subscribers
         // as inactive so the form's confirmation email can perform double opt-in.
         const subscriber = await fetch(`${KIT_API}/subscribers`, {
-            method: 'POST', headers, redirect: 'error',
+            method: 'POST', headers, redirect: 'manual',
             body: JSON.stringify({ email_address: email, state: 'inactive' }),
         });
         if (subscriber.status === 422) return emailResult('invalid_email');
@@ -69,7 +71,7 @@ async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
         if (!subscriber.ok) { await logUpstreamFailure('kit subscriber', subscriber); return emailResult('unavailable'); }
 
         const form = await fetch(`${KIT_API}/forms/${formId}/subscribers`, {
-            method: 'POST', headers, redirect: 'error',
+            method: 'POST', headers, redirect: 'manual',
             body: JSON.stringify({ email_address: email }),
         });
         if (form.status === 429) return emailResult('rate_limited');
@@ -138,7 +140,7 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
         if (!code || url.searchParams.has('error')) return discordResult('unavailable');
 
         const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
-            method: 'POST', headers: discordHttpHeaders, redirect: 'error',
+            method: 'POST', headers: discordHttpHeaders, redirect: 'manual',
             body: new URLSearchParams({
                 client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code',
                 code, redirect_uri: redirectUri, code_verifier: cookie[2],
@@ -150,7 +152,7 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
             typeof token.access_token !== 'string' || !token.access_token) return discordResult('unavailable');
 
         const userResponse = await fetch(`${DISCORD_API}/users/@me`, {
-            headers: { ...discordHttpHeaders, Authorization: `Bearer ${token.access_token}` }, redirect: 'error',
+            headers: { ...discordHttpHeaders, Authorization: `Bearer ${token.access_token}` }, redirect: 'manual',
         });
         if (!userResponse.ok) { await logUpstreamFailure('discord user', userResponse); return discordResult('unavailable'); }
         const user: unknown = await userResponse.json();
@@ -160,14 +162,14 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
         const memberUrl = `${DISCORD_API}/guilds/${guildId}/members/${user.id}`;
         const botHeaders = { ...discordHttpHeaders, Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' };
         const member = await fetch(memberUrl, {
-            method: 'PUT', headers: botHeaders, redirect: 'error',
+            method: 'PUT', headers: botHeaders, redirect: 'manual',
             body: JSON.stringify({ access_token: token.access_token, roles: [roleId] }),
         });
         if (member.status === 201) return discordResult('joined');
         if (member.status !== 204) { await logUpstreamFailure('discord member', member); return discordResult('unavailable'); }
 
         const role = await fetch(`${memberUrl}/roles/${roleId}`, {
-            method: 'PUT', headers: botHeaders, redirect: 'error',
+            method: 'PUT', headers: botHeaders, redirect: 'manual',
         });
         if (role.status !== 204) { await logUpstreamFailure('discord role', role); return discordResult('unavailable'); }
         return discordResult('joined');
