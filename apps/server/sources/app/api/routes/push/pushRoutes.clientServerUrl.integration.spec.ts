@@ -9,6 +9,9 @@ import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { pushRoutes } from "./pushRoutes";
 import { eventRouter } from '@/app/events/eventRouter';
+import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
+import { createPersistentTokenGenerator } from "privacy-kit";
+import { ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 
 const diagnosticSend = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map((): { status: string; id?: string; details?: { error: string } } => ({ status: 'ok', id: 'ticket' }))));
 // Only Expo's network boundary is replaced; authentication, SQLite, route selection,
@@ -27,6 +30,7 @@ function createTestApp() {
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     pushRoutes(typed);
+    registerAccountSignInRoutes(typed);
     return trackApp(typed);
 }
 
@@ -86,6 +90,74 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         expect((await read()).json()).toEqual(empty);
         const deletion = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
         expect(deletion.cursor).toBeGreaterThan(changedLink.cursor);
+    });
+
+    it('binds each registration to its sign-in and deletes it with that sign-in (one revocation rule)', async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: 'pk_sign_in_bound_push' } });
+        const signedIn = async () => {
+            const before = new Set((await db.accountSignIn.findMany({ where: { accountId: account.id }, select: { id: true } })).map(row => row.id));
+            const credential = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const created = (await db.accountSignIn.findMany({ where: { accountId: account.id }, select: { id: true } }))
+                .find(row => !before.has(row.id));
+            return { headers: { authorization: `Bearer ${credential}` }, signInId: created!.id };
+        };
+        const phoneA = await signedIn();
+        const phoneB = await signedIn();
+        const idle = await signedIn();
+        const generator = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+        const legacy = { authorization: `Bearer ${await generator.new({ user: account.id })}` };
+        const register = async (headers: Record<string, string>, token: string) =>
+            expect((await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } })).statusCode).toBe(200);
+        const tokens = async () => Object.fromEntries((await db.accountPushToken.findMany({
+            where: { accountId: account.id }, select: { token: true, signInId: true },
+        })).map(row => [row.token, row.signInId]));
+        const cursor = async () => (await db.accountChange.findFirst({
+            where: { accountId: account.id, entityId: 'push-registrations' }, select: { cursor: true },
+        }))?.cursor ?? 0;
+
+        await register(phoneA.headers, 'ExponentPushToken[a]');
+        await register(phoneB.headers, 'ExponentPushToken[b]');
+        await register(legacy, 'ExponentPushToken[legacy]');
+        // A row written before the binding existed is bound by its device's next registration.
+        await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[pre-binding]' } });
+        await register(phoneB.headers, 'ExponentPushToken[pre-binding]');
+        expect(await tokens()).toEqual({
+            'ExponentPushToken[a]': phoneA.signInId,
+            'ExponentPushToken[b]': phoneB.signInId,
+            'ExponentPushToken[legacy]': null,
+            'ExponentPushToken[pre-binding]': phoneB.signInId,
+        });
+
+        const revoke = (signInId: string) => app.inject({
+            method: 'POST', url: ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, headers: phoneB.headers, payload: { signInId },
+        });
+        const beforeIdleRevoke = await cursor();
+        expect((await revoke(idle.signInId)).statusCode).toBe(200);
+        expect(await cursor()).toBe(beforeIdleRevoke);
+
+        expect((await revoke(phoneA.signInId)).statusCode).toBe(200);
+        expect(await tokens()).toEqual({
+            'ExponentPushToken[b]': phoneB.signInId,
+            'ExponentPushToken[legacy]': null,
+            'ExponentPushToken[pre-binding]': phoneB.signInId,
+        });
+        const afterSignInRevoke = await cursor();
+        expect(afterSignInRevoke).toBeGreaterThan(beforeIdleRevoke);
+
+        expect((await app.inject({
+            method: 'POST', url: ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, headers: phoneB.headers, payload: {},
+        })).statusCode).toBe(200);
+        expect(await tokens()).toEqual({
+            'ExponentPushToken[b]': phoneB.signInId,
+            'ExponentPushToken[pre-binding]': phoneB.signInId,
+        });
+        const afterLegacyRevoke = await cursor();
+        expect(afterLegacyRevoke).toBeGreaterThan(afterSignInRevoke);
+
+        await auth.signOutEverywhere(account.id);
+        expect(await tokens()).toEqual({});
+        expect(await cursor()).toBeGreaterThan(afterLegacyRevoke);
     });
 
     it('sends a deliberate diagnostic only to the addressed authenticated registration', async () => {

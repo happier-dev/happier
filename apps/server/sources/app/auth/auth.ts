@@ -1,4 +1,4 @@
-import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn } from "./accountSignIns";
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { parseServerKeyring } from '@/modules/serverKeyring';
@@ -2145,11 +2145,7 @@ class AuthModule {
                 data: { legacySignInsRevoked: true },
             });
             if (retired.count) {
-                const { DbNull } = getActivePrismaRuntime();
-                await tx.machine.updateMany({
-                    where: { accountId, signInId: null, contentRootUpgradeV1: { not: DbNull } },
-                    data: { contentRootUpgradeV1: DbNull },
-                });
+                await retireSignInBoundStateInTx(tx, accountId, "legacy");
                 await completeAccountContentRootUpgradeInTx(tx, accountId);
             }
         });
@@ -2171,11 +2167,7 @@ class AuthModule {
             select: { tokenEpoch: true },
         });
         await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
-        const { DbNull } = getActivePrismaRuntime();
-        await tx.machine.updateMany({
-            where: { accountId: userId, contentRootUpgradeV1: { not: DbNull } },
-            data: { contentRootUpgradeV1: DbNull },
-        });
+        await retireSignInBoundStateInTx(tx, userId, "all");
         // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
         await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;

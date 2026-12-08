@@ -1836,10 +1836,14 @@ model AccountPushToken {
     token     String
     clientServerUrl String?
     remoteAlerts    Json?
+    /// The sign-in that last registered this token; null for a legacy credential or a pre-binding row.
+    /// Retiring that sign-in deletes the token (`retireSignInBoundStateInTx`).
+    signInId  String?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 
     @@unique([accountId, token])
+    @@index([accountId, signInId])
 }
 
 model AccountLiveActivityTarget {

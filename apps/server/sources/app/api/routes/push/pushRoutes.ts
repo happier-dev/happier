@@ -122,18 +122,22 @@ export function pushRoutes(app: Fastify) {
                 return reply.send({ success: true });
             }
 
+            // A registration is bound to the sign-in that last registered it; revoking that
+            // sign-in deletes it (retireSignInBoundStateInTx). Re-registration rebinds.
+            const signInId = request.authSignInId ?? null;
             const where = { accountId_token: { accountId: userId, token } };
             const current = await db.accountPushToken.findUnique({
-                where, select: { id: true, clientServerUrl: true },
+                where, select: { id: true, clientServerUrl: true, signInId: true },
             });
-            if (current && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
+            if (current && current.signInId === signInId
+                && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
                 return reply.send({ success: true });
             }
             const registration = await inTx(async tx => {
                 const row = await tx.accountPushToken.upsert({
                     where,
-                    update,
-                    create: { accountId: userId, token, clientServerUrl: clientServerUrl ?? null },
+                    update: { ...update, signInId },
+                    create: { accountId: userId, token, clientServerUrl: clientServerUrl ?? null, signInId },
                     select: { id: true },
                 });
                 if (row.id !== current?.id || (clientServerUrl !== undefined && current?.clientServerUrl !== clientServerUrl)) {

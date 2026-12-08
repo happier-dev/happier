@@ -3,6 +3,7 @@ import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/a
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
+import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
 
 type AccountSignInKind = AccountSignIn["kind"];
 type SignInTimestamp = Date | string | number | bigint;
@@ -46,15 +47,28 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     return id;
 }
 
+/** One sign-in, every legacy credential (rows with no sign-in), or every sign-in of the Account. */
+export type SignInBoundStateScope = Readonly<{ signInId: string }> | "legacy" | "all";
+
+/**
+ * The one revocation rule for state bound to a sign-in. Retiring a sign-in scope clears its
+ * Machines' pending content-root upgrade and deletes the push tokens it registered, publishing
+ * the push-registration change only when a token was removed. Callers own the retirement itself.
+ */
+export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scope: SignInBoundStateScope): Promise<void> {
+    const signIn = scope === "all" ? {} : { signInId: scope === "legacy" ? null : scope.signInId };
+    const { DbNull } = getActivePrismaRuntime();
+    await tx.machine.updateMany({
+        where: { accountId, ...signIn, contentRootUpgradeV1: { not: DbNull } },
+        data: { contentRootUpgradeV1: DbNull },
+    });
+    const removed = await tx.accountPushToken.deleteMany({ where: { accountId, ...signIn } });
+    if (removed.count > 0) await markAccountPushRegistrationsChanged(tx, [accountId]);
+}
+
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
-    if (removed.count === 1) {
-        const { DbNull } = getActivePrismaRuntime();
-        await tx.machine.updateMany({
-            where: { accountId, signInId: id, contentRootUpgradeV1: { not: DbNull } },
-            data: { contentRootUpgradeV1: DbNull },
-        });
-    }
+    if (removed.count === 1) await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
     return removed.count === 1;
 }
 
