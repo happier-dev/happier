@@ -19,7 +19,6 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { PolarRequestError, type createPolarClient } from './polarClient';
 import { syncPolarSubscriptionUnits } from './polarSubscriptionQuantity';
 import { applyConfirmedPolarAddOnDecrease, readPolarAddOnSubscription } from './reconcileBilling';
-import { readAccountReferral } from './accountReferralAttribution';
 
 export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -61,9 +60,8 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
                 if (limitFailure) return reply.code(409).send(limitFailure);
             }
             if (!subscription && units > 0) {
-                const affonsoReferral = await readAccountReferral(accountId);
                 const url = await input.polar.createCheckout({ accountId, productId, units,
-                    successUrl: DEFAULT_PLAN_RETURN_URL, affonsoReferral: affonsoReferral ?? undefined });
+                    successUrl: DEFAULT_PLAN_RETURN_URL });
                 return reply.send({ ok: true, kind: 'checkout', url } as const);
             }
             let verifiedUnits = subscription?.units ?? 0;

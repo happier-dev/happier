@@ -585,6 +585,41 @@ describe("Polar billing end to end on a real database", () => {
 
     it("scales both monthly add-ons using verified Polar subscription units", verifyMonthlyUnits);
 
+    it("keeps commission metadata off a paid account's Always-On add-on checkout", async () => {
+        const managedSku = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null,
+                alwaysOn: {
+                    planId: "plus",
+                    managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                    serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 },
+                },
+            }),
+        };
+        const polar = createFakePolar();
+        const checkout = vi.fn<(body: RequestInit["body"]) => Response>()
+            .mockImplementation(() => Response.json({ url: "https://buy.polar.sh/always-on" }));
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
+            ? Promise.resolve(checkout(init?.body)) : polar.fetchImpl(input, init));
+        try {
+            const { accountId } = await createAccountWithSessions(0);
+            await db.accountReferralAttribution.create({ data: { accountId, referralCode: "first-affiliate" } });
+            polar.state.subscriptions.push(subscription(accountId, "plus"));
+            const webhook = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
+            expect((await app.inject({ method: "POST", url: "/v1/billing/polar", payload: webhook,
+                headers: signedWebhookHeaders(webhook) })).statusCode).toBe(200);
+            const result = await app.inject({ method: "POST", url: "/v1/billing/always-on/add-ons/set",
+                headers: { "x-test-user-id": accountId }, payload: { addOn: "managedServers", units: 1 } });
+            expect(result.json()).toEqual({ ok: true, kind: "checkout", url: "https://buy.polar.sh/always-on" });
+            expect(JSON.parse(String(checkout.mock.calls[0]?.[0]))).toMatchObject({ products: [managedSku] });
+            expect(JSON.parse(String(checkout.mock.calls[0]?.[0])).metadata).toEqual({ reference_id: accountId });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("handles duplicate add-on checkouts, revokes add-ons when Pro lapses, keeps Polar HTTP outside the capacity lock, and ignores yearly product tags", async () => {
         const managedSku = randomUUID();
         const monitorSku = randomUUID();
