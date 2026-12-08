@@ -1,6 +1,7 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { isShellCommandAllowed } from './shellCommandAllowlist';
 import {
   isSessionPermissionShellToolName as isShellToolName,
@@ -38,9 +39,9 @@ export function isToolAllowedForSession(
     if (matchSessionPermissionToolIdentifier(item, toolName)?.kind === 'tool') return true;
   }
 
-  // Native Read rules need a real-path check: lexical containment alone lets a
-  // symlink in the attachment directory expose another Session or credentials.
-  if (normalizedToolName === 'read' && input && typeof input === 'object') {
+  // Target paths require asynchronous proof from the workspace source. A native
+  // Read rule can only prove a local path in this synchronous decision.
+  if (normalizedToolName === 'read' && input && typeof input === 'object' && currentWorkspaceSource().kind === 'local') {
     const record = input as Record<string, unknown>;
     const filePath = record.file_path ?? record.path;
     if (typeof filePath === 'string' && isAbsolute(filePath)) {

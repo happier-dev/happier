@@ -2,9 +2,20 @@ import { describe, it, expect } from 'vitest';
 import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { extractShellCommand, isToolAllowedForSession, makeToolIdentifier } from './permissionToolIdentifier';
 
 describe('permissionToolIdentifier', () => {
+  it('does not use controller realpaths to grant a scoped target Read', async () => {
+    await withTempDir('happier-target-tool-scope-', async directory => {
+      const path = join(directory, 'same.txt');
+      await writeFile(path, 'controller file inside scope');
+      const source = { ...localWorkspaceSource, kind: 'target' as const, id: 'guest' };
+      expect(runWithWorkspaceSource(source,
+        () => isToolAllowedForSession([`Read(${directory}/**)`], 'Read', { path }))).toBe(false);
+    });
+  });
   it('matches an MCP server wildcard without admitting another server', () => {
     const allowed = ['mcp__wilson-intake__*'];
     expect(isToolAllowedForSession(allowed, 'mcp__wilson-intake__intake_lead', {})).toBe(true);
