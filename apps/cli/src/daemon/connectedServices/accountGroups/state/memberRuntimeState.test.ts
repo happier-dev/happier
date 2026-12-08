@@ -4,6 +4,62 @@ import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../selection/sel
 import type { ConnectedServiceAuthGroupQuotaSnapshot } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from './memberRuntimeState';
 
+it.each([false, true])('keeps an unidentified usage window blocked across rate recovery (authenticated=%s)', authenticatedProbe => {
+  // The replay restored the usage deadline while keeping the newer rate observation.
+  const state = {
+    lastFailureKind: 'rate_limit',
+    lastFailureProviderLimitId: 'session',
+    lastObservedAtMs: 20_000,
+    quotaExhaustedUntilMs: 90_000,
+    rateLimitedUntilMs: 80_000,
+  };
+  const quotaSnapshot = {
+    capturedAtMs: 52_000,
+    staleAfterMs: 60_000,
+    meters: [{ meterId: 'session', providerLimitId: 'session',
+      limitCategory: 'usage_limit' as const, remainingPct: 80, resetAtMs: null }],
+  };
+  const evidence = { state, quotaSnapshot, nowMs: 52_000, policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, authenticatedProbe };
+  expect(reconcileMemberRuntimeStateWithFreshQuotaEvidence(evidence)).toBe(state);
+
+  const usableRate = { meterId: 'minute', providerLimitId: 'minute',
+    limitCategory: 'rate_limit' as const, remainingPct: 80, resetAtMs: null };
+  const mixedEvidence = { ...evidence, quotaSnapshot: { ...quotaSnapshot,
+    meters: [...quotaSnapshot.meters, usableRate] } };
+  const rateRecovered = reconcileMemberRuntimeStateWithFreshQuotaEvidence(mixedEvidence);
+  expect(rateRecovered).toEqual({ quotaExhaustedUntilMs: 90_000 });
+  expect(reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    ...mixedEvidence, state: rateRecovered, nowMs: 90_000,
+  })).toBe(rateRecovered);
+  expect(reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    ...mixedEvidence, state: rateRecovered, nowMs: 90_000,
+    quotaSnapshot: { ...quotaSnapshot, capturedAtMs: 90_000 },
+  })).toEqual({});
+});
+
+it.each([false, true])('clears an independent rate deadline while a known usage window is still blocked (authenticated=%s)', authenticatedProbe => {
+  const state = {
+    lastFailureKind: 'usage_limit',
+    lastFailureProviderLimitId: 'weekly',
+    lastObservedAtMs: 20_000,
+    quotaExhaustedUntilMs: 90_000,
+    rateLimitedUntilMs: 80_000,
+  };
+  expect(reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    state,
+    quotaSnapshot: {
+      capturedAtMs: 52_000,
+    staleAfterMs: 60_000,
+      meters: [{ meterId: 'minute', providerLimitId: 'minute',
+        limitCategory: 'rate_limit', remainingPct: 80, resetAtMs: null }],
+    },
+    nowMs: 52_000, policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, authenticatedProbe,
+  })).toEqual({
+    lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'weekly',
+    lastObservedAtMs: 20_000, quotaExhaustedUntilMs: 90_000,
+  });
+});
+
 describe('reconcileMemberRuntimeStateWithFreshQuotaEvidence', () => {
   it.each([false, true])('clears same-window exhaustion at the policy cooldown boundary (authenticated=%s)', authenticatedProbe => {
     const state = { lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'weekly',

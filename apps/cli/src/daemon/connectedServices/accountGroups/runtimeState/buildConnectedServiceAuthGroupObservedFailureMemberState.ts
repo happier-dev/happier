@@ -83,15 +83,16 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
         && input.quotaScope === 'model'
         && providerLimitId
     ) {
+        const existingCooldowns = readModelCooldowns(state.modelUnavailableUntilMsByModelId);
+        const deadline = resolveUsageLimitRetryAtMs(input) ?? input.observedAtMs;
         return {
             ...state,
             lastFailureCode: 'model_not_entitled',
             modelUnavailableUntilMsByModelId: {
-                ...readModelCooldowns(
-                    input.existing.modelUnavailableUntilMsByModelId,
-                ),
-                [providerLimitId]: resolveUsageLimitRetryAtMs(input)
-                    ?? input.observedAtMs,
+                ...existingCooldowns,
+                [providerLimitId]: newerObservation
+                    ? Math.max(deadline, existingCooldowns[providerLimitId] ?? 0)
+                    : deadline,
             },
             ...(input.autoDisablePlanInvalidAccounts === true
                 ? { autoDisabledReason: 'model_not_entitled' as const }
@@ -109,22 +110,25 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
     }
     switch (input.reason) {
         case 'usage_limit':
+            if (input.retryAtMs === null) return state;
             return {
                 ...state,
                 quotaExhaustedUntilMs:
-                    (newerObservation ? state.quotaExhaustedUntilMs : null) ?? resolveUsageLimitRetryAtMs(input),
+                    (newerObservation ? state.quotaExhaustedUntilMs : null) ?? input.retryAtMs,
             };
         case 'rate_limit':
+            if (input.retryAtMs === null) return state;
             return {
                 ...state,
                 rateLimitedUntilMs:
-                    (newerObservation ? state.rateLimitedUntilMs : null) ?? resolveUsageLimitRetryAtMs(input),
+                    (newerObservation ? state.rateLimitedUntilMs : null) ?? input.retryAtMs,
             };
         case 'capacity':
+            if (input.retryAtMs === null) return state;
             return {
                 ...state,
                 capacityLimitedUntilMs:
-                    (newerObservation ? state.capacityLimitedUntilMs : null) ?? resolveUsageLimitRetryAtMs(input),
+                    (newerObservation ? state.capacityLimitedUntilMs : null) ?? input.retryAtMs,
             };
         case 'auth_expired':
         case 'refresh_failed':

@@ -111,22 +111,31 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
     nowMs: params.nowMs, maxAgeMs: quotaSnapshot.staleAfterMs })) return state;
   if (quotaSnapshot.planUnavailable) return state;
   const lastObservedAtMs = numberOrNull(state.lastObservedAtMs);
-  // The observation itself must follow the existing cooldown; consuming an early probe later
-  // cannot turn potentially lagging provider quota into evidence that the failure recovered.
-  if (state.lastFailureKind === 'usage_limit' && lastObservedAtMs !== null
-    && lastObservedAtMs <= params.nowMs
-    && quotaSnapshot.capturedAtMs < lastObservedAtMs + params.policy.cooldownMs) return state;
-  const failureLimitId = state.lastFailureProviderLimitId?.trim();
+  const lastFailureWasUsage = state.lastFailureKind === 'usage_limit';
+  const lastFailureWasRate = state.lastFailureKind === 'rate_limit';
+  const noFailureKind = state.lastFailureKind === undefined || state.lastFailureKind === null;
+  const quotaRetryAtMs = numberOrNull(state.quotaExhaustedUntilMs);
+  const hasRateBlocker = numberOrNull(state.rateLimitedUntilMs) !== null;
+  // Judge a probe at capture. An observation made during cooldown may still reflect the prior allowance.
+  const capturedDuringCooldown = lastObservedAtMs !== null && lastObservedAtMs <= params.nowMs
+    && quotaSnapshot.capturedAtMs < lastObservedAtMs + params.policy.cooldownMs;
+  // The stored window describes the latest failure and only identifies a usage window for a usage failure.
+  const failureLimitId = lastFailureWasUsage ? state.lastFailureProviderLimitId?.trim() : null;
   const matchingQuotaMeters = (quotaSnapshot.meters ?? []).filter(meter => isQuotaMeter(meter)
     && (!failureLimitId || meter.providerLimitId === failureLimitId));
-  const quotaUsable = state.lastFailureKind === 'usage_limit'
-    ? !quotaSnapshot.exhausted && matchingQuotaMeters.length > 0
+  // Once the usage observation loses its window, a partial quota snapshot cannot replace its deadline.
+  const quotaUsable = lastFailureWasUsage
+    ? !capturedDuringCooldown && !quotaSnapshot.exhausted && matchingQuotaMeters.length > 0
       && matchingQuotaMeters.every(meter => meter.reliable !== false && meterHasRemainingQuota(meter))
-    : (state.lastFailureKind === undefined || state.lastFailureKind === null)
+    : (noFailureKind || (lastFailureWasRate && quotaRetryAtMs !== null))
+      && (quotaRetryAtMs === null || quotaSnapshot.capturedAtMs >= quotaRetryAtMs)
       && snapshotProvesQuotaUsable(quotaSnapshot, false);
-  if (state.lastFailureKind === 'usage_limit' && !quotaUsable) return state;
+  const rateUsable = (lastFailureWasRate || noFailureKind || (lastFailureWasUsage && hasRateBlocker))
+    && snapshotProvesRateLimitUsable(quotaSnapshot);
   if (
     params.authenticatedProbe
+    && ((!lastFailureWasUsage && quotaRetryAtMs === null) || quotaUsable)
+    && (quotaRetryAtMs === null || !hasRateBlocker || rateUsable)
     && snapshotProvesRuntimeUsable(quotaSnapshot)
   ) {
     const cleared = clearConnectedServiceAuthGroupMemberRuntimeBlockers(state);
@@ -140,11 +149,6 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
     };
   }
 
-  const rateUsable = (
-    state.lastFailureKind === 'rate_limit'
-    || state.lastFailureKind === undefined
-    || state.lastFailureKind === null
-  ) && snapshotProvesRateLimitUsable(quotaSnapshot);
   if (!quotaUsable && !rateUsable) return state;
 
   const next: {
@@ -152,13 +156,11 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
   } = { ...state };
   let changed = false;
   if (quotaUsable) {
-    for (const key of ['cooldownStartedAtMs', 'cooldownUntilMs', 'exhaustedUntilMs', 'quotaExhaustedUntilMs'] as const) {
-      if (next[key] !== undefined) {
-        delete next[key];
-        changed = true;
-      }
+    if (next.quotaExhaustedUntilMs !== undefined) {
+      delete next.quotaExhaustedUntilMs;
+      changed = true;
     }
-    if (state.lastFailureKind === 'usage_limit') {
+    if (lastFailureWasUsage) {
       delete next.lastFailureKind;
       delete next.lastFailureProviderLimitId;
       delete next.lastObservedAtMs;
@@ -166,17 +168,24 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
     }
   }
   if (rateUsable) {
-    for (const key of ['cooldownStartedAtMs', 'cooldownUntilMs', 'exhaustedUntilMs', 'rateLimitedUntilMs'] as const) {
-      if (next[key] !== undefined) {
-        delete next[key];
-        changed = true;
-      }
+    if (next.rateLimitedUntilMs !== undefined) {
+      delete next.rateLimitedUntilMs;
+      changed = true;
     }
-    if (state.lastFailureKind === 'rate_limit') {
+    if (lastFailureWasRate) {
       delete next.lastFailureKind;
       delete next.lastFailureProviderLimitId;
       delete next.lastObservedAtMs;
       changed = true;
+    }
+  }
+  if ((quotaUsable && (lastFailureWasUsage || noFailureKind))
+    || (rateUsable && (lastFailureWasRate || noFailureKind))) {
+    for (const key of ['cooldownStartedAtMs', 'cooldownUntilMs', 'exhaustedUntilMs'] as const) {
+      if (next[key] !== undefined) {
+        delete next[key];
+        changed = true;
+      }
     }
   }
   if ((quotaUsable || rateUsable) && next.providerResetsAtMs !== undefined) {

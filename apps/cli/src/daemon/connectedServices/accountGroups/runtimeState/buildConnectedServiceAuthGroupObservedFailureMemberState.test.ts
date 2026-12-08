@@ -16,7 +16,37 @@ it('restores a missing usage limiter without replacing a newer rate-limit observ
     expect(buildConnectedServiceAuthGroupObservedFailureMemberState({ ...failure, existing: recovered })).toEqual(recovered);
 });
 
+it('retains the newer exclusion when replaying an older rejection of the same model', () => {
+  const failure = {
+    existing: {},
+    cooldownMs: 30_000,
+    reason: 'plan',
+    limitCategory: 'plan_invalid',
+    quotaScope: 'model',
+    providerLimitId: 'gpt-5.6-sol',
+    retryAtMs: null,
+    planType: null,
+    observedAtMs: 20_000,
+  };
+  const newer = buildConnectedServiceAuthGroupObservedFailureMemberState(failure);
+  expect(buildConnectedServiceAuthGroupObservedFailureMemberState({
+    ...failure, existing: newer, observedAtMs: 1_000,
+  })).toEqual(newer);
+});
+
 describe('buildConnectedServiceAuthGroupObservedFailureMemberState', () => {
+    it.each([
+        ['usage_limit', 'quotaExhaustedUntilMs'],
+        ['rate_limit', 'rateLimitedUntilMs'],
+        ['capacity', 'capacityLimitedUntilMs'],
+    ])('records the observation without a %s deadline when provider timing is missing', (reason, deadline) => {
+        const state = buildConnectedServiceAuthGroupObservedFailureMemberState({
+            existing: {}, reason, retryAtMs: null, cooldownMs: 45_000, planType: null, observedAtMs: 1_000,
+        });
+        expect(state).toMatchObject({ lastFailureKind: reason, lastObservedAtMs: 1_000 });
+        expect(state).not.toHaveProperty(deadline);
+    });
+
     it('records the failed limiter and removes stale window metadata on later unqualified failures', () => {
         const failed = buildConnectedServiceAuthGroupObservedFailureMemberState({ existing: {},
             reason: 'usage_limit', providerLimitId: ' weekly ', retryAtMs: 90_000,
