@@ -202,8 +202,10 @@ describe('QuotaRingInstrument', () => {
         const source = { bindingKind: 'account' as const, ref };
         const serviceKey = buildQualifiedPluginContributionKey(ref.service);
         const now = Date.now();
+        // Each case exercises a cold read without reusing the previous case’s quota snapshots.
+        const subjectId = globalThis.crypto.randomUUID();
         const recordKey = {
-            providerId: isNative ? 'openai-codex' : 'meta', accountSubjectId: 'fixture-session-subject',
+            providerId: isNative ? 'openai-codex' : 'meta', accountSubjectId: `fixture-session-${subjectId}`,
             subjectKind: 'account', quotaScope: 'account',
         } as const;
         const record = ProviderAccountUsageSnapshotV1Schema.parse({
@@ -216,7 +218,7 @@ describe('QuotaRingInstrument', () => {
             }],
         });
         const otherRef = { ...ref, accountId: otherAccount };
-        const otherKey = { ...recordKey, accountSubjectId: 'fixture-other-subject' };
+        const otherKey = { ...recordKey, accountSubjectId: `fixture-other-${subjectId}` };
         const other = ProviderAccountUsageSnapshotV1Schema.parse({
             ...record, recordKey: otherKey, recordId: buildProviderAccountUsageRecordId(otherKey),
             accountSubject: { kind: 'providerSubject', id: otherKey.accountSubjectId },
