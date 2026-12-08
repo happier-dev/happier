@@ -11,7 +11,7 @@ import { nativeCaddyImage, nativeCaddyProfile, type MachineSetupNativeCommandRes
 import type { AccessProviderSelectionV1 } from '@happier-dev/plugin-sdk/access-providers';
 import { relayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
 import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineReachabilityConfigureResultV1Schema, type MachineReachabilityInspectInputV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 
@@ -152,13 +152,85 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     expect(f.metadata.read()).toMatchObject({ metadata: { accessProviderSelections: [] }, metadataVersion: metadataVersion + 1 });
   });
 
+  it('settles a plain Network Inspect on an Ask Machine without protected reads or attendance', async () => {
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true),
+    });
+    const snapshot = f.metadata.read();
+    expect(await f.metadata.port.compareAndSwap({ expectedMetadataVersion: snapshot.metadataVersion,
+      metadata: { ...snapshot.metadata, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } } }))
+      .toMatchObject({ status: 'applied' });
+    const deps = f.dependencies(f.context());
+    const prompt = vi.fn(async () => null);
+    const result = await inspectMachineReachability({ serverId: 'generic-home', machineId }, {
+      ...deps, elevation: { ...deps.elevation, prompt },
+    });
+    expect(result).toMatchObject({ observation: { management: { daemon: 'ready', publicSsh: 'unknown' },
+      nativeFirewall: { status: 'unavailable', requiredFact: 'protectedNativeFirewall' } } });
+    expect(prompt).not.toHaveBeenCalled();
+    expect(f.elevation.launches).toEqual([]);
+    expect(f.hostNative.firewallStages).toEqual([]);
+  });
+
+  it.each([false, true])('uses one protected review for the unchanged first save (review superseded: %s)', async superseded => {
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true),
+    });
+    const { metadata: { reachabilityPosture: _posture, ...metadata }, metadataVersion } = f.metadata.read();
+    expect(await f.metadata.port.compareAndSwap({ expectedMetadataVersion: metadataVersion, metadata }))
+      .toMatchObject({ status: 'applied' });
+    const request = { serverId: 'generic-home', machineId };
+    const dependencies = (context = f.context()) => ({
+      ...f.dependencies(context), readPublishedReachability: () => f.publications.at(-1),
+    });
+    await f.hostNative.setNativeSshPort(22);
+    const review = parseReachabilityInspectResult(await inspectMachineReachability({
+      ...request, reviewCurrentPosture: true,
+    }, dependencies()));
+    const configureInput = review.initialPostureReview?.configureInput;
+    expect(configureInput?.change).toMatchObject({ kind: 'posture', posture: {
+      management: { publicSsh: { kind: 'open', port: 22 } },
+    } });
+    if (configureInput?.change.kind !== 'posture') throw new Error('Expected the unchanged first save prepared from protected facts');
+    const refresh = parseReachabilityInspectResult(await inspectMachineReachability(request, dependencies()));
+    expect(refresh.initialPostureReview).toEqual({ kind: 'required' });
+    expect(refresh.observation.nativeFirewall).toEqual(review.observation.nativeFirewall);
+    if (superseded) {
+      await f.hostNative.setNativeSshPort(2022);
+      const latest = parseReachabilityInspectResult(await inspectMachineReachability({
+        ...request, reviewCurrentPosture: true,
+      }, dependencies()));
+      expect(latest.observation.nativeFirewall).not.toEqual(review.observation.nativeFirewall);
+    }
+    const checks = () => f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests).map(request => request.mode);
+    expect(checks()).toEqual(superseded ? ['check', 'check'] : ['check']);
+    const result = await executeMachineReachabilityTransition(configureInput, dependencies({
+      ...f.context(), operationAcceptance: {
+        operationId: 'unchanged-first-posture', actionId: 'machines.reachability.configure', accept() {},
+      },
+    }));
+    if (superseded) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'plan_changed', effectAttempted: false });
+      expect(f.metadata.read()).toMatchObject({ metadataVersion: metadataVersion + 1, metadata });
+    } else {
+      expect(result).toMatchObject({ status: 'saved_not_enforced', observation: {
+        nativeFirewall: review.observation.nativeFirewall,
+      } });
+      expect(f.metadata.read()).toMatchObject({ metadataVersion: metadataVersion + 2, metadata: {
+        reachabilityPosture: configureInput.change.posture,
+      } });
+    }
+    expect(checks()).toEqual(superseded ? ['check', 'check'] : ['check']);
+    expect(f.hostNative.firewallStages).toEqual([]);
+  });
+
   // Reuse the generic journey's Server QB87 Home-acquisition budget. The
   // observable Action bodies keep the CLI's unchanged 30-second budget.
   describe('without a selected key', () => {
     let prepared: Awaited<ReturnType<typeof fixture>>;
     beforeEach(async () => { prepared = await fixture(false); }, 120_000);
 
-  it('cancels an unanswered Network CHECK password at the existing operation owner before elevation', async () => {
+  it('cancels an unanswered Network review password at the existing operation owner before elevation', async () => {
     const { f, api } = prepared;
     let taskId: string | undefined;
     let pending: ReturnType<typeof api.inspectOriginalCli> | undefined;
@@ -168,7 +240,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       expect(await api.client.compareAndSwapMachineMetadata({ expectedMetadataVersion: snapshot.metadataVersion,
         metadata: { ...snapshot.metadata, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } } }))
         .toMatchObject({ status: 'applied' });
-      pending = api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId });
+      pending = api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId, reviewCurrentPosture: true });
       await Promise.race([
         api.processBoundary.administratorPrompt,
         pending.then(result => { throw new Error(`Network CHECK settled before the sudo prompt: ${result.ok ? 'ok' : result.errorCode}`); }),
@@ -211,7 +283,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
         metadata: { ...snapshot.metadata, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } } }))
         .toMatchObject({ status: 'applied' });
       const seenOperations = new Set((await api.listOperations()).items.map(operation => operation.operationId));
-      const result = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId });
+      const result = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId, reviewCurrentPosture: true });
       expect(result).toMatchObject({ ok: false, errorCode: 'native_check_unavailable', details: {
         failure: { kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator', remedy: expect.any(String) },
         remedy: expect.any(String),
@@ -321,7 +393,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
 
-  it.each([false, true])('inspects a Machine without a saved posture through its canonical Home identity (managed CLI installed: %s)', async installed => {
+  it.each([false, true])('reviews a Machine without a saved posture through its canonical Home identity (managed CLI installed: %s)', async installed => {
     const { f, api } = prepared;
     try {
       const snapshot = api.client.getMachineMetadataSnapshot();
@@ -331,7 +403,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
         .toMatchObject({ status: 'applied' });
       const { installedCli: executablePath } = resolveMachineEffectCli();
       if (!installed) await unlink(executablePath);
-      const result = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId });
+      const result = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId, reviewCurrentPosture: true });
       if (installed) {
         expect(result.ok, JSON.stringify(result)).toBe(true);
         expect(result).toMatchObject({ ok: true, result: { posture: null,
@@ -396,12 +468,12 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
         .toMatchObject({ status: 'applied' });
       await f.hostNative.setNativeSshPort(22);
       const inspectInput = { serverId: f.home.serverIdentityId, machineId };
-      const inspect = async () => {
-        const result = await api.inspectOriginalCli(inspectInput);
+      const inspect = async (input: MachineReachabilityInspectInputV1 = inspectInput) => {
+        const result = await api.inspectOriginalCli(input);
         if (!result.ok) throw new Error(result.errorCode);
         return parseReachabilityInspectResult(result.result);
       };
-      const review = await inspect();
+      const review = await inspect({ ...inspectInput, reviewCurrentPosture: true });
       const expectedPosture = { revision: 0, management: { providers: [],
         publicSsh: { kind: 'open', port: 22, sourceCidrs: ['0.0.0.0/0', '::/0'] } },
         defaultServiceIngress: { kind: 'none' } };
@@ -622,7 +694,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       await f.hostNative.setNativeSshPort(null);
       const posture = MachineReachabilityPostureV1Schema.parse({ revision: 0,
         management: { providers: [], publicSsh: { kind: 'closed' } }, defaultServiceIngress: { kind: 'none' } });
-      const raw = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId });
+      const raw = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId, reviewCurrentPosture: true });
       expect(raw.ok, JSON.stringify(raw)).toBe(true);
       if (!raw.ok) throw new Error(raw.errorCode);
       const review = parseReachabilityInspectResult(raw.result);
@@ -636,7 +708,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       if (!configureInput) throw new Error('Expected an owner-prepared no-change Configure input');
       const saved = await executeReviewedReachabilityConfigure(f, api, review, { configureInput });
       expect(parseCompletedReachabilityConfigure(saved.result)).toMatchObject({ status: 'applied', posture });
-      expect(f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests).every(request => request.mode === 'check')).toBe(true);
+      expect(f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests).map(request => request.mode)).toEqual(['check']);
       expect(f.hostNative.calls.filter(call => call.executable === '/usr/sbin/nft').every(call =>
         call.args.join(' ') === '--version' || call.args.join(' ') === '-j list tables')).toBe(true);
     } finally { await api.dispose(); }

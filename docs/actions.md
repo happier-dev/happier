@@ -12696,13 +12696,19 @@ An unfinished bootstrap without that fact still requires privileged preparation.
 
 ## Machine reachability inspection (0.3 development)
 
-`machines.reachability.inspect` observes a Machine even when its saved posture is
-absent. A general inspection returns nullable `posture` and protected native
-firewall facts in `observation.nativeFirewall`, using the existing root CHECK
-interpreter without APPLY. Ask mode uses the existing attended elevation prompt.
-Available facts include the actual SSH endpoints and their source ranges; unavailable native
-facts name `requiredFact`. Desired posture is never treated as observed SSH
-exposure. A provider-specific membership review reads only its selected provider.
+`machines.reachability.inspect` observes a Machine even before its first posture
+is saved. A general inspection reads unprotected facts without attendance or
+native changes. It returns previously reviewed firewall facts when available.
+If protected firewall facts still need review, `observation.nativeFirewall`
+reports `status: 'unavailable'` and `requiredFact: 'protectedNativeFirewall'`.
+The observed SSH access stays unknown until those facts are available.
+A provider-specific membership review reads only its selected provider.
+
+Request an explicit Network review with `reviewCurrentPosture: true`, or supply
+the proposed posture in `change` to review it. This uses the existing protected
+root CHECK interpreter and the attended elevation prompt in Ask mode.
+Available facts include the observed SSH endpoints and source ranges.
+An unavailable native fact names the fact that review could not read.
 
 While an Ask password question is pending, its operation supports cancellation.
 Cancelling aborts the question and settles the operation as Cancelled before an
@@ -12716,12 +12722,13 @@ inventory returns its classified fact and remedy, rather than an empty binding
 list. Only a successful empty native inventory establishes that no owned Caddy
 container exists.
 
-A plain `machines.reachability.inspect` on a Machine with no saved posture returns
-`initialPostureReview.kind: 'required'` alongside its observation. If the existing
-posture format can represent the observed SSH access, the review includes a
-`configureInput` to save those settings unchanged. Submit that exact input to
-`machines.reachability.configure` through normal approval. If no input is supplied,
-use the native facts and the explicit change review. Domain setup preserves the
+A plain Inspect on a Machine with no saved posture reports
+`initialPostureReview.kind: 'required'`. An explicit current-posture review adds
+`configureInput` when the saved format can represent the observed SSH access.
+Submit that input to `machines.reachability.configure` through normal approval.
+The first unchanged save uses the daemon's reviewed basis. If a newer review
+changes that basis, prepare a new save. If review supplies no Configure input,
+use the native facts to prepare an explicit change. Domain setup preserves the
 live SSH scope without reading or saving the Machine's reachability posture.
 Changes to SSH access still go through the reviewed Configure action.
 

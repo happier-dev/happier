@@ -266,19 +266,41 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
   }
   if (!await deps.isCurrent()) return refuse('approval_stale');
   observation ??= await observeMachineReachability({ state, providers, isCurrent: deps.isCurrent });
-  // A first posture has no saved policy to review against. Bind its native
-  // facts in the plan, and rebuild them at configure before the metadata CAS.
-  const initialPostureReview = actionId === 'machines.reachability.inspect' && !change && state.posture === null;
+  const inspectCurrentPosture = actionId === 'machines.reachability.inspect' && !change;
+  const reviewCurrentPosture = 'reviewCurrentPosture' in input && input.reviewCurrentPosture === true;
+  const initialPostureReview = inspectCurrentPosture && state.posture === null;
   let observedInitialChange: MachineReachabilityChangeV1 | undefined;
   let nativeFirewall: MachineReachabilityPlanBasisV1['nativeFirewall'];
   let firewallTransition: MachineReachabilityPlanBasisV1['firewallTransition'];
   const sshChanged = change?.kind === 'posture' && !!state.posture
     && !sameStrictJsonValue(change.posture.management.publicSsh, state.posture.management.publicSsh);
   const settingsOnlyFirstSave = state.posture === null && 'reviewedPlanBasis' in input && !input.reviewedPlanBasis.firewallTransition;
+  const reviewedNative = settingsOnlyFirstSave ? input.reviewedPlanBasis.nativeFirewall : undefined;
+  const unchangedFirstSave = change?.kind === 'posture' && reviewedNative
+    && sameStrictJsonValue(change.posture, readObservedInitialPosture(reviewedNative));
   const reviewFirewall = change?.kind === 'posture'
     && (sshChanged || change.posture.management.publicSsh.kind === 'closed' && !settingsOnlyFirstSave);
-  if (actionId === 'machines.reachability.inspect' && (!change || change.kind === 'posture')
-    || change?.kind === 'posture' && (!state.posture || reviewFirewall)) {
+  if (inspectCurrentPosture && !reviewCurrentPosture || unchangedFirstSave) {
+    const published = deps.readPublishedReachability?.();
+    const publishedNative = published?.nativeFirewall;
+    if (unchangedFirstSave) {
+      // The unchanged first save has no native effect. Its digest and metadata
+      // CAS still apply, using the protected basis already read by the daemon.
+      if (publishedNative?.status !== 'available' || !sameStrictJsonValue(reviewedNative, publishedNative)) {
+        return { ok: false as const, errorCode: 'plan_changed', error: 'plan_changed', effectAttempted: false };
+      }
+      nativeFirewall = publishedNative;
+    }
+    observation = { ...observation,
+      nativeFirewall: publishedNative?.status === 'available' ? publishedNative : {
+        status: 'unavailable', requiredFact: 'protectedNativeFirewall',
+        remedy: 'Review this Machine’s Network settings to read the protected firewall.',
+      },
+      management: { ...observation.management, publicSsh: publishedNative?.status === 'available'
+        ? published?.management.publicSsh ?? 'unknown' : observation.management.publicSsh },
+    };
+  } else if (reviewCurrentPosture || change?.kind === 'posture'
+    && (actionId === 'machines.reachability.inspect' || !state.posture || reviewFirewall)) {
     const requestId = deps.context.actionRequestId;
     if (!requestId) return refuse('admission_unavailable');
     const setup = await getMachineSetupDesiredV1(deps.port);
@@ -322,7 +344,7 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
       if (needsTransition) nativeFirewall = facts;
       else if (!state.posture) {
         // Caddy bounds an SSH transition. A settings-only first save uses the
-        // same SSH basis as plain Inspect, which does not demand Caddy facts.
+        // same SSH basis as a review of the current posture, without Caddy facts.
         const { caddy: _caddy, ...sshFacts } = facts;
         nativeFirewall = sshFacts;
       }
@@ -785,7 +807,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
     let observation: MachineReachabilityObservationV1 = observed;
     try { observation = await deps.publish(verifiedPublicSsh
       ? { ...observed, management: { ...observed.management, publicSsh: verifiedPublicSsh } }
-      : status === 'saved_not_enforced'
+      : plan.basis.nativeFirewall && !plan.basis.firewallTransition
         ? { ...observed, nativeFirewall: prepared.observation.nativeFirewall,
           management: { ...observed.management, publicSsh: prepared.observation.management.publicSsh } }
         : observed); }

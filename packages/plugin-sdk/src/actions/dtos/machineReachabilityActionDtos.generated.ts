@@ -8,6 +8,7 @@ export type MachineReachabilityActionInputById = {
         machineId: string;
         change?: undefined | ActionDtoShape_3274f45126660ef6 | ActionDtoShape_0d994bc875af403b | ActionDtoShape_e8a1971bf395eeb3;
         homeRelay?: ActionDtoShape_6b17364acd23667c;
+        reviewCurrentPosture?: true | undefined;
         serverId?: string | undefined;
     };
     readonly "machines.reachability.configure": {

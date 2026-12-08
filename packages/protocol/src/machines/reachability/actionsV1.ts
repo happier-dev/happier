@@ -29,8 +29,11 @@ export const MachineReachabilityChangeV1Schema = lazyZodSchema(() => z.discrimin
 export type MachineReachabilityChangeV1 = z.infer<typeof MachineReachabilityChangeV1Schema>;
 export const MachineReachabilityInspectInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), change: z.optional(MachineReachabilityChangeV1Schema), homeRelay: z.optional(MachineHomeRelayTargetV1Schema),
+  reviewCurrentPosture: z.optional(z.literal(true)),
 }).check(z.refine(input => !input.homeRelay || !input.change,
-  { message: 'Select either the Relay status read or a reviewed reachability change.' })));
+  { message: 'Select either the Relay status read or a reviewed reachability change.' }),
+  z.refine(input => !input.reviewCurrentPosture || !input.homeRelay && !input.change,
+    { message: 'A review of the current posture cannot be combined with a proposed change or a Relay status read.' })));
 export type MachineReachabilityInspectInputV1 = z.infer<typeof MachineReachabilityInspectInputV1Schema>;
 export const MachineReachabilityConfigureInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), change: MachineReachabilityChangeV1Schema,
