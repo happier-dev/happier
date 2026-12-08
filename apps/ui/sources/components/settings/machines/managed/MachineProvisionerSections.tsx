@@ -628,9 +628,10 @@ const styles = StyleSheet.create((theme) => ({
   flowLead: {
     gap: theme.space.s8,
   },
-  // The fold control under the grid: centred, at the grid's tight tile gap (8) above it.
+  // The fold control under the grid: centred (the box shrinks to the link, which starts its own line), at the grid's
+  // tight tile gap (8) above it.
   flowFold: {
-    alignItems: 'center',
+    alignSelf: 'center',
     marginTop: theme.space.s8,
   },
   flowLocal: {
