@@ -57,6 +57,20 @@ export function R11AgentsIsland() {
             });
         }
 
+        // Tab rails (editorialRenderer tabsBlockHTML), e.g. /enterprise#workspace: the feature pages' own owner arms them.
+        if (root.querySelector('[data-tabs]')) {
+            void import('../editorialHydrate').then((m) => {
+                root.querySelectorAll<HTMLElement>('[data-tabs]').forEach(m.armTabs);
+            });
+        }
+
+        // The Teams page's shared-session demo (data/teams.js togetherHTML) where /enterprise#together embeds it
+        if (root.querySelector('[data-ttg]')) {
+            void import('../data/enterprise.js').then((m) => {
+                root.querySelectorAll<HTMLElement>('[data-ttg]').forEach((el) => m.default.mountTogether(el.parentElement ?? el));
+            });
+        }
+
         // Paint marks, dot icons, plates, and arm icon morphs
         void Promise.all([
             import('../engines/doticon.js'),

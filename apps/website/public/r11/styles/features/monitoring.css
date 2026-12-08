@@ -28,3 +28,50 @@
 @media (max-width: 720px) {
   .ed--monitoring #ops-tabs-p-alerts .ed-fit { width: min(100%, 220px); }
 }
+
+/* ── #vantage-trace: a failed outside check, its slowest request with the SQL span that holds the time, and the agent's
+   reviewed choices, on one .aui window. Rose marks the failure; amber the choice that waits for you. */
+.ed--monitoring .mvt { --mvt-fail: #ff6b6e; font-size: 14px; }
+:root[data-theme="light"] .ed--monitoring .mvt { --mvt-fail: #d93036; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .ed--monitoring .mvt { --mvt-fail: #d93036; } }
+.ed--monitoring .mvt__check { display: flex; align-items: center; gap: 12px; padding: 16px 18px 14px; border-bottom: 1px solid var(--aui-hair); }
+.ed--monitoring .mvt__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mvt-fail); }
+.ed--monitoring .mvt__ct { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.ed--monitoring .mvt__ct b { font-size: 14.5px; font-weight: 600; line-height: 1.3; }
+.ed--monitoring .mvt__ct small { font-size: 12.5px; line-height: 1.35; color: var(--fg-3); }
+.ed--monitoring .mvt__btn { display: inline-flex; flex: none; align-items: center; height: 30px; padding: 0 12px; border-radius: 9px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--fg); background: var(--aui-fill); }
+.ed--monitoring .mvt__btn--solid { color: var(--on-btn); background: var(--btn); }
+.ed--monitoring .mvt__trace { padding: 14px 18px 16px; border-bottom: 1px solid var(--aui-hair); }
+.ed--monitoring .mvt__k { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px !important; font-size: 13px; color: var(--fg-3); }
+.ed--monitoring .mvt__k b { font: 500 13px/1.3 var(--mono); color: var(--fg); }
+.ed--monitoring .mvt__k em { margin-left: auto; font-style: normal; font-weight: 500; color: var(--fg); }
+.ed--monitoring .mvt__spans { display: grid; gap: 8px; }
+.ed--monitoring .mvt__spans li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 64px; align-items: center; gap: 12px; }
+.ed--monitoring .mvt__sn { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font: 400 12.5px/1.35 var(--mono); color: var(--fg-2); white-space: nowrap; text-overflow: ellipsis; }
+.ed--monitoring .mvt__sn i { flex: none; padding: 2px 5px; border-radius: 5px; font: 600 10.5px/1.2 var(--sans); font-style: normal; letter-spacing: .02em; color: var(--attention); background: color-mix(in srgb, var(--sun) 15%, transparent); }
+.ed--monitoring .mvt__bar { position: relative; height: 8px; border-radius: 4px; background: var(--aui-fill); }
+.ed--monitoring .mvt__bar i { position: absolute; top: 0; bottom: 0; min-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 34%, transparent); }
+.ed--monitoring .mvt__spans .is-sql .mvt__sn { color: var(--fg); }
+.ed--monitoring .mvt__spans .is-sql .mvt__bar i { background: var(--sun); }
+.ed--monitoring .mvt__ms { font-size: 12.5px; text-align: right; color: var(--fg-3); }
+.ed--monitoring .mvt__spans .is-sql .mvt__ms { font-weight: 500; color: var(--fg); }
+.ed--monitoring .mvt__agent { display: grid; gap: 12px; padding: 14px 18px 18px; }
+.ed--monitoring .mvt__say { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 1.5; color: var(--fg); text-wrap: pretty; }
+.ed--monitoring .mvt__say b { font-weight: 600; }
+.ed--monitoring .mvt__say code { padding: 1px 5px; border-radius: 5px; font: 400 12.5px/1.3 var(--mono); background: var(--aui-fill); }
+.ed--monitoring .mvt__mark { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin-top: -1px; border-radius: 50%; background: var(--aui-fill); }
+.ed--monitoring .mvt__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ed--monitoring .mvt__pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; margin-left: auto; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--attention); background: color-mix(in srgb, var(--sun) 15%, transparent); }
+:root[data-theme="dark"] .ed--monitoring .mvt__pill { color: #f0b45a; }
+.ed--monitoring .mvt__pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+/* Phone: the span names sit over their bars (no third of the width for a name), the approval pill under the buttons. */
+@media (max-width: 639px) {
+  .ed--monitoring .mvt__check { padding: 14px 14px 12px; gap: 10px; }
+  .ed--monitoring .mvt__more { display: none; }
+  .ed--monitoring .mvt__trace, .ed--monitoring .mvt__agent { padding-inline: 14px; }
+  .ed--monitoring .mvt__spans { gap: 10px; }
+  .ed--monitoring .mvt__spans li { grid-template-columns: minmax(0, 1fr) auto; row-gap: 5px; column-gap: 10px; }
+  .ed--monitoring .mvt__bar { grid-column: 1 / -1; grid-row: 2; }
+  .ed--monitoring .mvt__ms { grid-row: 1; grid-column: 2; }
+  .ed--monitoring .mvt__pill { margin-left: 0; }
+}

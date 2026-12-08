@@ -27,6 +27,10 @@
  *                           ephemeral X25519 public key ‖ 24-byte nonce ‖ box
  *   data-key envelope     packages/protocol/src/crypto/
  *                           encryptedDataKeyEnvelopeV1.ts:5-18
+ *   post-quantum seal     packages/protocol/src/crypto/xWingDraft11.ts —
+ *                           X-Wing draft-11 (X25519 + ML-KEM-768) recipient
+ *                           envelopes; accountMlDsa65.ts — ML-DSA-65 Account
+ *                           proofs and Machine installation bindings
  *   account-scoped seal   packages/protocol/src/crypto/accountScopedCipher.ts:
  *                           67-70 (per-kind key), 96-109 (XSalsa20-Poly1305)
  *   session content       apps/cli/src/api/encryption.ts:116-138 —
@@ -110,7 +114,7 @@ export const SECURITY_HOPS: ReadonlyArray<SecurityHop> = [
         id: 'device',
         label: 'Your phone',
         verb: 'Sealed here',
-        body: 'The message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else: 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is then sealed to your account’s own key with an ephemeral X25519 exchange, and it is the sealed copy the relay is handed.',
+        body: 'The message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else: 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is then sealed to your account’s own key with a hybrid key exchange, classical and post-quantum at once, and it is the sealed copy the relay is handed.',
     },
     {
         id: 'relay',

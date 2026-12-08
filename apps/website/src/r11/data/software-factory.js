@@ -24,7 +24,7 @@ const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
    / One session for all, Fix an incident (Sentry, PostHog, health checks), Daily self-repair and scheduled repository Hunts.
    Styles in /features/software-factory (.sf-drv). */
 const DRIVERS = [
-  { t: 'Tag it', d: 'Label an issue, a ticket or a Task with agent-ok, or let a teammate do it.',
+  { t: 'Tag it', d: 'Turn a GitHub issue into a linked Task and label it agent-ok, or trigger a Workflow directly from a GitHub issue event.',
     ui: `<span class="sf-drv__row">${auiMark('github', 14)}<b>Checkout stays disabled</b><span class="ed-chip ed-chip--needs">agent-ok</span></span><span class="sf-drv__row">${auiMark('linear', 14)}<b>Refunds miss the ledger</b><span class="ed-chip ed-chip--needs">agent-ok</span></span>`,
     who: 'Work a labelled queue', to: 'claims each one in order and opens a reviewed pull request.' },
   { t: 'Press your own Action', d: 'Write how issues get fixed once, with its agent. Then select a whole backlog.',
@@ -277,7 +277,7 @@ export default {
           flip: true,
           eyebrow: 'Overnight queue',
           title: 'Label issues at night, review pull requests at breakfast',
-          text: 'Turn on the Work a labelled queue starter and tag issues or Tasks with agent-ok. Happier claims each item in order, builds the fix in a new worktree or sandbox, runs an independent review, and opens a pull request, releasing its machine slot whenever a run parks to ask you a question.',
+          text: 'Turn a connected GitHub issue into a linked Happier Task and label it agent-ok, or wire a GitHub issue-opened or issue-labelled event straight into a Workflow. Work a labelled queue claims the Task with a version check, builds and tests in an isolated worktree or sandbox, runs an independent review, and opens or reuses a pull request, freeing its machine slot whenever a run parks to ask you a question.',
           points: [
             '<span><b>Priority &amp; concurrency caps</b>. Mark urgent incidents High priority to jump ahead of the backlog, and cap concurrent runs per rule.</span>',
             '<span><b>Parked runs free their slots</b>. An agent waiting for your answer gives its machine slot back immediately so other work keeps moving.</span>',
@@ -311,7 +311,7 @@ export default {
           flip: true,
           eyebrow: 'Orchestration',
           title: 'Parallel workers that finish and report back',
-          text: 'Give a lead agent a multi-part job. Once you approve the plan, workers fan out across isolated git worktrees under your approval profile. Worker questions route to the lead first, escalating to you only if the lead is offline, and you get one Finished notification with checks, PRs, and preview URLs.',
+          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions route to an eligible lead first; the lead answers what it can and passes up what belongs to you, with offline fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
           points: [
             '<span><b>One summary, not five pings</b>. Each worker wakes the lead when it finishes; Happier holds your Finished notification until the full job settles.</span>',
             '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',
@@ -351,8 +351,23 @@ export default {
           },
         },
         {
-          id: 'fleet',
+          id: 'pr-arrival',
           flip: true,
+          eyebrow: 'Incoming pull requests',
+          title: 'Review pull requests on arrival and publish to GitHub when you say',
+          text: 'When a pull request opens on a configured GitHub repository, Happier captures its head commit and starts a review under your repository rules. Contributions from outside authors hold before workspace setup until you approve. Findings stay private in Happier until you pick your verdict and the exact comments to post on GitHub.',
+          points: [
+            '<span><b>Captured head, not a moving branch</b>. Each review binds the exact commit that triggered it and checks your <code>.happier/review-rules.json</code> filters.</span>',
+            '<span><b>Outside authors wait for setup approval</b>. External or unknown PR authors pause before any workspace is prepared.</span>',
+            '<span><b>Self-hosted or Always-On</b>. Run intake on your own online machine, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured cloud target while your laptop sleeps</a> (Always-On inbound payloads are processed in transit).</span>',
+          ],
+          link: { href: '/features/reviews#incoming-pr', label: 'See incoming PR reviews →' },
+          // The Publish sheet: one verdict, the summary and the findings you pick, before anything reaches GitHub.
+          pic: { lab: 'reviews/pr-publish', size: [2880, 1880], crop: [839, 118, 1202, 860], alt: 'Publish to #2481: choose Comment, Approve or Request changes, edit the summary, and pick which findings to post to GitHub.' },
+        },
+        {
+          id: 'fleet',
+          flip: false,
           eyebrow: 'Fleet visibility & kill switch',
           title: 'See every running job and pause the factory in one tap',
           text: 'Runs "Now" puts waiting questions and approvals at the top, followed by live automation slots on every machine. Need to freeze everything during an outage? Pause all stops new schedules, triggers, Channel messages, and child spawns across your Bots while in-flight work finishes cleanly.',
@@ -369,7 +384,7 @@ export default {
         },
         {
           id: 'bots',
-          flip: false,
+          flip: true,
           eyebrow: 'Scheduled upkeep & gates',
           title: 'Bots that maintain the repo and check every deploy',
           text: 'Give recurring jobs to persistent Bots with their own schedules, instructions, and weekly Memory upkeep. Pair them with before-Action checks so a Workflow runs before every Production deploy, refusing the deploy or asking a person if a check fails.',

@@ -16,6 +16,7 @@ import { AGENT_ROSTER } from '../agentRoster';
     machines: ['Start', 'a sandbox.'], 'remote-workspaces': ['Open', 'any folder.'], providers: ['Pool', 'your accounts.'], usage: ['Track', 'your usage.'], secrets: ['Hand over', 'a secret.'],
     deployments: ['Ship to', 'production.'], servers: ['Run', 'your servers.'], databases: ['Query', 'your data.'], monitoring: ['Know', 'what broke.'],
     'software-factory': ['Ship', 'from an issue.'],
+    design: ['Design', 'beside your code.'], insights: ['Watch', 'every funnel.'], growth: ['Check SEO', 'after every deploy.'], 'always-on': ['Answer', 'while you sleep.'],
   };
   var ERA = ['A new era of', 'software development.'];
   // What you do with any Agent in Happier (true of every bundled Agent: Sessions are steered, orchestrated, monitored and

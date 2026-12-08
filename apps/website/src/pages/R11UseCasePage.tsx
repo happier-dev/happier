@@ -24,7 +24,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
  *  `mcrop` is the phone framing (editorialRenderer `shot()`); without one the shot keeps its desktop crop on phones. */
 function picOf(s: UseCaseShot, mcrop = s.mcrop) {
     if (s.kind === 'demo') return { html: demoHTML(s.id), ar: s.ar, w: s.w, alt: s.alt };
-    if (s.kind === 'real') return { real: s.id, crop: s.crop, mcrop, alt: s.alt };
+    if (s.kind === 'real') return { real: s.id, size: s.size, density: s.density, crop: s.crop, mcrop, alt: s.alt };
     const src = s.kind === 'lab' ? { lab: s.id } : { r11: s.id };
     return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt };
 }
@@ -71,6 +71,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
               .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
               .uc-cv__fig { margin-top: clamp(28px, 4vw, 48px); }
+              .uc-doc { margin-top: 28px; text-align: center; }
               .uc-cv .ed-bn { margin-top: clamp(36px, 4.4vw, 60px); }
               @media (prefers-reduced-motion: reduce) {
                 .uc-spot-link .arrow { transition: none !important; }
@@ -125,7 +126,6 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                             </div>
                             <figcaption className="ed-cap">
                                 <span>{useCase.heroCaption}</span>
-                                {useCase.heroShot.kind === 'lab' ? <span className="ed-labtag">0.3 design preview</span> : null}
                             </figcaption>
                         </figure>
                     </div>
@@ -211,7 +211,6 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                             </div>
                                             <figcaption className="ed-cap">
                                                 <span>{spot.caption}</span>
-                                                {spot.shot.kind === 'lab' ? <span className="ed-labtag">0.3 design preview</span> : null}
                                             </figcaption>
                                         </figure>
                                     </article>
@@ -268,6 +267,14 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 </li>
                             ))}
                         </ol>
+                        {useCase.setupDocHref ? (
+                            <p className="uc-doc">
+                                <a className="ed-quiet" href={useCase.setupDocHref}>
+                                    <span>Set it up step by step:</span> {useCase.setupDocLabel ?? 'Read the guide'}
+                                    <span className="arrow" aria-hidden="true">→</span>
+                                </a>
+                            </p>
+                        ) : null}
                     </div>
                 </section>
 

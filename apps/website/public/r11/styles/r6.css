@@ -653,3 +653,22 @@ canvas { display: block; }
   .stop[data-side="r"] .node { left: auto; right: -14px; }
   #main .trail { --gap: 88px; }
 }
+
+/* Round 21: the journey's drawn steps (journey-figs.js) sit in a stop's plate like its windows do; the trail closes on two
+   doors; "Keep only what you use" is a head, one plate and a ruled row of three. */
+.pl__in--fig .jfw { width: min(84%, 980px); }
+.trail__gos { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 26px; }
+.trail__end p { max-width: 22ch; }
+.trail__sub { display: block; max-width: 46ch; margin: 16px auto 0; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: balance; }
+.dy__end .dy__gos { display: flex; flex-wrap: wrap; gap: 10px; }
+#modular .modular__links { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 18px 0 0; }
+.modular__in { justify-content: center; padding: clamp(18px, 4vw, 56px); }
+.modular__in .jfw { width: min(100%, 860px); }
+#modular .triple { margin-top: clamp(24px, 3vw, 40px); }
+@media (max-width: 720px) {
+  .pl__in--fig { padding: 14px 10px; }
+  .pl__in--fig .jfw { width: 100%; }
+  .trail__end p { max-width: none; }
+  .trail__gos { flex-direction: column; align-items: stretch; }
+  .modular__in { padding: 14px 10px; }
+}

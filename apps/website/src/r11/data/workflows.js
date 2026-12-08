@@ -15,7 +15,7 @@
 // Inbound webhooks appear only as the developer-preview signed GitHub delivery (verify, rotate the secret, replay a dead
 // letter; docs extras/automations "Setting up durable push"), worded the same as Software factory. No capacity, timeout or budget promises. Agent rows name Antigravity.
 import { BUILTIN_WORKFLOW_COUNT, WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, composer as auiComposer } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, composer as auiComposer, run as auiRun, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { stepRailHTML, armStepRail, stepTabIds } from '../engines/step-rail.js';
 import { theme } from '../engines/runtime.ts';
@@ -758,10 +758,61 @@ function mountApprovals(sec) {
   show(0);
 }
 
+/* ── R21 · Public Workflow map (#public-map): what a signed-out partner sees ───────────────────────────────────────────
+   Product truth: packages/protocol/src/workflows/workMapProjectionV1.ts#projectWorkMapV1 (a read-only map of triggers,
+   branches and approval points; no run access, no Machine credentials). Owner ruling 2026-12-07: clients comment on a
+   shared Workflow without signing up. One idea: a partner reads the release map and leaves one note on its approval
+   step. Static. */
+const WFM_NODES = [
+  { id: 'trigger', g: 'tag', k: 'Trigger', t: 'Tag pushed', d: 'v* on main' },
+  { id: 'tests', g: 'terminal', k: 'Step', t: 'Run checkout tests', d: 'Agent · CI checks', wide: true },
+  { id: 'approve', g: 'user', k: 'Approval', t: 'Approve release', d: 'A person decides', gate: true },
+  { id: 'deploy', g: 'workflow', k: 'Step', t: 'Deploy to production', d: 'After approval' },
+];
+const wfmNode = (n) =>
+  `<li class="wfm__node${n.gate ? ' wfm__node--gate' : ''}${n.wide ? ' wfm__node--wide' : ''}" data-n="${n.id}"><span class="wfm__g">${auiIcon(n.g, 15)}</span><span class="wfm__t"><small>${n.k}</small><b>${n.t}</b><span>${n.d}</span></span>${n.gate ? '<span class="wfm__pin" aria-hidden="true">P</span>' : ''}</li>`;
+const publicMapHTML = () => `<div class="aui wfm" role="img" aria-label="A read-only map of the Release Workflow in a browser, opened without an account: Tag pushed, Run checkout tests, Approve release where a person decides, then Deploy to production, with a client comment pinned to the approval step.">
+  <div class="wfm__url"><span>${auiIcon('globe', 14)}</span><code>happier.dev/w/release-map</code><span class="wfm__ro">${auiIcon('eye', 13)}Read-only</span></div>
+  <div class="wfm__head"><b>Release</b><small>Shared by Northwind · no account needed</small></div>
+  <ol class="wfm__map">${WFM_NODES.map(wfmNode).join('')}</ol>
+  <p class="wfm__branch">${auiIcon('branch', 14)}<span>If the release is not approved, the Run stops and nothing deploys.</span></p>
+  <div class="wfm__cmt">
+    <p class="wfm__who"><i>P</i><b>Priya</b><small>Client · on Approve release</small></p>
+    <p class="wfm__say">Who approves when the release goes out on a weekend?</p>
+  </div>
+</div>`;
+
 /* ── Runs (#runs): the real Runs surfaces as focused crops: Runs › Now (Needs you first, then the Automation slots on
    every Machine), one Workflow's Runs table, and a single Run's Steps. */
 const RUNS_NOW = { r11: 'software-factory/runs-now', size: [2880, 1392] };
 const RUNS_LIST = { r11: 'software-factory/runs-list', size: [2880, 1520] };
+
+/* ── PR checks and check-first Runs (#pr-checks-and-check-first): a failing check on a watched PR head opens an
+   investigation Run; a check-first Run with nothing to do settles as Skipped with zero agent turns. Truth: the Investigate a
+   failing PR check starter and GitHub check outcomes (packages/protocol/src/workflows/builtins), Code steps
+   (apps/cli/src/daemon/workflows/coordinator.ts runWorkflowCodeStep). App recreations on the shared .aui primitives until
+   captures exist. Static; the tabs switch. */
+const PRC_FAIL = `<div class="aui wfc" role="img" aria-label="Investigate a failing PR check: test (ubuntu) failed on the head of pull request 2481; the Run is investigating on build-1 with the failing job log.">
+  ${auiRun({ m: 'm:github', title: 'Investigate a failing PR check', sub: '#2481 · test (ubuntu) failed on 9f3b2c1', st: auiState({ fixed: 'run', run: 'Investigating' }) })}
+  <div class="aui-body">
+    ${auiGroup({ rows: [
+      auiRow({ g: 'activity', title: 'Trigger', meta: 'Check failed' }),
+      auiRow({ g: 'monitor', title: 'Runs on', meta: 'build-1' }),
+      auiRow({ g: 'list', title: 'Evidence', meta: 'Failing job log' }),
+    ] })}
+    <div class="aui-acts">${auiBtn('Hand to a session')}${auiBtn('Open Run', 'primary')}</div>
+  </div>
+</div>`;
+const PRC_QUIET = `<div class="aui wfc" role="img" aria-label="Nightly dependency check, Skipped: the script found no outdated packages, so the agent step never started and the Run used zero agent turns.">
+  ${auiRun({ m: 'clock', title: 'Nightly dependency check', sub: 'Scheduled · 02:00 on build-1', st: auiState({ fixed: 'done', done: 'Skipped' }) })}
+  <div class="aui-body">
+    ${auiGroup({ rows: [
+      auiRow({ g: 'terminal', title: 'Check packages', sub: 'Script on build-1', meta: 'All current' }),
+      auiRow({ g: 'sparkle', title: 'Open an update PR', sub: 'Agent step', meta: 'Not started' }),
+    ] })}
+    ${auiNotice({ tone: 'quiet', title: 'Skipped · 0 agent turns', text: 'Every package is current, so the agent step never started. History keeps this note.' })}
+  </div>
+</div>`;
 
 export default {
   docs: 'https://docs.happier.dev/extras/automations',
@@ -831,7 +882,7 @@ export default {
       id: 'sentence',
       eyebrow: 'PLAIN-ENGLISH AUTOMATIONS',
       title: 'Say when it starts. Say what it&nbsp;does.',
-      lede: 'Build an automation in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime.',
+      lede: 'Build an automation in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime, select any step, and use Side Chat to revise the draft in place before you save.',
       html: sentenceHTML(),
       mount: mountSentence,
     },
@@ -861,6 +912,13 @@ export default {
       lede: 'One release Run, start to finish. It runs on its own and stops only at the amber steps, where you answer from your desk or your phone.',
       html: approvalsHTML(),
       mount: mountApprovals,
+    },
+
+    {
+      type: 'custom',
+      id: 'public-map',
+      label: 'Share a Workflow map',
+      html: `<div class="ed-spot wfm-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SHARE A WORKFLOW</p><h3 id="public-map-h">Share a readable Workflow map without granting run access</h3><p>Send a partner, client, or auditor a browser link to inspect steps and approval gates—and leave comments without signing up.</p><ul class="ed-spot__pts"><li>Every Workflow is an Artifact you can share by public link. Visitors open a read-only map in their browser showing triggers, branches, and where a person approves—without an account and without permission to run the Workflow or see your machine credentials.</li><li>Clients and reviewers can comment on the map without signing up. You review their notes inside Happier, revise the Workflow in the editor or Side Chat, and withdraw or expire the link whenever review is done.</li></ul>${more('/features/artifacts#public-link', 'See how Artifact public links work')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage wfm-stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${publicMapHTML()}</div></figure></div>`,
     },
 
     {
@@ -908,10 +966,10 @@ export default {
         {
           id: 'action-checks',
           eyebrow: 'ACTION HOOKS',
-          title: 'Run checks before or after any Happier&nbsp;Action.',
+          title: 'Run checks before or after eligible Happier&nbsp;Actions.',
           text: 'Attach a workflow before a production deploy or after every commit. Wait for the check’s verdict, refuse with a clear reason, or pause for a human to approve.',
           points: [
-            'Run automated checks before a Production deploy or after any commit or Happier Action',
+            'Run automated checks before a Production deploy or after a commit or an eligible Happier Action',
             'Wait for a structured pass/fail verdict, refuse with a clear reason, or let a person approve',
             'Run on the acting person’s machine, and ask again if a shared check’s steps ever change',
           ],
@@ -921,7 +979,7 @@ export default {
         {
           id: 'automations-everywhere',
           eyebrow: 'AUTOMATIONS EVERYWHERE',
-          title: 'Attach automations to every server, database, and health&nbsp;check.',
+          title: 'Attach automations to supported servers, databases, and health&nbsp;checks.',
           text: 'Every Machine, Environment, Database, Health check, and Backup has its own Automations section, so a failed deploy or down service immediately starts a deduplicated investigation.',
           points: [
             'Open the Automations tab on any Machine, Environment, Database, Health check, or Backup',
@@ -953,6 +1011,25 @@ export default {
       lede: `${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and Test run checks the saved copy in place. Inside a session, habits keep the work moving after every turn.`,
       html: recipesHTML(),
       mount: mountRecipes,
+    },
+
+    {
+      type: 'tabs',
+      id: 'pr-checks-and-check-first',
+      eyebrow: 'PR CHECKS & CHECK FIRST',
+      title: 'Investigate failing PR checks, and skip agent turns when nothing is&nbsp;wrong.',
+      lede: 'React when CI turns red on a watched pull request, and put a fast script ahead of an agent so quiet checks finish with zero model turns. <a href="/features/software-factory">See the full Software Factory →</a>',
+      railLabel: 'PR checks and check-first runs',
+      items: [
+        { id: 'pr-check', label: 'Failing PR check', icon: 'issue', title: 'Open an investigation when a check fails.',
+          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. When a check fails on a watched PR head, Happier opens an investigation Run on your chosen machine or sandbox with the failing check evidence, so you can inspect the cause or hand a fix to a session.',
+          points: ['Reacts to check outcomes on the pull requests you watch', 'The Run starts with the failing job’s log and annotations', 'Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured target when your laptop is closed</a>'],
+          pic: { html: PRC_FAIL, ar: 1.25, w: 520 } },
+        { id: 'check-first', label: 'Check first', icon: 'clock', title: 'Check first, and finish quietly when nothing is wrong.',
+          text: 'Start a scheduled or event-driven Workflow with a script or Code step on your machine or sandbox. When the check finds nothing to do, the Run settles as <b>Skipped</b> with a short explanation in History and zero agent turns.',
+          points: ['Start from a schedule or any supported event', 'A script or Code step runs first, on your machine or sandbox', 'Nothing to do means no agent turn at all'],
+          pic: { html: PRC_QUIET, ar: 1.25, w: 520 } },
+      ],
     },
 
     {

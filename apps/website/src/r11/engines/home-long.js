@@ -11,6 +11,7 @@ import { paintPlate, castReady } from './plate-art.js';
 import { paintFigs, armRise, armLook, resetLook, getCast } from './figures.js';
 import { computeTopologyHTML, mountComputeTopology } from './compute-topology.js';
 import { paintMarks } from './marks-r11.js';
+import { journeyFigHTML, armJourneyFigs } from './journey-figs.js';
 
 export const LONG = document.documentElement.dataset.home !== 'short';
 // The exports other modules call; in the short home they do nothing.
@@ -198,13 +199,15 @@ function stopHTML(s) {
   }
   if (s.kind === 'duo') body = `<div class="duo">${stopHead(s)}${plate(s.palette, '0.5,0.12,0.8', `<div class="pl__in pl__in--tall">${phoneEl(s.phone, alt)}</div>`, 'pl--stop')}</div>${stopNote(s)}`;
   if (s.kind === 'alarm') body = `<div class="duo duo--alarm">${stopHead(s)}${plate(s.palette, '0.5,0.1,0.9', `<div class="pl__in pl__in--crop"><div class="win${s.phone ? ' only-wide' : ''}">${shot(s.crop.real, s.crop.box, alt).html}</div>${s.phone ? phoneEl(s.phone, alt, 'only-narrow dev--flow') : ''}</div>`, 'pl--stop')}</div>${wantNote(s)}`;
+  // A step without a real capture yet: the figure journey-figs.js draws for it, framed like a window.
+  if (s.kind === 'fig') body = stopHead(s) + plate(s.palette, pdisc(s), `<div class="pl__in pl__in--stop pl__in--fig" data-align="${s.align}">${journeyFigHTML(s.fig)}</div>`, 'pl--stop') + stopNote(s);
   if (s.kind === 'pair') body = stopHead(s) + plate(s.palette, '0.5,0.2,0.62', `<div class="pl__in pl__in--twin">${s.phones.map((p) => phoneEl(p, alt)).join('')}</div>`, 'pl--stop') + wantNote(s);
   return `<section class="stop${s.big ? ' stop--big' : ''}${s.needs ? ' stop--needs' : ''}${s.keep ? ' stop--keep' : ''}" id="stop-${s.id}" data-side="${s.side}" data-st="${s.st}" aria-label="${s.time}">${body}</section>`;
 }
 const threadHTML = () => `<div class="trail" id="trail"><div class="thread" id="thread" aria-hidden="true"></div>
-    <header class="stop stop--intro" id="stop-intro" data-side="l" data-quiet><p class="stamp"><i class="node" data-node></i><span>An example day</span></p><h3 class="m__t m__t--big">Follow one idea from lunch to the train home.</h3><p class="stop__p">The people and the bug are made up. Every screen is the real app.</p></header>
+    <header class="stop stop--intro" id="stop-intro" data-side="l" data-quiet><p class="stamp"><i class="node" data-node></i><span>One project, start to finish</span></p><h3 class="m__t m__t--big">Follow one checkout redesign from idea to live metrics.</h3><p class="stop__p">One fictional storefront, eight concrete handoffs. Coding stays at the center; every other step is optional.</p></header>
     ${STOPS.map(stopHTML).join('')}
-    <div class="trail__end" id="trailEnd"><p data-quiet>From first idea to production fix. <span class="soft">All in one place.</span></p>${slugGo('software-factory', 'trail__go')}</div>
+    <div class="trail__end" id="trailEnd"><p data-quiet>From first conversation to post‑deploy diagnosis.</p><span class="trail__sub" data-quiet>All in one workspace, on your machines or with Happier Cloud keeping triggers awake.</span><div class="trail__gos"><a class="btn btn--solid" href="/use-cases">See concrete use cases${ARROW}</a><a class="btn btn--ghost" href="${featureHref('software-factory')}">See the software factory${ARROW}</a></div></div>
   </div>`;
 
 // ── Yours: the seat, the proof, the table, the stack, the money ──────────────────────────────────────────────────────
@@ -218,6 +221,7 @@ CHAPTERS.forEach((ch, i) => {
   page.innerHTML = chHead(ch, i) + (MOMENT[ch.id]?.(ch) || '') + (ch.id === 'production' ? threadHTML() : '') + ledgerHTML(ch, i) + cardsHTML(ch) + (AFTER[ch.id]?.() || '');
 });
 const ctpRoot = $('#run-anywhere'); if (ctpRoot) mountComputeTopology(ctpRoot);
+armJourneyFigs($('#trail'));
 // ── The capability map: the feature groups (features-index.js GROUPS), each with its job and its lead pages, then the two
 // places Happier runs and one door to every feature. Everything is visible at once and nothing changes on arrival; phones
 // show the same groups as short rows. Each chapter below keeps its own way in through the pill. ─────────────────────────

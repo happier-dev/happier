@@ -23,6 +23,7 @@ import { paintMarks } from '../engines/marks-r11.js';
 
 import { REVIEW_FINDINGS as FINDINGS, REVIEW_FINDINGS_PHONE as FINDINGS_PHONE, FINDING_PHONE } from '../shared/reviewCaptures.js';
 import { reserveHTML } from '../engines/reserve.js';
+import { head as auiHead, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 const START = { lab: 'reviews/start-sheet', size: [2880, 3640] };
 const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
 const FIXED = { lab: 'reviews/detail-fixed', size: [2880, 3006] };
@@ -911,6 +912,22 @@ function mountWalk(sec) {
   paintAll(root);
 }
 
+/* ── Incoming pull requests (#incoming-pr): one newly opened PR from an outside author, its captured head, and setup held
+   until you approve. Truth: packages/protocol/src/workflows/builtins/pullRequestReview.ts (captured head, external-author
+   setup hold, Quick or Standard composition) and .happier/review-rules.json filters. An app recreation on the shared .aui
+   primitives until a capture of an incoming card exists. Static. */
+const INCOMING_PR = `<div class="aui rv-in" role="img" aria-label="An incoming pull request, #2512 Add Redis session store from an outside contributor: captured head 4e1c9a2, a Quick review ready to run, and setup waiting for your approval.">
+  ${auiHead({ mark: 'm:github', title: 'Add Redis session store', sub: '#2512 · outside contributor', more: false })}
+  <div class="aui-body">
+    ${auiGroup({ rows: [
+      auiRow({ g: 'branch', title: 'Captured head', meta: '<code>4e1c9a2</code>' }),
+      auiRow({ g: 'search', title: 'Review', meta: 'Quick' }),
+    ] })}
+    ${auiNotice({ title: 'Setup waits for you', text: 'An outside author opened this pull request. No workspace is prepared until you approve.', acts: `${auiBtn('Approve setup', 'primary')}${auiBtn('Not now')}` })}
+    <p class="rv-in__note">Findings stay private in Reviews until you publish.</p>
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/code/reviews',
 
@@ -1100,6 +1117,19 @@ export default {
           cap: 'Choose your PR verdict and pick the exact findings to post before publishing to your Git forge.',
         },
         {
+          id: 'incoming-pr',
+          eyebrow: 'ON ARRIVAL',
+          title: 'Review pull requests as they arrive',
+          text: 'Connect a GitHub repository to the built-in Pull Request Review starter. Each matching pull request runs your Quick or Standard reviewer composition against the captured head commit and lands in your private Reviews list, never auto-posting to GitHub until you publish.',
+          points: [
+            '<b>Repository rules decide what runs.</b> Filter by base branch, draft state, author kind, and ignored paths in <code>.happier/review-rules.json</code>, or press <b>Review anyway</b> on a skipped PR.',
+            '<b>External-author hold.</b> Pull requests from outside or unknown authors wait for your approval before workspace setup runs.',
+            '<b>Your account, your verdict.</b> Pick Comment, Approve, or Request changes and select exact findings to post from your connected GitHub account.',
+          ],
+          link: { href: '/features/software-factory#pr-arrival', label: 'Connect it to the Software Factory →' },
+          pic: { html: INCOMING_PR, ar: 1.05, w: 460 },
+        },
+        {
           id: 'codebase-scans',
           eyebrow: 'WHOLE-REPO AUDITS',
           title: 'Scan your entire codebase for bugs and security flaws.',
@@ -1226,7 +1256,7 @@ export default {
         { icon: 'clock', title: 'Before your change, or in it', text: 'Findings the evidence shows were already there say so; unknown stays unknown.' },
         { icon: 'search', title: 'Start a review from anywhere', text: 'The composer, the session menu, the command palette, <code>/review</code> or the voice panel.' },
         { icon: 'branch', title: 'Open a PR in its own worktree', text: 'Check out a PR or MR into a worktree session without touching your branch.' },
-        { icon: 'check', href: '/features/issues#merge-readiness', title: 'Get a pull request through CI', text: 'See why Merge is blocked, reproduce a failed check on your Machine, and let a watched session fix it (in development).' },
+        { icon: 'check', href: '/features/issues#merge-readiness', title: 'Get a pull request through CI', text: 'See why Merge is blocked, reproduce a failed check on your Machine, and open an investigation Run or watched session to fix it.' },
         { icon: 'cube', href: 'https://docs.happier.dev/code/reviews', title: 'Plugin SDK for engines and forges', text: 'Build your own review engine or forge publisher.' },
       ],
     },

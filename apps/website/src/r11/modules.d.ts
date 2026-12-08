@@ -72,6 +72,7 @@ declare module '*.js' {
     // engines/step-rail.js: the site's one step rail (markup, ids and client arming).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function stepRailHTML(opts: { id: string; stops: Array<Record<string, any>>; label: string; selected?: number; panel?: string }): string;
+    export function modularFigHTML(): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function stepTabIds(id: string, stop: Record<string, any> | undefined, i: number): { tab: string; panel: string };
     export function armStepRail(

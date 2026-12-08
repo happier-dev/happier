@@ -1399,8 +1399,35 @@ html.light .ed--artifacts {
   .ed--artifacts .bdd-facts, .ed--artifacts [data-bdd-refunds], .ed--artifacts .bdd-reply { display: none; }
 }
 
-/* R19 X3 · #public-link on phones: a link that ends when you say. Expiry, opens, the open count and Turn off stay;
-   who can open it, consent and network access return on wider screens. */
+/* R21 · #public-link: the owner's Share sheet and the signed-out preview it produces. Both views share one cell, so the
+   switch never moves the page; it opens on the client view. */
+.ed--artifacts .bpl-split .ed-spot__text > .ed-quiet { margin-top: 16px; }
+.ed--artifacts .bpl { display: grid; justify-items: center; gap: 14px; width: 100%; max-width: 480px; margin: 0 auto; }
+.ed--artifacts .bpl__stack { display: grid; width: 100%; }
+.ed--artifacts .bpl__p { grid-area: 1 / 1; display: grid; align-items: start; transition: opacity .25s; }
+.ed--artifacts .bpl[data-view='client'] [data-bpl-p='owner'], .ed--artifacts .bpl[data-view='owner'] [data-bpl-p='client'] { visibility: hidden; opacity: 0; }
+.ed--artifacts .bpc { padding: 0; }
+.ed--artifacts .bpc__url { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 11px 14px; border-bottom: 1px solid var(--line); color: var(--fg-3); }
+.ed--artifacts .bpc__url code { flex: 1; min-width: 0; overflow: hidden; font-size: 12.5px; color: var(--fg-2); text-overflow: ellipsis; white-space: nowrap; }
+.ed--artifacts .bpc__url span { flex: none; font-size: 11.5px; }
+.ed--artifacts .bpc__doc { display: grid; gap: 8px; padding: 14px 18px 12px; }
+.ed--artifacts .bpc__h { font: 600 16px/1.25 var(--sans); color: var(--fg); }
+.ed--artifacts .bpc__doc p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--fg-2); }
+.ed--artifacts .bpc__doc mark { padding: 0 2px; border-radius: 3px; color: var(--fg); background: color-mix(in srgb, var(--sun) 24%, transparent); }
+.ed--artifacts .bpc__form { display: grid; gap: 8px; margin: 0 14px 14px; padding: 12px; border-radius: 12px; background: var(--fill-1, rgba(127, 127, 127, .08)); box-shadow: inset 0 0 0 1px var(--line); }
+.ed--artifacts .bpc__as { display: flex; align-items: center; gap: 8px; margin: 0; }
+.ed--artifacts .bpc__as i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 10px/1 var(--sans); font-style: normal; color: #fff; background: #3f7fd0; }
+.ed--artifacts .bpc__as b { font-size: 13px; font-weight: 600; color: var(--fg); }
+.ed--artifacts .bpc__as small { font-size: 12px; color: var(--fg-3); }
+.ed--artifacts .bpc__in { margin: 0; font-size: 13px; line-height: 1.5; color: var(--fg); }
+.ed--artifacts .bpc__acts { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 0; font-size: 12px; color: var(--fg-3); }
+.ed--artifacts .bpc__acts > span { grid-area: 1 / 1; }
+.ed--artifacts .bpc__acts > .bpc__send { grid-area: 1 / 2; }
+.ed--artifacts .bpc[data-sent='true'] .bpc__acts > span:first-child { color: var(--fg); }
+.ed--artifacts .bpc__send:disabled { opacity: .5; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .ed--artifacts .bpl__p { transition: none; } }
 @media (max-width: 720px) {
-  .ed--artifacts #public-link .bal-rows > div:is(:nth-child(1), :nth-child(4), :nth-child(5)) { display: none; }
+  .ed--artifacts .bpc__doc p:first-of-type { display: none; }
+  .ed--artifacts .bpc__url span { display: none; }
+  .ed--artifacts .bpl .bal-rows > div:nth-child(3), .ed--artifacts .bpl .bal-foot { display: none; }
 }

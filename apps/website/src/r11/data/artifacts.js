@@ -611,7 +611,7 @@ const SAVE_VISUAL = `<div class="bas bx-glass">
 
 /* ── Public links: the real options, nothing more ──────────────────────────────────────────────── */
 
-const PUBLIC_LINK = `<div class="bal bx-glass">
+export const PUBLIC_LINK = `<div class="bal bx-glass">
   <p class="bal-h"><span class="bda-av is-globe">${I.globe}</span><span><b>Public link</b><small>Checkout rounding spec · read-only</small></span><span class="bal-on" aria-hidden="true"></span></p>
   <div class="bal-url"><code>happier.dev/a/7f3kq2</code><span class="bda-mini">${I.copy}Copy</span><span class="bda-mini">QR code</span></div>
   <dl class="bal-rows">
@@ -625,9 +625,68 @@ const PUBLIC_LINK = `<div class="bal bx-glass">
   <p class="bal-foot"><span class="bda-mini">Turn off</span><small>Turning it off stops the link at once. You can make a new one any time.</small></p>
 </div>`;
 
+/* ── R21 · Public previews where clients comment without signing up ─────────────────────────────────────────────────
+   Owner ruling 2026-12-07: client comments without sign-up are presented for Designs, Workflow maps and Markdown
+   documents. One idea: the owner's Share sheet and the signed-out preview it produces, where a client comments on a
+   Markdown spec. Opens on the client view; the owner's controls are one tap away. Both views share one cell. */
+const PL_OWNER = `<div class="bal bx-glass">
+  <p class="bal-h"><span class="bda-av is-globe">${I.globe}</span><span><b>Public link</b><small>Checkout rounding spec · Markdown</small></span><span class="bal-on" aria-hidden="true"></span></p>
+  <div class="bal-url"><code>happier.dev/a/7f3kq2</code><span class="bda-mini">${I.copy}Copy</span></div>
+  <dl class="bal-rows">
+    <div><dt>Allow comments</dt><dd><span class="bal-sw is-on" aria-hidden="true"></span></dd></div>
+    <div><dt>Expires</dt><dd><span class="bal-seg"><b>7 days</b><span>30 days</span><span>Never</span></span></dd></div>
+    <div><dt>Require consent</dt><dd><span class="bal-sw is-on" aria-hidden="true"></span></dd></div>
+  </dl>
+  <p class="bal-act">${I.comment}<b>2 client comments</b><small>Newest 20 min ago</small><span class="bda-mini">Open</span></p>
+  <p class="bal-foot"><span class="bda-mini">Turn off</span><small>Turning it off stops the link at once.</small></p>
+</div>`;
+const PL_CLIENT = `<div class="bal bx-glass bpc" data-bpc data-sent="false">
+  <p class="bpc__url">${I.globe}<code>happier.dev/a/7f3kq2</code><span>No account needed</span></p>
+  <div class="bpc__doc">
+    <b class="bpc__h">Checkout rounding spec</b>
+    <p>Prices are stored in cents. The server rounds each line item once, half up, before tax is added.</p>
+    <p><mark>Refunds use the amount that was charged</mark>, so a partial refund never creates a new rounding difference.</p>
+  </div>
+  <div class="bpc__form">
+    <p class="bpc__as"><i>S</i><b>Sam</b><small>Guest · Acme</small></p>
+    <p class="bpc__in">Should partial refunds show the rounding on the receipt?</p>
+    <p class="bpc__acts ed-reserve"><span data-bpc-done>Comments go to the owner in Happier.</span><span class="ed-ghost" aria-hidden="true">Sent. Replies appear on this link.</span><button type="button" class="bda-mini bpc__send" data-bpc-send>Comment</button></p>
+  </div>
+</div>`;
+const PUBLIC_LINK_TABS = `<div class="bpl" data-bpl data-view="client">
+  <div class="ed-seg" role="radiogroup" aria-label="Whose view">
+    <button type="button" role="radio" aria-checked="false" data-bpl-go="owner">Owner view</button>
+    <button type="button" role="radio" aria-checked="true" data-bpl-go="client">Client view</button>
+  </div>
+  <div class="bpl__stack">
+    <div class="bpl__p" data-bpl-p="owner" inert>${PL_OWNER}</div>
+    <div class="bpl__p" data-bpl-p="client">${PL_CLIENT}</div>
+  </div>
+</div>`;
+
+function mountPublicLink(sec) {
+  const root = sec.querySelector('[data-bpl]');
+  if (!root) return;
+  const btns = [...root.querySelectorAll('[data-bpl-go]')];
+  btns.forEach((b) =>
+    b.addEventListener('click', () => {
+      btns.forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+      root.dataset.view = b.dataset.bplGo;
+      root.querySelectorAll('[data-bpl-p]').forEach((p) => (p.inert = p.dataset.bplP !== b.dataset.bplGo));
+    }),
+  );
+  const card = root.querySelector('[data-bpc]');
+  const done = root.querySelector('[data-bpc-done]');
+  root.querySelector('[data-bpc-send]')?.addEventListener('click', (e) => {
+    card.dataset.sent = 'true';
+    e.currentTarget.disabled = true;
+    if (done) done.textContent = 'Sent. Replies appear on this link.';
+  });
+}
+
 /* ── Agents work with Artifacts through Actions ───────────────────────────────────────────────── */
 
-const AGENT_TOOLS = `<div class="bas bx-glass">
+export const AGENT_TOOLS = `<div class="bas bx-glass">
   <p class="bas-bar"><canvas data-mark="claude" data-size="14" aria-hidden="true"></canvas><b>Fix the refunds section</b><small>Claude Code · shop-web</small></p>
   <div class="bas-feed">
     <p class="bas-you">Sam left a comment on the rounding spec about refunds. Can you sort it out?</p>
@@ -660,6 +719,7 @@ export default {
       label: 'One library for everything worth keeping',
       items: [
         { icon: 'file', label: 'Documents' },
+        { icon: 'palette', label: 'Designs' },
         { icon: 'terminal', label: 'Code' },
         { icon: 'image', label: 'PDFs and images' },
         { icon: 'apps', label: 'Agent-built apps' },
@@ -733,27 +793,25 @@ export default {
     {
       type: 'spotlights',
       id: 'agents-and-links',
-      label: 'Agents and public links',
+      label: 'Agents and Artifacts',
       items: [
         {
           id: 'agents',
           eyebrow: 'AGENTS',
           title: 'Your agents read, file and suggest, and you stay in charge',
-          text: 'Agents work with Artifacts through the same Actions as the app: search, read, save, file into folders, reply to comments and suggest edits. A suggestion waits for someone who can edit; an agent never accepts its own change.',
+          text: 'Agents work with Artifacts through the same Actions as the app: search, read, save, file into folders, reply to comments, and suggest edits. While editing a text draft, open Side Chat to revise a passage in place with one-click Undo before you save. A suggestion always waits for someone who can edit; an agent never accepts its own change.',
           points: ['About thirty Artifact Actions, also in the CLI and over MCP', 'Mention an agent in a comment to get an answer or a suggested edit', 'If the document changed meanwhile, nothing is applied'],
           pic: { html: AGENT_TOOLS, ar: 1.05, w: 560 },
           cap: 'An agent answers a comment and suggests an edit. It lands when a person accepts it.',
         },
-        {
-          id: 'public-link',
-          eyebrow: 'PUBLIC LINKS',
-          title: 'Share outside your Team with a link that ends when you say',
-          text: 'Turn on a read-only public link for anyone, or only for signed-in viewers. Set it to expire, stop after a number of opens, ask for consent first, and keep agent-built apps off the network. See how often it was opened and turn it off in one click.',
-          points: ['Expires in 7 days, 30 days or never', 'Unlimited, 10 or 50 opens', 'A QR code for a phone in the room'],
-          pic: { html: PUBLIC_LINK, ar: 1.05, w: 520 },
-          cap: 'The public link options for one Artifact.',
-        },
       ],
+    },
+    {
+      type: 'custom',
+      id: 'public-link',
+      label: 'Public previews where clients comment without signing up',
+      html: `<div class="ed-spot ed-spot--flip bpl-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">PUBLIC LINKS</p><h3 id="public-link-h">Public previews where clients comment without signing up</h3><p>Share a Design, Workflow map, or Markdown document as a public link with a browser preview. Clients open it without creating an account and leave comments directly on the work; you see their comments in Happier, reply, or ask an agent to draft a revision while you stay in charge of every change. Set links to expire, cap opens, ask for consent first, or turn them off in one click. Serve links from your own self-hosted Home, or let Happier Cloud host the public preview so your home machine stays private.</p><ul class="ed-spot__pts"><li>Works for Designs (frozen snapshots), Workflow maps, and Markdown documents</li><li>Clients comment without signing up; your replies appear on the same link</li><li>Expiry (7 days, 30 days, or never), open limits, consent gates, and one-click revocation</li></ul><a class="ed-quiet" href="/features/design#reviews">See Design client previews <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas><div class="ed-spot__pic">${PUBLIC_LINK_TABS}</div></div><figcaption class="ed-cap"><span>A client comments on a Markdown spec without an account; the owner’s Share sheet is one tap away.</span></figcaption></figure></div>`,
+      mount: mountPublicLink,
     },
     {
       type: 'gets',

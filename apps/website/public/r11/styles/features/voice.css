@@ -244,3 +244,118 @@
 @media (max-width: 374px) {
   .ed--voice .vtw__note-t { min-height: 7.25em; }
 }
+
+/* ── The voice agent (#voice-agent): the call's steps beside one Voice window ──────────────────────────────────────────
+   Three scenes share one grid cell (the tallest sets the height), so a tap never moves the page; nothing plays on arrival. */
+.vag__stage { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); align-items: center; gap: clamp(20px, 3vw, 44px); padding: clamp(18px, 3vw, 44px); }
+.ed--voice .vag__pick { position: relative; z-index: 1; min-width: 0; padding: clamp(8px, 1vw, 12px); background: radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%), color-mix(in srgb, var(--bg-1) 90%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.vag__rail { padding: 0; }
+.vag__rail > li { padding: 0; min-height: 0; }
+.vag__rail button { display: grid; gap: 4px; width: 100%; padding: 14px 14px 15px; border: 0; border-radius: 10px; font: 400 14px/1.5 var(--sans); text-align: left; color: var(--fg-2); background: transparent; cursor: pointer; transition: background-color .2s, color .2s; }
+.vag__rail button:hover { color: var(--fg); }
+.vag__rail button[data-on] { color: var(--fg-2); background: var(--fill-2); }
+.vag__rail button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.vag__k { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-3); }
+.vag__k i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font: 500 11px/1 var(--sans); font-style: normal; font-variant-numeric: tabular-nums; color: var(--fg-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.vag__rail button[data-on] .vag__k { color: var(--sun-ink); }
+.vag__rail button[data-on] .vag__k i { color: var(--bg); background: var(--fg); box-shadow: none; }
+.vag__h { font-size: 15.5px; font-weight: 500; line-height: 1.35; color: var(--fg); }
+.vag__t { text-wrap: pretty; }
+.vag__win { position: relative; z-index: 1; min-width: 0; }
+.vag__scenes { display: grid; flex: 1; min-height: 0; }
+.vag__scene { grid-area: 1 / 1; display: flex; flex-direction: column; min-width: 0; transition: opacity .2s var(--ease-out); }
+.vag__scene[data-off] { visibility: hidden; opacity: 0; }
+.vag__win .aui-head__mark { background: none; }
+.vag__feed .aui-feed__in { gap: 12px; padding-bottom: 12px; }
+.vag__say small { display: block; margin-top: 4px; font-size: 11.5px; color: var(--fg-3); }
+.vag__from { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--attention); }
+:root[data-theme="dark"] .vag__from { color: #f0b45a; }
+.vag__from b { font-weight: 600; }
+/* The card slot keeps one card's height in every scene, so the feed above it ends on the same line. */
+.vag__slot { min-height: 118px; padding: 0 14px 14px; display: flex; flex-direction: column; justify-content: flex-end; }
+.vag__card { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--aui-fill); box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vag__card-h { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.vag__card-h b { font-weight: 600; }
+.vag__card-h span { color: var(--fg-3); }
+.aui .vag__card code { justify-self: start; padding: 2px 7px; border-radius: 6px; font: 400 12.5px/1.4 var(--mono); background: var(--aui-fill); }
+.vag__acts { display: flex; justify-content: flex-end; gap: 8px; }
+.vag__done { display: inline-flex; align-items: center; justify-self: end; gap: 6px; height: 28px; font-size: 12.5px; font-weight: 500; color: var(--live); }
+.vag__why { display: none; }
+.ed .vag__more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin: 18px 0 0; }
+.ed .vpipe__plans span { font-size: 14px; color: var(--fg-3); }
+
+/* ── Screen context (#screen-aware): the Workflow editor, its selected step, and the Voice Island ──────────────────── */
+.vsa__stage { display: grid; gap: 16px; padding: clamp(18px, 3vw, 44px); }
+.vsa__top { position: relative; z-index: 1; display: flex; justify-content: center; }
+.vsa__win { position: relative; z-index: 1; min-height: 420px; }
+.vsa__main { position: relative; }
+.vsa__main .aui-head__mark { background: none; }
+.vsa__flow { display: grid; gap: 22px; justify-items: center; padding: 18px 20px 104px; }
+.vsa__node { position: relative; display: flex; align-items: center; gap: 12px; width: min(100%, 320px); padding: 12px 14px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vsa__node + .vsa__node::before { content: ""; position: absolute; left: 50%; top: -22px; height: 22px; width: 1px; background: var(--aui-hair); }
+.vsa__node[data-on] { box-shadow: inset 0 0 0 1.5px var(--fg); }
+.vsa__node span { display: grid; min-width: 0; }
+.vsa__node b { font-size: 14px; font-weight: 600; }
+.vsa__node small { overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.vsa__side { gap: 10px; padding: 14px 16px 18px; width: clamp(280px, 40%, 380px); }
+.vsa__tabs { display: flex; gap: 4px; font-size: 13px; color: var(--fg-3); }
+.vsa__tabs span { padding: 4px 10px; border-radius: 8px; }
+.vsa__tabs span[data-on] { color: var(--fg); background: var(--aui-fill); font-weight: 500; }
+.aui .vsa__h { margin-top: 6px; font-size: 15px; font-weight: 600; }
+.aui .vsa__lbl { margin-top: 4px; font-size: 12px; font-weight: 500; color: var(--fg-3); }
+.vsa__prompt p { padding: 11px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; text-wrap: pretty; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vsa__edit { font-size: 12.5px; color: var(--fg-3); }
+.vsa__edit > span { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.vsa__edit .aui-btn { margin-left: auto; }
+.vsa__ret li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 10px; font-size: 13px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vsa__ret small { font-size: 12px; color: var(--fg-3); }
+/* Before / After: both states share each slot (.ed-reserve), the other one hidden, so the window never changes size. */
+.vsa [data-vsa-only] { transition: opacity .2s var(--ease-out); }
+.vsa[data-state="before"] [data-vsa-only="after"], .vsa[data-state="after"] [data-vsa-only="before"] { visibility: hidden; opacity: 0; }
+.vsa[data-state="after"] .vsa__prompt p[data-vsa-only="after"] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--live) 55%, transparent); }
+.vsa__island { position: absolute; z-index: 2; left: 16px; bottom: 16px; width: min(400px, calc(60% - 32px)); }
+.vsa__is { display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px 12px; border-radius: 20px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
+.vsa__is .vtw__is-t > span { white-space: normal; text-wrap: pretty; line-height: 1.4; }
+.vsa__pts { margin-top: clamp(28px, 3vw, 44px); }
+.ed .vsa__pts + .vag__more { margin-top: clamp(20px, 2.4vw, 28px); }
+@media (prefers-reduced-motion: reduce) {
+  .vag__scene, .vsa [data-vsa-only] { transition: none; }
+}
+
+@media (max-width: 900px) {
+  .vag__stage { grid-template-columns: minmax(0, 1fr); }
+}
+/* Phones: one column. #voice-agent's steps become one row of three short tabs over the window, and the chosen step's
+   words sit under it in a slot that reserves the longest. #screen-aware keeps the selected step's pane and the Island
+   (the step column steps aside) with Before / After below it. */
+@media (max-width: 720px) {
+  .vag__stage, .vsa__stage { padding: 12px; gap: 12px; }
+  .ed--voice .vag__pick { padding: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; border: 0; }
+  .vag__rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .vag__rail > li + li::before { display: none; }
+  .vag__rail button { padding: 9px 8px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); background: color-mix(in srgb, var(--bg-1) 80%, transparent); }
+  .vag__rail button[data-on] { box-shadow: inset 0 0 0 1px var(--line-2); }
+  .vag__k { justify-content: center; font-size: 13px; }
+  .vag__h, .vag__t { display: none; }
+  .vag__slot { min-height: 112px; padding: 0 10px 10px; }
+  .vag__feed .aui-feed__in { gap: 10px; }
+  .vag__why { position: relative; z-index: 1; display: grid; margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+  .vag__why b { font-weight: 500; color: var(--fg); }
+  .vsa__top { order: 2; }
+  .vsa__win { min-height: 0; flex-direction: column; }
+  .vsa__main .aui-head { padding-bottom: 4px; }
+  .vsa__flow { display: none; }
+  .vsa__side { width: auto; border-left: 0; background: none; padding: 4px 14px 12px; }
+  .vsa__tabs { display: none; }
+  .vsa__island { position: relative; left: auto; bottom: auto; width: auto; margin: 0 10px 10px; }
+}
+/* Phones: the window keeps one height for all three scenes and older turns slide under its top edge, as in the app. */
+@media (max-width: 720px) {
+  .vag__win { height: 404px; }
+  .vag__scenes { height: 100%; }
+  .vag__scene { height: 100%; min-height: 0; }
+  .vag__slot { flex: none; }
+  .vag__say small, .vag .aui-you small { display: none; }
+  .vag__k { white-space: nowrap; }
+  .vag__k i { display: none; }
+}

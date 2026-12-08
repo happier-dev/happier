@@ -166,6 +166,108 @@ export function R11SecurityPage() {
                 padding-top: 28px;
                 border-top: 1px solid var(--line);
               }
+              .sec-pq {
+                display: grid;
+                justify-items: center;
+                gap: 18px;
+                margin: 0 0 clamp(36px, 4vw, 56px);
+              }
+              .sec-pq__ring {
+                position: relative;
+                border-radius: var(--r-4);
+                border: 1px solid var(--line-2);
+              }
+              .sec-pq__ring--outer {
+                width: min(100%, 600px);
+                padding: 34px clamp(16px, 3vw, 32px) clamp(18px, 2.4vw, 28px);
+              }
+              .sec-pq__ring--inner {
+                padding: 34px clamp(14px, 2.6vw, 28px) clamp(16px, 2vw, 24px);
+                border-color: color-mix(in srgb, var(--sun) 55%, var(--line-2));
+                background: color-mix(in srgb, var(--sun) 5%, transparent);
+              }
+              .sec-pq__tag {
+                position: absolute;
+                top: 11px;
+                left: clamp(14px, 2.6vw, 28px);
+                display: flex;
+                flex-wrap: wrap;
+                align-items: baseline;
+                gap: 0 8px;
+                font-size: 13px;
+                line-height: 1.3;
+                color: var(--fg-2);
+              }
+              .sec-pq__tag b {
+                font-weight: 500;
+                color: var(--fg);
+              }
+              .sec-pq__tag code {
+                font-family: var(--mono);
+                font-size: 12px;
+                color: var(--fg-3);
+              }
+              .sec-pq__key {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 12px;
+                padding: 14px 16px;
+                border-radius: var(--r-3);
+                background: var(--sheet);
+                border: 1px solid var(--sheet-edge);
+              }
+              .sec-pq__key canvas {
+                width: 30px;
+                height: 30px;
+                flex: none;
+              }
+              .sec-pq__key b {
+                display: block;
+                font-weight: 500;
+                font-size: 15px;
+                color: var(--fg);
+              }
+              .sec-pq__key small {
+                display: block;
+                font-size: 13px;
+                color: var(--fg-3);
+              }
+              .sec-pq figcaption {
+                max-width: 46ch;
+                text-align: center;
+                font-size: 14.5px;
+                line-height: 1.5;
+                color: var(--fg-2);
+                text-wrap: pretty;
+              }
+              .sec-pq-notes {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 14px var(--gap);
+                margin-top: clamp(28px, 3vw, 40px);
+                padding-top: 18px;
+                border-top: 1px solid var(--line);
+              }
+              .sec-pq-notes p {
+                max-width: 60ch;
+                font-size: 14.5px;
+                line-height: 1.58;
+                color: var(--fg-2);
+                text-wrap: pretty;
+              }
+              .sec-pq-nb {
+                white-space: nowrap;
+              }
+              .sec-pq-notes p b {
+                font-weight: 500;
+                color: var(--fg);
+              }
+              @media (max-width: 820px) {
+                .sec-pq-notes {
+                  grid-template-columns: minmax(0, 1fr);
+                }
+              }
               @media (max-width: 820px) {
                 .sec-arch-grid {
                   grid-template-columns: minmax(0, 1fr);
@@ -267,6 +369,92 @@ export function R11SecurityPage() {
                                     ))}
                                 </ul>
                             </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section className="ed-sec" id="post-quantum" data-section="security-post-quantum" aria-labelledby="sec-pq-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <p className="ed-eyebrow">POST-QUANTUM</p>
+                            <h2 id="sec-pq-h">Post-quantum, in plain terms</h2>
+                            <p className="ed-lede">
+                                Traffic recorded today could be opened later by a large enough quantum computer. So every session key is
+                                sealed twice, with a classical lock and a post-quantum lock at once, and a recording stays closed unless
+                                both are broken.
+                            </p>
+                        </div>
+
+                        <figure className="sec-stage sec-pq" data-quiet="">
+                            <div className="sec-pq__ring sec-pq__ring--outer">
+                                <span className="sec-pq__tag">
+                                    <b>Classical lock</b>
+                                    <code>X25519</code>
+                                </span>
+                                <div className="sec-pq__ring sec-pq__ring--inner">
+                                    <span className="sec-pq__tag">
+                                        <b>Post-quantum lock</b>
+                                        <code>ML-KEM-768</code>
+                                    </span>
+                                    <div className="sec-pq__key">
+                                        <canvas data-dot-icon="key" data-size={30} aria-hidden="true" />
+                                        <span>
+                                            <b>Session key</b>
+                                            <small>opens one session, nothing else</small>
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+                            <figcaption>Each of your devices, and each teammate you share with, gets its own sealed copy.</figcaption>
+                        </figure>
+
+                        <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
+                            <li className="ed-bn__item">
+                                <div className="ed-bn__head">
+                                    <canvas data-dot-icon="lock" data-size={22} aria-hidden="true" />
+                                    <h3>Two locks on every key</h3>
+                                </div>
+                                <p>
+                                    The classical and post-quantum key exchanges run together. A weakness found in either one alone does not
+                                    open the key.
+                                </p>
+                            </li>
+                            <li className="ed-bn__item">
+                                <div className="ed-bn__head">
+                                    <canvas data-dot-icon="devices" data-size={22} aria-hidden="true" />
+                                    <h3>Signed on your devices</h3>
+                                </div>
+                                <p>
+                                    Signing in, and every computer you add to your account, is proved with post-quantum signatures made from
+                                    keys only your devices hold.
+                                </p>
+                            </li>
+                            <li className="ed-bn__item">
+                                <div className="ed-bn__head">
+                                    <canvas data-dot-icon="cloud" data-size={22} aria-hidden="true" />
+                                    <h3>Nothing to turn on</h3>
+                                </div>
+                                <p>
+                                    It is how every new session is sealed, on Happier Cloud and on a Home you run yourself, with no setting
+                                    to change.
+                                </p>
+                            </li>
+                        </ul>
+
+                        <div className="sec-pq-notes" data-quiet="">
+                            <p>
+                                <b>Under the hood.</b> <span className="sec-pq-nb">AES-256-GCM</span> for session content,{' '}
+                                <span className="sec-pq-nb">X-Wing</span> (X25519 with <span className="sec-pq-nb">ML-KEM-768</span>) for
+                                key exchange, <span className="sec-pq-nb">ML-DSA-65</span> for signatures.{' '}
+                                <a className="ed-quiet" href={`${GITHUB_REPO_URL}/tree/main/packages/protocol/src/crypto`} target="_blank" rel="noreferrer">
+                                    Read the code →
+                                </a>
+                            </p>
+                            <p>
+                                <b>Where it stops.</b> The computer that runs your agent works on your session in the clear. Happier Voice
+                                and Always-On inbound payloads are processed in transit. Data from before 0.3 keeps the protection it was
+                                created with.
+                            </p>
                         </div>
                     </div>
                 </section>
@@ -386,10 +574,11 @@ export function R11SecurityPage() {
                                 <div className="ed-qa__a">
                                     <p>
                                         Account keys derive from a device-generated root secret through an HMAC-SHA-512 key tree with labelled
-                                        child steps (such as <code>content</code> for session-key decryption and separate keys per stored blob
-                                        kind). Session content is encrypted with AES-256-GCM using a 32-byte random per-session data key and a
-                                        fresh 12-byte nonce per message. Session data keys are wrapped to your account key with an ephemeral
-                                        X25519 box envelope, and account-scoped blobs use XSalsa20-Poly1305.
+                                        child steps (separate content and account-signing branches, and separate keys per stored blob kind).
+                                        Session content is encrypted with AES-256-GCM using a 32-byte random per-session data key and a fresh
+                                        12-byte nonce per message. Session data keys are sealed with a hybrid post-quantum key exchange (X-Wing:
+                                        X25519 with ML-KEM-768), account proofs are signed with ML-DSA-65, and account-scoped blobs use
+                                        XSalsa20-Poly1305. Older sessions sealed with X25519 alone stay readable.
                                     </p>
                                 </div>
                             </details>

@@ -522,7 +522,7 @@ export default {
           flip: true,
           eyebrow: 'Every target',
           title: 'Ship to your own Linux servers, Vercel, Cloudflare, and Railway from one screen',
-          text: 'No proprietary deploy format and no vendor lock-in. Manage Docker Compose stacks, single images, Vercel apps, Cloudflare Workers &amp; Pages, and Railway services through the exact same six-tab Environment screen: Overview, History, Variables, Domains, Permissions, and Settings.',
+          text: 'No proprietary deploy format and no vendor lock-in. Manage Docker Compose stacks, single images, Vercel apps, Cloudflare Workers &amp; Pages, and Railway services through the exact same six-tab Environment screen: Overview, History, Variables, Domains, Permissions, and Settings. Supported Git targets—including Vercel, Cloudflare, and Railway—can deploy from your Home even while your laptop sleeps, while own-server Compose deploys run on your chosen Machine. Preview URLs, promotion, backups, and rollback follow what each target supports, and every release keeps its own receipt.',
           points: [
             '<strong>Immutable deployment receipts</strong>: Every release records commit SHA, image digests, actor, and full build/runtime logs in one auditable History.',
             '<strong>Your plan on Review</strong>: Connected Vercel and Cloudflare accounts show your matching account tier on Review alongside dated manifest plan facts.',
@@ -631,7 +631,7 @@ export default {
           icon: 'pulse',
           label: 'Telemetry',
           title: 'See how Production behaves after a deploy',
-          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, application logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>. For search, <a href="/features/growth">Growth</a> crawls the site after each deploy and flags new <code>noindex</code> tags, 404s and broken canonicals.',
+          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, application logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>. For search, <a href="/features/growth">Growth</a> crawls the site after each deploy and flags new <code>noindex</code> tags, 404s and broken canonicals. Every deployment receipt also feeds <a href="/features/insights#deploy-impact">Insights deploy comparisons</a> and <a href="/features/growth#deploy-crawls">Growth post-deploy SEO crawls</a>.',
           pic: {
             ...TELEMETRY_PANEL,
             crop: [930, 100, 1790, 1470],

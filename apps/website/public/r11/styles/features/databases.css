@@ -129,3 +129,45 @@
 @media (max-width: 380px) {
   .dbm__tr--head { font-size: 10.5px; }
 }
+
+/* ── #data-views: one saved query, its Verified revision and the Draft an edit creates. Words on the left, one .aui
+   window on the right. The draft slot is always there (No draft / Rev 4 · Draft), so the window never changes height. */
+.ed--databases .dbv { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: var(--gap); row-gap: 28px; align-items: center; }
+.ed--databases .dbv__text { min-width: 0; }
+.ed--databases .dbv__text .ed-spot__pts { margin-top: 0; }
+.ed--databases .dbv__text strong { font-weight: 500; color: var(--fg); }
+.ed--databases .dbv__links { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 26px 0 0; }
+.ed--databases .dbv__card { padding: 18px 20px 18px; gap: 0; font-size: 13px; }
+.ed--databases .dbv__head { display: flex; align-items: center; gap: 12px; }
+.ed--databases .dbv__t { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.ed--databases .dbv__t b { font-size: 14.5px; font-weight: 600; line-height: 1.3; }
+.ed--databases .dbv__t small { font-size: 12px; line-height: 1.3; color: var(--fg-3); }
+.ed--databases .dbv__btn { flex: none; justify-items: center; height: 30px; padding: 0 12px; border-radius: 9px; font: 500 13px/30px var(--sans); color: var(--fg); background: var(--aui-fill); cursor: pointer; transition: background-color .2s; }
+.ed--databases .dbv__btn:hover { background: var(--aui-fill-2); }
+.ed--databases .dbv__btn:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--databases .dbv__sql { margin: 14px 0 0; padding: 12px 14px; overflow: hidden; border-radius: 10px; font: 400 12px/1.6 var(--mono); color: var(--fg-2); white-space: pre; background: var(--aui-fill); }
+.ed--databases .dbv__sql .c-sun { color: var(--sun-ink); }
+.ed--databases .dbv__sql mark { padding: 0 2px; border-radius: 3px; color: var(--fg); background: color-mix(in srgb, var(--sun) 22%, transparent); }
+.ed--databases .dbv__revs { margin: 12px 0 0; }
+.ed--databases .dbv__revs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--aui-hair); }
+.ed--databases .dbv__revs small { font-size: 12.5px; line-height: 1.35; color: var(--fg-3); text-align: right; }
+.ed--databases .dbv__rev { display: inline-flex; flex: none; align-items: center; gap: 8px; min-height: 24px; }
+.ed--databases .dbv__rev b { font-size: 13.5px; font-weight: 600; }
+.ed--databases .dbv__rev--none b { font-weight: 500; color: var(--fg-3); }
+.ed--databases .dbv__k { margin-top: 14px !important; font-size: 12px; font-weight: 500; color: var(--fg-3); }
+.ed--databases .dbv__uses { display: grid; gap: 8px; margin-top: 8px !important; }
+.ed--databases .dbv__uses li { display: grid; grid-template-columns: 28px auto minmax(0, 1fr); align-items: center; gap: 10px; }
+.ed--databases .dbv__ico { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--fg-2); }
+.ed--databases .dbv__uses b { font-size: 13.5px; font-weight: 500; }
+.ed--databases .dbv__uses small { font-size: 12.5px; color: var(--fg-3); text-align: right; }
+@media (max-width: 1023px) {
+  .ed--databases .dbv { grid-template-columns: minmax(0, 1fr); }
+  .ed--databases .dbv__text .ed-spot__pts { max-width: 62ch; }
+}
+/* Phone: the SQL steps down a size and each revision’s note sits under its name. */
+@media (max-width: 639px) {
+  .ed--databases .dbv__card { padding: 14px; }
+  .ed--databases .dbv__sql { font-size: 11px; padding: 10px 12px; }
+  .ed--databases .dbv__revs li { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; padding: 8px 0; }
+  .ed--databases .dbv__revs small { text-align: left; }
+}

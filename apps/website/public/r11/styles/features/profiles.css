@@ -413,3 +413,56 @@
 @media (max-width: 720px) {
   .ed--profiles #privacy .aui-body > .aui-group:nth-child(2) { display: none; }
 }
+
+/* R21 · #published-designs: the published-designs strip on @mira's profile and the import sheet one card opens. The
+   sheet covers the strip inside the window, so opening it never changes the window's height. */
+.ed--profiles .ppd-split .ed-spot__text > .ed-quiet { margin-top: 16px; }
+.ed--profiles .ppd-stage { display: grid; place-items: center; padding: clamp(18px, 3.2vw, 44px); }
+.ed--profiles .ppd { max-width: 520px; color: var(--fg); }
+.ed--profiles .ppd__body { position: relative; display: grid; gap: 14px; padding: 18px; }
+.ed--profiles .ppd__who { display: flex; align-items: center; gap: 10px; margin: 0; }
+.ed--profiles .ppd__who > span:last-child { display: grid; gap: 1px; }
+.ed--profiles .ppd__who b { font-size: 14.5px; font-weight: 600; }
+.ed--profiles .ppd__who small { font-size: 12px; color: var(--fg-3); }
+.ed--profiles .ppd__av { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; font: 600 14px/1 var(--sans); color: #fff; background: linear-gradient(135deg, #d9653b, #7a4fd0); }
+.ed--profiles .ppd__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ed--profiles .ppd__card { display: grid; gap: 10px; width: 100%; padding: 10px; border-radius: 14px; text-align: left; color: inherit; background: var(--fill-2); transition: background-color .2s; }
+.ed--profiles .ppd__card:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.ed--profiles .ppd__card:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--profiles .ppd__ct { display: grid; gap: 2px; min-width: 0; }
+.ed--profiles .ppd__ct b { font-size: 13.5px; font-weight: 600; }
+.ed--profiles .ppd__ct small { font-size: 12px; color: var(--fg-3); }
+.ed--profiles .ppd__th { display: grid; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 9px; background: #fbf7f1; }
+.ed--profiles .ppd__th--pricing { grid-template-columns: repeat(3, 1fr); align-items: center; gap: 7%; padding: 12% 9%; }
+.ed--profiles .ppd__th--pricing i { height: 78%; border-radius: 5px; background: #fff; box-shadow: 0 0 0 1px rgba(34, 28, 24, .1); }
+.ed--profiles .ppd__th--pricing i.is-pop { height: 92%; box-shadow: 0 0 0 1.5px #c8553d; background: linear-gradient(#fff 70%, #c8553d 70% 80%, #fff 80%); }
+.ed--profiles .ppd__th--docs { grid-template-columns: auto 1fr; align-items: center; gap: 10%; padding: 0 12%; background: #1f2433; }
+.ed--profiles .ppd__th--docs b { font: 500 clamp(22px, 3vw, 34px)/1 'Newsreader', Georgia, serif; color: #f2efe9; }
+.ed--profiles .ppd__th--docs span { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.ed--profiles .ppd__th--docs i { aspect-ratio: 1; border-radius: 50%; background: #6d8cf0; }
+.ed--profiles .ppd__th--docs i:nth-child(2) { background: #f0b45a; }
+.ed--profiles .ppd__th--docs i:nth-child(3) { background: #49b38a; }
+.ed--profiles .ppd__th--docs i:nth-child(4) { background: #e86f6f; }
+.ed--profiles .ppd__sheet { position: absolute; left: 12px; right: 12px; bottom: 12px; display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 6px 14px; padding: 14px; border-radius: 16px; background: var(--bg-1); box-shadow: 0 0 0 1px var(--line), 0 18px 40px -14px rgba(0, 0, 0, .55); animation: ppd-in .28s var(--ease-out) both; }
+.ed--profiles .ppd__sheet[hidden] { display: none; }
+.ed--profiles .ppd__sheet > .ppd__th { grid-row: 1 / span 3; }
+.ed--profiles .ppd__st, .ed--profiles .ppd__tags, .ed--profiles .ppd__acts, .ed--profiles .ppd__done { margin: 0; }
+.ed--profiles .ppd__st { display: grid; gap: 1px; }
+.ed--profiles .ppd__st b { font-size: 14px; font-weight: 600; }
+.ed--profiles .ppd__st small, .ed--profiles .ppd__tags { font-size: 12px; color: var(--fg-3); }
+.ed--profiles .ppd__tags span { margin-right: 8px; padding: 2px 7px; border-radius: 6px; font-weight: 500; color: var(--fg-2); box-shadow: inset 0 0 0 1px var(--line); }
+.ed--profiles .ppd__acts { display: flex; gap: 8px; }
+.ed--profiles .ppd__acts[hidden], .ed--profiles .ppd__done[hidden] { display: none; }
+.ed--profiles .ppd__btn { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 9px; font: 500 13px/1 var(--sans); color: var(--fg); background: var(--fill-2); }
+.ed--profiles .ppd__btn--solid { color: var(--on-btn); background: var(--btn); }
+.ed--profiles .ppd__done { display: flex; align-items: center; gap: 6px; height: 30px; font-size: 12.5px; color: var(--fg); }
+.ed--profiles .ppd__done svg { color: var(--live); }
+@keyframes ppd-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .ed--profiles .ppd__sheet { animation: none; } }
+@media (max-width: 720px) {
+  .ed--profiles .ppd-stage { padding: 14px 10px; }
+  .ed--profiles .ppd__body { padding: 14px; }
+  .ed--profiles .ppd__grid { grid-template-columns: minmax(0, 1fr); }
+  .ed--profiles .ppd__card { grid-template-columns: 120px minmax(0, 1fr); align-items: center; }
+  .ed--profiles .ppd__sheet { grid-template-columns: 72px minmax(0, 1fr); }
+}

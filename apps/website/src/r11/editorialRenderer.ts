@@ -112,6 +112,15 @@ function heroHTML(slug: string, F: AnyRec, D: AnyRec, localeHref?: (p: string) =
         H.layout === 'center'
             ? `<div class="ed-hero__words ed-hero__words--center" data-quiet>${crumb}<h1>${H.title}</h1><p class="ed-hero__lede">${H.lede}</p><div class="ed-acts">${acts}</div></div>`
             : `<div class="ed-hero__words" data-quiet>${crumb}<div class="ed-hero__split"><h1>${H.title}</h1><div><p class="ed-hero__lede">${H.lede}</p><div class="ed-acts">${acts}</div></div></div></div>`;
+    return `<header class="ed-hero ed-hero--${esc(H.layout)}" data-sky="${esc(F.sky)}"><div class="wrap">
+    ${words}
+    ${heroFigureHTML(H, F)}
+  </div></header>`;
+}
+
+/** The hero's figure: a capture (`desk`, with an optional `phone` or `narrow`) or a page-owned stage, on its plate, with
+ *  its caption. Exported for pages that compose their own hero (/enterprise). */
+export function heroFigureHTML(H: AnyRec, F: AnyRec) {
     // A hero either shows a screenshot (`desk`) or a page-owned interactive stage (`stage` HTML, armed by
     // `mount` in editorialHydrate, the same contract as a custom section). A stage that carries its own caption
     // (a demo with a per-mode note) leaves `cap` out.
@@ -137,13 +146,10 @@ function heroHTML(slug: string, F: AnyRec, D: AnyRec, localeHref?: (p: string) =
         plateCls = `${H.phone ? ' ed-hero__plate--duo' : ''}${pair ? ' dpair' : ''}`;
         if (pair) plateStyle = ` style="--har:${desk.ar.toFixed(4)}"`;
     }
-    return `<header class="ed-hero ed-hero--${esc(H.layout)}" data-sky="${esc(F.sky)}"><div class="wrap">
-    ${words}
-    <figure class="ed-hero__fig">
+    return `<figure class="ed-hero__fig">
       <div class="ed-plate ed-hero__plate${plateCls}"${plateStyle} ${plateAttrs(F.palette, H.disc || '0.5,0.12,1.1')}>${art}${media}</div>
       ${H.cap ? `<figcaption class="ed-cap"><span>${esc(H.cap)}</span>${labTag(H.desk)}</figcaption>` : ''}
-    </figure>
-  </div></header>`;
+    </figure>`;
 }
 
 const eyebrowHTML = (t?: string) => (t ? `<p class="ed-eyebrow">${esc(t)}</p>` : '');
@@ -282,7 +288,9 @@ export function spotlightsHTML(s: AnyRec, F: AnyRec) {
     )}"><div class="wrap"><div class="ed-spots">${items}</div></div></section>`;
 }
 
-function tabsHTML(s: AnyRec, F: AnyRec) {
+/** The tab rail and its panels, without the section around them. Exported for pages that compose their own sections
+ *  (/enterprise); the client arms `[data-tabs]` with editorialHydrate `armTabs`. */
+export function tabsBlockHTML(s: AnyRec, F: AnyRec) {
     const tid = (it: AnyRec, i: number) => `${s.id}-t-${it.id || i}`;
     const pid = (it: AnyRec, i: number) => `${s.id}-p-${it.id || i}`;
     const rail = s.items
@@ -306,11 +314,13 @@ function tabsHTML(s: AnyRec, F: AnyRec) {
     </div>`;
         })
         .join('');
-    return `${secOpen(s, F, 'ed-sec--tabs')}<div class="ed-tabs" data-tabs>
+    return `<div class="ed-tabs" data-tabs>
     <ol class="ed-tabs__rail" role="tablist" aria-label="${esc(s.railLabel || s.eyebrow || 'Views')}">${rail}</ol>
     <div class="ed-tabs__stage">${panels}</div>
-  </div></div></section>`;
+  </div>`;
 }
+
+const tabsHTML = (s: AnyRec, F: AnyRec) => `${secOpen(s, F, 'ed-sec--tabs')}${tabsBlockHTML(s, F)}</div></section>`;
 
 function contrastHTML(s: AnyRec, F: AnyRec) {
     const col = (c: AnyRec | null | undefined, side: string) =>
@@ -320,7 +330,7 @@ function contrastHTML(s: AnyRec, F: AnyRec) {
 
 /** The feature list: an icon, a title and a sentence per item, each linking on when it has an `href`. Used by every
  *  feature page's extras section and by /enterprise, so the icon size and grid stay one owner. */
-export function extrasListHTML(list: ReadonlyArray<AnyRec>) {
+export function extrasListHTML(list: ReadonlyArray<AnyRec>, { cols = 3 }: { cols?: 2 | 3 } = {}) {
     const size = 38;
     const items = list
         .map((x: AnyRec) => {
@@ -330,7 +340,7 @@ export function extrasListHTML(list: ReadonlyArray<AnyRec>) {
             return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${withArrow(x.title, '<span class="ed-ex__go" aria-hidden="true">→</span>')}</h3><p>${x.text}</p></a></li>`;
         })
         .join('');
-    return `<ul class="ed-ex" data-quiet>${items}</ul>`;
+    return `<ul class="ed-ex${cols === 2 ? ' ed-ex--2' : ''}" data-quiet>${items}</ul>`;
 }
 
 function extrasHTML(s: AnyRec, F: AnyRec) {

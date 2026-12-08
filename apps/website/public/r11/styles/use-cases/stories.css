@@ -1,0 +1,145 @@
+/* R21 use-case stories (/use-cases/design-to-code, /use-cases/client-review): the layout around the feature pages' own
+   pieces. The Side Chat draws with the Design classes (.ed--design) and Northwind's frames from use-cases/marketing.css;
+   the public link and the agent reply are the Artifacts page's own figures (.ed--artifacts). This file only places them. */
+
+/* ── Side Chat beside Studio: the conversation on the left, the canvas it edits on the right ─────────────────────── */
+.uc-sc__win {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: 14px;
+}
+.uc-sc__chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+}
+.uc-sc__h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.uc-sc__h b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.uc-sc__h small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+}
+.uc-sc__feed {
+  display: grid;
+  align-content: end;
+  gap: 10px;
+  flex: 1;
+  padding: 14px;
+}
+.uc-sc__feed .aui-you {
+  margin-left: 6%;
+}
+.uc-sc__feed .aui-you p,
+.uc-sc__feed .aui-say {
+  margin: 0;
+  font-size: 13px;
+}
+.uc-sc__tool {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.uc-sc__tool > svg {
+  flex: none;
+  color: var(--green, #4cc38a);
+}
+.uc-sc__tool b {
+  font-weight: 500;
+  color: var(--fg);
+}
+.uc-sc__tool small {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.uc-sc__undo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.uc-sc__undo small {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.uc-sc__ed {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.uc-sc__canvas {
+  display: grid;
+  flex: 1;
+  align-content: center;
+}
+
+/* ── Artifact figures reused as they are on /features/artifacts ──────────────────────────────────────────────────── */
+.uc-art {
+  width: 100%;
+  text-align: left;
+}
+
+@media (max-width: 720px) {
+  /* The conversation beside the phone frame, so the request and the selection read together. */
+  .uc-sc__win {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .uc-sc .dz-bar .dz-bar__id,
+  .uc-sc__tool {
+    display: none;
+  }
+  .uc-sc__h {
+    padding: 9px 10px;
+  }
+  .uc-sc__h small {
+    display: none;
+  }
+  .uc-sc__feed {
+    gap: 8px;
+    padding: 10px;
+  }
+  .uc-sc__feed .aui-you {
+    margin-left: 0;
+  }
+  .uc-sc__feed .aui-you p,
+  .uc-sc__feed .aui-say {
+    font-size: 12px;
+  }
+  .uc-sc__canvas {
+    padding: 14px 10px;
+  }
+  .uc-sc .mk-col--phone {
+    flex-basis: 100%;
+  }
+  .uc-sc .dz-frame--phone .dz-frame__box {
+    aspect-ratio: 390 / 620;
+  }
+
+  /* Artifact figures: keep the rows that carry the idea (the link and its limits; the comment, the reply and the edit). */
+  .uc-art .bal-rows > div:first-child,
+  .uc-art .bal-rows > div:nth-child(n + 4),
+  .uc-art .bal-act,
+  .uc-art .bal-foot,
+  .uc-art .bas-tool:nth-of-type(-n + 4) {
+    display: none;
+  }
+}

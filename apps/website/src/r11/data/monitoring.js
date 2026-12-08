@@ -3,6 +3,8 @@
 // Strict boundaries: zero hosted cloud APM storage, zero source-map upload service, zero NetBird,
 // zero generic inbound webhook monitor builder, zero Gemini CLI (Antigravity everywhere), zero Without/With strip.
 
+import { mark as aMark } from '../engines/aui.js';
+
 export const ECOSYSTEM_FOOTNOTE = 'Plus Cloudflare Workers, Caddy TLS, Microsoft Teams Workflows, Mattermost, Gotify, Pushover, HMAC-signed HTTPS webhooks, and Claude Code, Codex, Antigravity, OpenCode, and Pi.';
 
 export const CAPABILITY_TAB_MAP = {
@@ -76,6 +78,27 @@ Start the bundled Docker Compose observability stack
 - Runtime/DB Saturation`,
 };
 
+/* #vantage-trace: one failed HTTP check on checkout-api, opened from Inbox into its slowest request, with the SQL span
+   that holds the time and the agent's reviewed choices. Drawn on the shared .aui window (engines/aui.js); a static
+   composition, so nothing moves. Spans and durations are a seeded example. */
+const VT_SPANS = [
+  ['POST /checkout', 0, 100, '2,410 ms', ''],
+  ['auth.verify', 1, 4, '96 ms', ''],
+  ['SELECT … FROM orders', 6, 74, '1,790 ms', 'sql'],
+  ['payments.charge', 81, 15, '362 ms', ''],
+];
+const VANTAGE_HTML = `<div class="aui mvt" role="img" aria-label="Inbox: the HTTP check on checkout-api failed three times from Happier Cloud after v1.4.2. Its slowest request, POST /checkout, took 2,410 ms, 1,790 ms of it in one SQL query on orders. Claude Code suggests a fix; Restart and Roll back v1.4.2 wait for your approval.">
+  <div class="mvt__check"><i class="mvt__dot" aria-hidden="true"></i><span class="mvt__ct"><b>checkout-api is failing</b><small>HTTP check from Happier Cloud<span class="mvt__more"> · 3 failures after v1.4.2</span></small></span><span class="mvt__btn mvt__btn--solid">Investigate</span></div>
+  <div class="mvt__trace">
+    <p class="mvt__k"><span>Slowest request</span><b>POST /checkout</b><em class="tnum">2.41 s</em></p>
+    <ol class="mvt__spans">${VT_SPANS.map(([n, at, w, ms, kind]) => `<li${kind ? ' class="is-sql"' : ''}><span class="mvt__sn">${kind ? '<i>SQL</i>' : ''}${n}</span><span class="mvt__bar"><i style="left:${at}%;width:${w}%"></i></span><span class="mvt__ms tnum">${ms}</span></li>`).join('')}</ol>
+  </div>
+  <div class="mvt__agent">
+    <p class="mvt__say"><span class="mvt__mark">${aMark('claude', 15)}</span><span><b>Claude Code</b> found no index on <code>orders.customer_id</code> since v1.4.2. The fix PR adds it.</span></p>
+    <p class="mvt__acts"><span class="mvt__btn">Restart</span><span class="mvt__btn">Roll back v1.4.2</span><span class="mvt__pill"><i></i>Needs your approval</span></p>
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev',
 
@@ -130,7 +153,7 @@ export default {
       title: 'Checks, alerts, errors and machine health, on hardware you own',
       lede: 'Click any capability to jump straight to how it works.',
       items: [
-        { icon: 'pulse', title: 'Calm Monitoring status board', text: 'Worst state leads at the top under Needs you; switch between List with 30-check bars and Cards.', href: '#uptime-checks' },
+        { icon: 'pulse', title: 'Monitoring status board', text: 'Worst state leads at the top under Needs you; switch between List with 30-check bars and Cards.', href: '#uptime-checks' },
         { icon: 'check', title: 'Five kinds of health check', text: 'HTTP, certificate, TCP, DNS and heartbeat checks, plus Key flow checks on real traffic from Telemetry.', href: '#uptime-checks' },
         { icon: 'target', title: 'Uptime Kuma & Gatus adapters', text: 'Keep your existing external monitors and route their failures straight into Happier Inbox.', href: '#uptime-checks' },
         { icon: 'search', title: 'Check detail forensics & Check now', text: '60-check bars, 5-fact strip, response curve, 30-day calendar, and manual Check now.', href: '#incident-loop' },
@@ -145,7 +168,7 @@ export default {
         { icon: 'machines', title: 'Machine Vitals & 7-day local history', text: 'OS memory pressure, per-core CPU, disk/inodes, cgroup throttling, and offline alerts.', href: '#ops-tabs' },
         { icon: 'lock', title: 'Opt-in Memory Guard', text: 'Stops idle browsers, unused dev servers, and idle sessions on sustained OS memory pressure, fully reversible.', href: '#ops-tabs' },
         { icon: 'apps', title: 'Widgets & inline sparkline columns', text: 'Pin App vitals, Slowest routes, and 10 Machine widgets, or toggle 24 h sparklines on tables.', href: '#ops-tabs' },
-        { icon: 'homes', title: 'Self-hosted Home Prometheus & Grafana', text: 'Shipped today: Prometheus metrics, 4 prebuilt Grafana dashboards, 10 Alertmanager rules, and happier doctor.', href: '#under-the-hood' },
+        { icon: 'homes', title: 'Self-hosted Home Prometheus & Grafana', text: 'Prometheus metrics, 4 prebuilt Grafana dashboards, 10 Alertmanager rules, and happier doctor.', href: '#under-the-hood' },
       ],
     },
 
@@ -285,10 +308,10 @@ export default {
           flip: false,
           eyebrow: 'Post-deploy regressions & App LLM cost',
           title: 'Catch slowdowns right after a deploy, and track what your AI features cost',
-          text: 'Arm the prefilled post-deploy regression Workflow on any Environment: after every successful deploy, it schedules a visible check after your observation window, compares live vs previous release latency and error rates, and opens a diagnosis Session if anything regressed.',
+          text: 'Arm the post-deploy regression Workflow on any instrumented Environment: after a successful deploy, it waits through your observation window, compares equal windows before and after the release, and opens a diagnosis Session when a metric crosses the threshold you set. Pair it with <a href="/features/insights#deploy-impact">Insights deploy comparisons</a> and <a href="/features/growth#deploy-crawls">post-deploy SEO crawls</a>.',
           points: [
             '<strong>App LLM cost accounting.</strong> Opt in per Environment to record the model and tokens of your app’s AI calls, priced from Happier’s model catalog or your own prices.',
-            '<strong>Kept separate from agent spend.</strong> Inspect Your apps beside Agents in Usage (never summed together) so product AI bills stay crystal clear.',
+            '<strong>Kept separate from agent spend.</strong> Inspect Your apps beside Agents in Usage, never summed together.',
             '<strong>Key Flow spend &amp; p95 alerts.</strong> Alert on a route’s p50/p95 latency, error rate, memory use, or AI spend over a time window.',
           ],
           pic: {
@@ -297,6 +320,20 @@ export default {
             crop: [1000, 40, 1700, 1500],
             alt: 'Prefilled post-deploy regression Workflow comparing live release latency and error rates against the previous release.',
           },
+        },
+        {
+          id: 'vantage-trace',
+          flip: true,
+          eyebrow: 'Outside checks & traces',
+          title: 'Watch from outside and trace slowdowns to the query',
+          text: 'Run checks from another Machine or your Home so outages surface while your laptop sleeps, then jump straight into the slow request’s trace.',
+          points: [
+            'Pick <strong>Check from</strong> on any HTTP, TLS, TCP, DNS, or heartbeat monitor so an independent vantage checks your service—run it on your own always-on Machine or let Happier Cloud run the probe.',
+            'When a check fails or a route slows down after a release, tap <strong>Investigate</strong> from Inbox to hand the check history, release receipt, and slow request trace (down to its SQL spans) to Claude Code, Codex, or Antigravity.',
+            'Review the agent’s findings and choose whether to restart the service, roll back, or merge a fix PR. Every destructive action waits for your approval.',
+          ],
+          link: { href: '/features/telemetry', label: 'See Telemetry traces →' },
+          pic: { html: VANTAGE_HTML, ar: 1.05, w: 560 },
         },
       ],
     },

@@ -1662,3 +1662,73 @@ button.ins-row:hover::before {
   /* #live keeps four active pages. */
   .ed--insights #live .ins-rows > :nth-child(5) { display: none; }
 }
+
+/* ── Agent data (#agent-data): a Session reads two views it is allowed to, then waits on a rollback. One window,
+   three tool rows, one sentence. Green is allowed, amber waits for you. */
+.ed-spot__text > p.ins-links {
+  max-width: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin: 26px 0 0;
+}
+.ins-ad .aui-head {
+  padding: 2px 0 12px;
+}
+.ins-ad__feed {
+  display: grid;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--aui-hair);
+}
+.ins-ad .aui-tool__row {
+  font-size: 13.5px;
+}
+.ins-ad .aui-tool__d {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ins-ad__ok,
+.ins-ad__ask {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  margin-left: auto;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ins-ad__ok {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 12%, transparent);
+}
+.ins-ad__ask {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--sun) 15%, transparent);
+}
+:root[data-theme='dark'] .ins-ad__ask {
+  color: #f0b45a;
+}
+.ins-ad [data-ask] .aui-tool__row b {
+  color: var(--fg);
+}
+.ins-ad .aui-say b {
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .ins-ad .aui-tool__row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .ins-ad .aui-tool__d {
+    order: 3;
+    flex-basis: 100%;
+    padding-left: 23px;
+    font-size: 12.5px;
+  }
+}

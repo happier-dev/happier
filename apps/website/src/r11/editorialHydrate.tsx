@@ -65,7 +65,7 @@ function whileVisible(el: Element, start: () => void, stop: () => void) {
     return () => io.disconnect();
 }
 
-function armTabs(el: HTMLElement) {
+export function armTabs(el: HTMLElement) {
     const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     const panels = [...el.querySelectorAll<HTMLElement>('[data-tp]')];
     const rail = el.querySelector<HTMLElement>('[role="tablist"]');

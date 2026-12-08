@@ -715,12 +715,60 @@ function mountQueue(sec) {
   });
 }
 
+/* ── Speed and Core Web Vitals: one route next to v1.4.2, read from three labelled sources. Field is the Chrome UX Report,
+   real visitors are first-party browser RUM from Happier Telemetry, Lab is a three-run local Lighthouse median. Lab has no
+   interactions, so its third row is Total Blocking Time, never INP. Every source has the same three rows, so switching
+   keeps the window's height. Values are a seeded example. ────────────────────────────────────────────────────────── */
+const CWV = [
+  { id: 'field', label: 'Field', tag: 'CrUX', src: 'Chrome UX Report · p75 of real Chrome visits, 28 days',
+    rows: [['LCP', '2.1 s', '3.4 s', 'warn'], ['CLS', '0.04', '0.05', 'ok'], ['INP', '160 ms', '180 ms', 'ok']] },
+  { id: 'rum', label: 'Real visitors', tag: 'RUM', src: 'Happier Telemetry in your site · p75, 7 days each side',
+    rows: [['LCP', '2.0 s', '3.6 s', 'warn'], ['CLS', '0.03', '0.04', 'ok'], ['INP', '150 ms', '170 ms', 'ok']] },
+  { id: 'lab', label: 'Lab', tag: 'Lighthouse', src: 'Local Lighthouse on vps-ams · median of 3 runs, mobile',
+    rows: [['LCP', '2.4 s', '4.3 s', 'crit'], ['CLS', '0.02', '0.02', 'ok'], ['TBT', '120 ms', '340 ms', 'warn']] },
+];
+const CWV_WORD = { ok: 'Good', warn: 'Needs work', crit: 'Poor' };
+const cwvRows = (c, on) => `<ul class="gr-cwv__rows" data-gr-cwv="${c.id}"${on ? '' : ' hidden'}>${c.rows
+  .map(([m, a, b, tone]) => `<li><b>${m}</b><span class="tnum">${a}</span><span class="tnum">${b}</span><em class="gr-cwv__st gr-cwv__st--${tone}">${dot(tone)}${CWV_WORD[tone]}</em></li>`)
+  .join('')}</ul>`;
+const CWV_HTML = `<div class="aui gr-win gr-cwv" data-gr-cwvw>
+  <p class="gr-cwv__h"><span class="gr-site" aria-hidden="true">N</span><span><b class="gr-path">/subscriptions</b><small>northwind.coffee · after v1.4.2, Nov 19</small></span></p>
+  <div class="ed-seg gr-cwv__seg" role="radiogroup" aria-label="Source">${CWV.map((c, i) => `<button type="button" role="radio" data-gr-src="${c.id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${c.label}<span class="gr-cwv__tag"> (${c.tag})</span></button>`).join('')}</div>
+  <p class="gr-cwv__src ed-reserve"><span aria-live="polite" data-gr-srcl>${CWV[0].src}</span>${CWV.map((c) => `<span class="ed-ghost" aria-hidden="true">${c.src}</span>`).join('')}</p>
+  <p class="gr-cwv__th" aria-hidden="true"><span></span><span>v1.4.1</span><span>v1.4.2</span><span></span></p>
+  ${CWV.map((c, i) => cwvRows(c, i === 0)).join('')}
+  <p class="gr-cwv__f"><small>Route and release attached</small><span class="gr-btn">Open in a session</span></p>
+</div>`;
+
+function mountCwv(sec) {
+  const root = sec.querySelector('[data-gr-cwvw]');
+  if (!root) return;
+  const btns = [...root.querySelectorAll('[data-gr-src]')];
+  const src = root.querySelector('[data-gr-srcl]');
+  const pick = (b) => {
+    btns.forEach((x) => { const on = x === b; x.setAttribute('aria-checked', String(on)); x.tabIndex = on ? 0 : -1; });
+    root.querySelectorAll('[data-gr-cwv]').forEach((u) => { u.hidden = u.dataset.grCwv !== b.dataset.grSrc; });
+    src.textContent = CWV.find((c) => c.id === b.dataset.grSrc).src;
+  };
+  btns.forEach((b, i) => {
+    b.addEventListener('click', () => pick(b));
+    b.addEventListener('keydown', (e) => {
+      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return;
+      e.preventDefault(); const nb = btns[(i + d + btns.length) % btns.length]; pick(nb); nb.focus();
+    });
+  });
+}
+
 /* ── Page ─────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
-const spot = ({ id, eyebrow, title, text, points, fig, flip = false }) =>
+const spot = ({ id, eyebrow, title, text, points, fig, flip = false, links = [] }) =>
   `<div class="ed-spot${flip ? ' ed-spot--flip' : ''} gr-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">${eyebrow}</p><h3 id="${id}-h">${title}</h3><p>${text}</p>${
     points?.length
       ? `<ul class="ed-spot__pts">${points.map((t) => `<li>${t}</li>`).join('')}</ul>`
+      : ''
+  }${
+    links.length
+      ? `<p class="gr-links">${links.map(([href, label]) => `<a class="ed-quiet" href="${href}">${label} <span class="arrow" aria-hidden="true">→</span></a>`).join('')}</p>`
       : ''
   }</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage gr-stage" data-palette="moss" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${fig}</div></figure></div>`;
 
@@ -742,7 +790,7 @@ export default {
         id: 'deploy-crawls',
         eyebrow: 'AFTER EVERY DEPLOY',
         title: 'Post-deploy SEO crawls that catch mistakes early',
-        text: 'Link a site to a deployment Environment and Happier crawls your sitemap or internal links right after each successful deploy. It checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph social cards, JSON-LD, and <code>robots.txt</code> rules including AI search bots. Critical regressions trigger an alert before search traffic notices.',
+        text: 'Link a site to a deployment Environment and Happier crawls your sitemap or internal links right after each successful deploy. It checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph social cards, JSON-LD, and <code>robots.txt</code> rules including AI search bots. Critical regressions surface in your Inbox so you can inspect the diff and hand it to an agent.',
         points: [
           'One page at a time, following <code>robots.txt</code>, from your own machine',
           'Each crawl is compared with the last one, so you see what this deploy changed',
@@ -768,6 +816,25 @@ export default {
       lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. For a Machine-placed site, Happier syncs final daily totals and top queries and pages into local SQLite history on that machine. Cloud sync requires an explicit placement choice and Hosted Worker consent for its Saved Secret. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
       html: SEARCH_HTML,
       mount: mountSearch,
+    },
+    {
+      type: 'custom',
+      id: 'speed-cwv',
+      label: 'Page speed and Core Web Vitals',
+      html: spot({
+        id: 'speed-cwv',
+        eyebrow: 'SPEED',
+        title: 'Page speed and Core Web Vitals beside every deploy',
+        text: 'See whether real visits slowed down, reproduce the change in a lab run, and hand the affected route and release to an agent.',
+        points: [
+          'Inspect Chrome UX Report field history, first-party browser RUM from Happier Telemetry, and lab runs (a three-run local Lighthouse median on your Machine or PageSpeed Insights) on one route view, with each source clearly labelled.',
+          'Compare speed readings next to your deploy markers so you can spot an LCP regression on a landing page and open a coding Session with the URL and release context attached.',
+          'Run local Lighthouse and first-party RUM on your own Machine and collector, or use hosted Analytics allowances on Happier Cloud when you do not want to run a collector yourself.',
+        ],
+        links: [['/features/insights', 'See Product Analytics']],
+        fig: CWV_HTML,
+      }),
+      mount: mountCwv,
     },
     {
       type: 'custom',
@@ -799,6 +866,7 @@ export default {
         points: [
           'Approving a scheduled post approves that text, account and time once',
           'Machine schedules show a missed post when their machine sleeps; Cloud schedules run on Home',
+          'Open Side Chat on any scheduled post to revise its copy in place; the updated post still waits for your confirmation before it goes out.',
         ],
         fig: QUEUE_HTML,
       }),
@@ -816,11 +884,11 @@ export default {
         ],
         [
           'Which social platforms are supported and what credentials do they need?',
-          'Growth supports Bluesky (with an app password), and X and LinkedIn using your own developer app credentials. Platform API tiers and rate limits depend on your account with each provider.',
+          'Growth supports Bluesky, X, LinkedIn, Instagram professional accounts, Facebook Pages, Threads, Mastodon, and Dev.to. Credential setup, media rules, and Machine vs Cloud scheduling vary by platform and your account tier.',
         ],
         [
           'Can an agent publish a social post without asking me?',
-          'No. Publishing a post, sending a reply, and scheduling a post all require your explicit approval showing the exact account, text, media, and time. Scheduled posts publish once at their approved time using that saved consent.',
+          'Outward posts, replies, and schedules default to Ask, showing the exact account, text, media, and time before anything goes out. You can configure scoped Allow rules where you want them; scheduled posts run once at their approved time using that saved consent.',
         ],
         [
           'What happens if my computer is offline when a scheduled post is due?',

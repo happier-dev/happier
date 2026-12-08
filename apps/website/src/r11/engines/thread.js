@@ -33,7 +33,6 @@ function paintMarker(canvas, { size = 32, theme: th = 'dark' } = {}) {
 const trail = $('#trail'), threadEl = $('#thread');
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const NS = 'http://www.w3.org/2000/svg';
-const WEIGHT = { watch: 11, fix: 9, train: 7 }; // the ribbon swells while something needs you
 let endY = 0, samples = [], leaders = [], H = 1, trailTop = 0, clip, inner, marker;
 const cubic = (a, b, c, d, t) => { const u = 1 - t; return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d; };
 
@@ -49,7 +48,7 @@ function buildPath() {
   way.push({ x: xL, y: intro.getBoundingClientRect().bottom + scrollY - trailTop, hw: 4.6, t: 0, run: true });
   for (const s of STOPS) {
     const el = $(`#stop-${s.id}`); const nodeEl = $('[data-node]', el); if (!nodeEl.getClientRects().length) continue;
-    const bottom = el.getBoundingClientRect().bottom + scrollY - trailTop; const hw = (small ? 0.7 : 1) * (WEIGHT[s.id] || 4.6);
+    const bottom = el.getBoundingClientRect().bottom + scrollY - trailTop; const hw = (small ? 0.7 : 1) * 4.6;
     const x = s.side === 'l' ? xL : xR, y = yOf(nodeEl); way.push({ x, y, hw, t: s.t });
     const st = $('.stamp time', el).getBoundingClientRect(); const near = s.side === 'l' ? st.left - box.left - 12 : st.right - box.left + 12;
     leaders.push({ x0: x, x1: near, y, t: s.t });

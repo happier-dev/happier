@@ -562,3 +562,46 @@
   .wfs__ttl small, .ed .wfs__note { display: none; }
   .wfs__foot2 { margin-top: 12px; }
 }
+
+/* R21 · #public-map: the read-only Workflow map a signed-out partner opens, with one client note on the approval step. */
+.ed--workflows .wfm-split .ed-spot__text > .wf-more { margin-top: 16px; }
+.ed--workflows .wfm-stage { display: grid; place-items: center; padding: clamp(18px, 3.2vw, 44px); }
+.ed--workflows .wfm { width: 100%; max-width: 560px; }
+.ed--workflows .wfm__url { display: flex; align-items: center; gap: 8px; min-width: 0; height: 42px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--aui-hair); color: var(--fg-3); }
+.ed--workflows .wfm__url code { flex: 1; min-width: 0; overflow: hidden; font: 400 12.5px/1 var(--mono); color: var(--fg-2); text-overflow: ellipsis; white-space: nowrap; }
+.ed--workflows .wfm__ro { display: inline-flex; flex: none; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; font-size: 11.5px; color: var(--fg-2); background: var(--aui-fill); }
+.ed--workflows .wfm__head { display: grid; gap: 2px; padding: 14px 16px 4px; }
+.ed--workflows .wfm__head b { font-size: 15px; font-weight: 600; }
+.ed--workflows .wfm__head small { font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfm__map { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 12px 16px 6px; list-style: none; counter-reset: wfm; }
+.ed--workflows .wfm__node { position: relative; display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 12px; border-radius: 12px; background: var(--aui-fill); }
+.ed--workflows .wfm__node--gate { background: color-mix(in srgb, var(--sun) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 40%, transparent); }
+.ed--workflows .wfm__g { display: grid; flex: none; place-items: center; width: 22px; height: 22px; color: var(--fg-2); }
+.ed--workflows .wfm__node--gate .wfm__g { color: var(--attention); }
+.ed--workflows .wfm__t { display: grid; gap: 1px; min-width: 0; }
+.ed--workflows .wfm__t small { font-size: 11px; color: var(--fg-3); }
+.ed--workflows .wfm__node--gate .wfm__t small { color: var(--attention); }
+.ed--workflows .wfm__t b { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+.ed--workflows .wfm__t span { font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfm__pin { position: absolute; top: -8px; right: -6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50% 50% 50% 4px; font: 600 10px/1 var(--sans); color: #fff; background: #6d5bd0; box-shadow: 0 0 0 2px var(--aui-bg); }
+.ed--workflows .wfm__branch { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 16px 12px; font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfm__cmt { display: grid; gap: 6px; margin: 0 16px 16px; padding: 12px; border-radius: 12px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
+.ed--workflows .wfm__who { display: flex; align-items: center; gap: 8px; margin: 0; }
+.ed--workflows .wfm__who i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 10px/1 var(--sans); font-style: normal; color: #fff; background: #6d5bd0; }
+.ed--workflows .wfm__who b { font-size: 13px; font-weight: 600; }
+.ed--workflows .wfm__who small { font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfm__say { margin: 0; font-size: 13px; line-height: 1.5; color: var(--fg); }
+/* Phones: three nodes in one column (Trigger, Approval gate, Deploy) and the comment under them. */
+@media (max-width: 720px) {
+  .ed--workflows .wfm-stage { padding: 14px 10px; }
+  .ed--workflows .wfm__map { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px 4px; }
+  .ed--workflows .wfm__node--wide { display: none; }
+  .ed--workflows .wfm__node { padding: 9px 11px; }
+  .ed--workflows .wfm__head { padding: 12px 12px 2px; }
+  .ed--workflows .wfm__branch { padding: 6px 12px 10px; }
+  .ed--workflows .wfm__cmt { margin: 0 12px 12px; }
+}
+
+/* ── PR checks and check-first Runs (#pr-checks-and-check-first): a Run card, its facts on one sheet, actions last. ───── */
+.wfc .aui-run { padding-bottom: 10px; }
+.wfc .aui-body { padding-top: 4px; }

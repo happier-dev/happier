@@ -1,15 +1,18 @@
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
-import { USE_CASES } from '../r11/useCases';
+import { USE_CASES, USE_CASE_GROUPS } from '../r11/useCases';
+import { extrasListHTML } from '../r11/editorialRenderer';
+import { escapeHtml } from '../r11/engines/publicWalls';
 import { STYLE } from '../r11/pages/html/features';
-import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
 /**
- * /use-cases: every use case, read from the same records the Use cases menu and each use-case page use
- * (useCases.ts), in the /features hub's card list so both indexes look and behave alike.
+ * /use-cases: every story, grouped as USE_CASE_GROUPS orders them (useCases.ts, the same records the Use cases menu and each
+ * use-case page read), each group drawn by the /features hub's shared feature list (editorialRenderer `extrasListHTML`) so
+ * both indexes look and behave alike. Each group's section id is its anchor (`/use-cases#teams`).
  */
 export function R11UseCasesIndexPage() {
+  const bySlug = new Map(USE_CASES.map((uc) => [uc.slug, uc]));
   return (
     <R11Layout activeSlug="use-cases" mood="daybreak">
       <link rel="stylesheet" href="/r11/styles/editorial.css" />
@@ -24,75 +27,51 @@ export function R11UseCasesIndexPage() {
               className="ed-hero__words ed-hero__words--center"
               data-quiet=""
             >
-              <h1>What people do with Happier.</h1>
+              <h1>Concrete jobs, from first prompt to production.</h1>
               <p className="ed-hero__lede">
-                Each use case follows one job from start to finish, through the
-                real app and the features it relies on.
+                Follow {USE_CASES.length} real workflows across coding,
+                orchestration, voice, design, teams, and servers, on your own machines or with Happier Cloud.
               </p>
               <div className="ed-acts">
-                <button
-                  type="button"
-                  className="btn btn--solid"
-                  data-open-waitlist="use-cases-hero"
-                >
-                  Join 0.3 Alpha
-                </button>
-                <a
-                  className="ed-quiet"
-                  href={ZERO_TWO.href}
-                  target="_blank"
-                  rel="noopener"
-                >
-                  <span>{ZERO_TWO.ask}</span> {ZERO_TWO.go} →
+                <a className="btn btn--solid" href="/features">
+                  Browse all features
+                </a>
+                <a className="ed-quiet" href="/download">
+                  Get Happier <span className="arrow" aria-hidden="true">→</span>
                 </a>
               </div>
             </div>
           </div>
         </header>
 
-        <section
-          className="ed-sec"
-          style={{ paddingTop: 48, paddingBottom: 96 }}
-          aria-label="Use cases"
-        >
-          <div className="wrap">
-            <ul
-              className="ed-ex"
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
-                gap: 16,
-                listStyle: 'none',
-                padding: 0,
-                margin: 0,
-              }}
-            >
-              {USE_CASES.map((uc) => (
-                <li key={uc.slug} className="ed-ex__item ed-ex__item--link">
-                  <a className="ed-ex__link" href={`/use-cases/${uc.slug}`}>
-                    <canvas
-                      data-dot-icon={uc.icon}
-                      data-size={36}
-                      aria-hidden="true"
-                    />
-                    <h3>
-                      {uc.label}
-                      <span className="ed-ex__go" aria-hidden="true">
-                        →
-                      </span>
-                    </h3>
-                    <p>{uc.title}</p>
-                  </a>
-                </li>
-              ))}
-            </ul>
-            <p style={{ marginTop: 40, textAlign: 'center' }}>
-              <a className="ed-quiet" href="/features">
-                <span>Looking for one feature?</span> Browse all features →
-              </a>
-            </p>
-          </div>
-        </section>
+        {USE_CASE_GROUPS.map((group, i) => (
+          <section
+            key={group.id}
+            id={group.id}
+            className="ed-sec"
+            style={{ paddingTop: i === 0 ? 48 : 72, paddingBottom: i === USE_CASE_GROUPS.length - 1 ? 96 : undefined }}
+            aria-labelledby={`ucg-${group.id}`}
+          >
+            <div className="wrap">
+              <div className="ed-head" data-quiet="">
+                <h2 id={`ucg-${group.id}`}>{group.label}</h2>
+                <p className="ed-lede">{group.say}</p>
+              </div>
+              <div
+                dangerouslySetInnerHTML={{
+                  __html: extrasListHTML(
+                    group.slugs.flatMap((slug) => {
+                      const uc = bySlug.get(slug);
+                      return uc
+                        ? [{ icon: uc.icon, title: escapeHtml(uc.title.replace(/\.$/, '')), text: escapeHtml(uc.hint), href: `/use-cases/${uc.slug}` }]
+                        : [];
+                    }),
+                  ),
+                }}
+              />
+            </div>
+          </section>
+        ))}
       </div>
       <Island
         name="r11-page-boot"

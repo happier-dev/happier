@@ -29,7 +29,7 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // with its checkpoint and session menus open (checkpoints, fork-share), notch ntconvo T (its open notch screen, cropped),
 // screen-capture an AN, bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
 // many, walkthrough wt5 R1 (review).
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup, btn as auiBtn, event as auiEvent, choices as auiChoices } from '../engines/aui.js';
 import R10_AGENTS from '../engines/diagram/agents.data.js';
 import { deviceHTML, screenOf } from '../engines/phone.js';
 import { theme } from '../engines/runtime.ts';
@@ -893,6 +893,48 @@ function mountSubagents(sec) {
 
 /* ── Code Mode for agents (#code-mode): engines/code-mode.js, shared with /features/plugins. ───────────────────────────── */
 
+/* ── Questions up the chain (#question-chain) ───────────────────────────────────────────────────────────────────────────
+   One worker question changing hands: the lead coordinates, answers what it can from the brief, passes a product decision
+   up to you, and your reply lands in the worker that asked. App recreations on the shared .aui primitives (no capture shows
+   this exact chain yet). Truth: Orchestrator role (sessions/work/roles/SessionRolesSection.tsx), Put under
+   (sessions/work/putSessionUnderLead.ts), manager answers and pass-up (cli agent/permissions/BasePermissionHandler.ts
+   handleManagerQuestionResponse), question contract (protocol sessions/permissions/questionV1.ts). A `walk`: nothing moves
+   until the reader picks a stop. */
+const QC_LEAD = { mark: 'm:claude', title: 'Reconnect overhaul', sub: 'Orchestrator · api-server' };
+const QC_WORKER = (pill, sub = 'Worker of Reconnect overhaul') => ({ mark: 'm:codex', title: 'tests-reconnect', sub, pill });
+const qcCard = (h, body, label) => `<div class="aui qc" role="img" aria-label="${esc(label)}">${auiHead({ ...h, more: false })}<div class="aui-body">${body}</div></div>`;
+const QC = {
+  lead: qcCard(
+    QC_LEAD,
+    `${auiGroup({ title: 'Work', rows: [
+      auiRow({ g: 'm:codex', title: 'tests-reconnect', sub: 'Codex · own worktree', meta: 'Working' }),
+      auiRow({ g: 'm:claude', title: 'client-backoff', sub: 'Claude Code · own worktree', meta: 'Working' }),
+      auiRow({ g: 'm:antigravity', title: 'docs-sync', sub: 'Antigravity · own worktree', meta: 'Working' }),
+    ] })}<div class="aui-acts">${auiBtn('Put under…')}</div>`,
+    'The lead session Reconnect overhaul, in the Orchestrator role, with three workers in their own worktrees: tests-reconnect, client-backoff and docs-sync.',
+  ),
+  answer: qcCard(
+    QC_LEAD,
+    `${auiYou('Which fixture should the reconnect test use: the recorded socket trace or a live server?', 'From tests-reconnect')}
+     ${auiSay('Use the recorded trace in <code>fixtures/socket-drop.json</code>; the brief keeps tests offline.')}
+     ${auiEvent({ text: 'Answered from the brief', detail: 'Nothing reached you.' })}`,
+    'tests-reconnect asks the lead which fixture to use; the lead answers from the brief and nothing reaches you.',
+  ),
+  passUp: qcCard(
+    QC_WORKER({ tone: 'needs', text: 'Needs you' }, 'Passed up by Reconnect overhaul'),
+    `${auiSay('Retry backoff for dropped sockets: keep exponential with jitter, or switch to a fixed 5-second retry?')}
+     ${auiChoices([{ label: 'Exponential with jitter', on: true }, { label: 'Fixed 5 seconds' }])}
+     <div class="aui-acts">${auiBtn('Send', 'primary')}</div>`,
+    'In Needs you: tests-reconnect asks about retry backoff, passed up by the lead Reconnect overhaul, with two choices and Send.',
+  ),
+  reply: qcCard(
+    QC_WORKER({ tone: 'work', text: 'Working' }),
+    `${auiYou('Exponential with jitter, capped at 30 seconds.', 'From you · answered on your phone')}
+     ${auiSay('Got it. Keeping exponential backoff with jitter and a 30-second cap, and updating the reconnect test.')}`,
+    'Your answer lands in tests-reconnect, which keeps working with exponential backoff and a 30-second cap.',
+  ),
+};
+
 export default {
   docs: 'https://docs.happier.dev/agents',
 
@@ -1031,7 +1073,7 @@ export default {
       id: 'orchestrate',
       eyebrow: 'ORCHESTRATOR SESSIONS',
       title: 'Approve the plan first. Let subagents build in&nbsp;parallel.',
-      lede: 'Break a feature into ordered tasks across isolated git worktrees. Nothing runs until you approve the plan, and worker questions batch neatly into Needs you.',
+      lede: 'Give one session the Orchestrator role and split independent tracks across separate Git worktrees. The lead reads, delegates with workspace writes off by default, answers routine worker questions itself, and forwards only the decisions that belong to you.',
       gateLabel: 'Wait for me at this step',
       stops: [
         { id: 'plan', label: 'Plan', icon: 'plan', title: 'The lead proposes a plan', text: 'It reads the code and issues, then splits the work into ordered tasks, each with an agent and a worktree. Nothing starts yet.', pic: { r11: 'agents/plan-P1-open', size: DESK, crop: [748, 536, 1114, 690], alt: 'A plan of four tasks for Channels v2: Discord and Slack start now, Telegram after Discord, docs last.' } },
@@ -1040,6 +1082,29 @@ export default {
         { id: 'questions', label: 'Needs you', icon: 'bell', title: 'Questions batched in Needs you', text: 'Worker questions and approvals collect in one place. Answer in the Work tab, the Inbox or from your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
         { id: 'report', label: 'Worker report', icon: 'file', title: 'A structured worker report', text: 'Each worker hands back evidence: checks run, the PR, screenshots, a preview link and any deviation from the plan.', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
         { id: 'review', label: 'Ready for review', icon: 'review', title: 'Ready for your review', text: 'The lead wakes once every worker is done and marks the work ready for review, with the next step named.' },
+      ],
+    },
+
+    {
+      type: 'walk',
+      id: 'question-chain',
+      eyebrow: 'QUESTIONS UP THE CHAIN',
+      title: 'One session runs your others and forwards only what needs&nbsp;you.',
+      lede: 'Give a lead the brief, let parallel workers run in separate worktrees, and step in only when a decision travels up the chain. <a href="/features/sessions#agent-questions">See blocking and async questions →</a>',
+      beats: [
+        { time: 'Step 1', station: 'Brief the lead', icon: 'subagents', title: 'One lead coordinates the work',
+          text: 'Assign the Orchestrator role to any coding session so it coordinates the work with workspace writes off by default. It spawns managed worker sessions on your machines or puts an existing session under its tree with <b>Put under</b>, and you can open any worker’s full conversation from the <b>Work</b> panel.',
+          pic: { html: QC.lead, ar: 1.3, w: 680 } },
+        { time: 'Step 2', station: 'Lead answers', icon: 'chat', title: 'The lead answers first',
+          text: 'When a worker asks an implementation question it can settle from the brief or the codebase, an eligible lead in the same Account answers it directly so the worker keeps moving.',
+          pic: { html: QC.answer, ar: 1.3, w: 680 } },
+        { time: 'Step 3', station: 'Pass up', icon: 'bell', title: 'Decisions pass up the chain',
+          text: 'When a choice belongs to you, or when the lead cannot answer or goes offline, the lead passes the same question up to the next eligible lead or to you.',
+          pic: { html: QC.passUp, ar: 1.3, w: 680 } },
+        { time: 'Step 4', station: 'You reply', icon: 'phone', title: 'Your answer goes back to the worker',
+          text: 'Your answer returns directly to the worker that asked it, with its name and context intact. Orchestration, worktrees and question routing run on your own machines, with a self-hosted Home or Happier Cloud.',
+          link: { href: '/features/software-factory', label: 'Automate the loop in Software Factory' },
+          pic: { html: QC.reply, ar: 1.3, w: 680 } },
       ],
     },
 
@@ -1138,7 +1203,7 @@ export default {
       id: 'attention-routing',
       eyebrow: 'STEP AWAY · ONLY HEAR WHEN IT MATTERS',
       title: 'Step away. Only hear about the decisions that are&nbsp;yours.',
-      lede: 'An optional approval reviewer can answer routine permission prompts while you are away. Pushes, deploys and anything risky still wait for you in Needs you, on your desktop notch, iOS Live Activities and phone.',
+      lede: 'Turn on the optional Approval reviewer to handle eligible routine permission prompts inside your configured ceiling. Pushes, deploys, credential requests, destructive commands, and user questions still wait for you in Needs you, on your desktop notch, iOS Live Activities, and phone.',
       html: attentionRoutingHTML(),
       mount: mountAttentionRouting,
     },

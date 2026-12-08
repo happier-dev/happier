@@ -5,7 +5,7 @@
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn } from '../engines/aui.js';
+import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn, choices as auiChoices } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
 
@@ -1526,6 +1526,111 @@ Check them against your plan:
 it to the payment client.`,
 };
 
+/* ── R21 · App-wide Side Chat with screen context ──────────────────────────────────────────────────────────────────────
+   Product truth: apps/ui/sources/components/sessions/sideChat/SideChatHost.tsx (docked, floating or a phone sheet) and
+   components/appShell/currentUiContext/CurrentUiContextProvider.tsx (the open route and record as structured context;
+   the Side Chat itself supplies none). One idea: the same Side Chat stays open while the page under it changes, and its
+   context pill follows the page as the next reply arrives. Static until the visitor picks a page. */
+const SSC_PAGES = {
+  sessions: {
+    label: 'Sessions',
+    ctx: 'Sessions',
+    rows: [
+      auiRow({ g: 'm:claude', title: 'Fix flaky checkout test', sub: 'Claude Code · shop-web', meta: 'Running' }),
+      auiRow({ g: 'm:codex', title: 'Update Stripe SDK', sub: 'Codex · shop-web', meta: '<span class="ssc__needs">Needs you</span>' }),
+      auiRow({ g: 'm:claude', title: 'Refund rounding spec', sub: 'Claude Code · docs', meta: 'Done' }),
+      auiRow({ g: 'm:codex', title: 'Trim checkout bundle', sub: 'Codex · shop-web', meta: 'Done' }),
+    ],
+  },
+  wf: {
+    label: 'Release workflow',
+    ctx: 'Release workflow · Approve release',
+    rows: [
+      auiRow({ g: 'tag', title: 'Tag pushed', sub: 'Trigger · v2.14.0', meta: 'Done' }),
+      auiRow({ g: 'terminal', title: 'Run checkout tests', sub: '142 passed', meta: 'Done' }),
+      auiRow({ g: 'user', title: 'Approve release', sub: 'A person approves', meta: '<span class="ssc__needs">Needs you</span>', attrs: 'data-on' }),
+      auiRow({ g: 'workflow', title: 'Deploy to production', sub: 'After approval', meta: 'Queued' }),
+    ],
+  },
+};
+const SSC_FACTS = [
+  ['Dock, float or open a sheet', 'Start a new coding session or pull an existing Session or Bot into a Side Chat without leaving the screen you are on. On desktop, dock it to the right or float several windows; on a phone, open it in a sheet that leaves the page behind it visible.'],
+  ['Stays open as you move', 'Move from Sessions to Design, Workflows, or an Artifact and the conversation stays open. Pin a Side Chat to one record so it stays scoped to that work, or leave it unpinned so it follows as you navigate.'],
+  ['Knows the screen you are on', 'Each screen publishes structured context—the open route, the selected layer, step, or document, and the commands that screen supports. Side Chat and Voice read from the same screen context, and every edit runs through your normal Action approvals.'],
+  ['Your machines or Happier Cloud', 'Works on your own machines and self-hosted Home, or connected to Happier Cloud so your open sessions and devices stay in sync without running a server.'],
+];
+const sscView = (id) => {
+  const p = SSC_PAGES[id];
+  return `<div class="ssc__view" data-ssc-view="${id}"${id === 'sessions' ? '' : ' hidden'}><p class="ssc__title">${p.label}</p>${auiGroup({ rows: p.rows })}</div>`;
+};
+const sideChatHTML = () => `<div class="ssc" data-ssc data-page="sessions">
+  <div class="ssc__ctl">
+    <div class="ed-seg" role="radiogroup" aria-label="The page under the Side Chat">
+      <button type="button" role="radio" aria-checked="true" data-ssc-go="sessions">Sessions</button>
+      <button type="button" role="radio" aria-checked="false" data-ssc-go="wf">Release workflow</button>
+    </div>
+  </div>
+  <div class="aui aui--split ssc__app" aria-label="A Side Chat docked beside the Sessions page, staying open while the page changes (illustration)">
+    <div class="aui__main ssc__page">${sscView('sessions')}${sscView('wf')}</div>
+    <aside class="aui__side ssc__chat" aria-label="Side Chat">
+      <div class="ssc__sh">${auiMark('claude', 16)}<span><b>Fix flaky checkout test</b><small>Side Chat · Claude Code · shop-web</small></span>${auiIcon('pin', 15)}</div>
+      <p class="ssc__ctx ed-reserve">${auiIcon('eye', 13)}<span data-ssc-ctx>Sees <b>${SSC_PAGES.sessions.ctx}</b></span>${reserveHTML(Object.values(SSC_PAGES).map((p) => `Sees <b>${p.ctx}</b>`))}</p>
+      <div class="aui-feed ssc__feed" role="log" aria-label="The Side Chat conversation"><div class="aui-feed__in">
+        ${auiYou('Is anything blocking the release?')}
+        ${auiSay('Update Stripe SDK is waiting for your approval. My checkout fix is green: 142 tests passed.')}
+        <div class="ssc__next" data-ssc-next hidden>
+          ${auiYou('What does this step need from me?')}
+          ${auiSay('Approve release is waiting for you. The checkout tests it depends on passed in my session, so it is ready to approve.')}
+        </div>
+      </div></div>
+      ${auiComposer({ placeholder: 'Reply…', chips: [{ g: 'm:claude', label: 'Opus 5.5' }] })}
+    </aside>
+  </div>
+  <ul class="ssc__facts">${SSC_FACTS.map(([t, d]) => `<li><b>${t}</b><span>${d}</span></li>`).join('')}</ul>
+  <p class="ssc__more"><a class="ed-quiet" href="/features/voice#ui-context">See how Voice uses screen context <span class="arrow" aria-hidden="true">→</span></a></p>
+</div>`;
+
+function mountSideChat(sec) {
+  paintMarks(sec, theme());
+  const root = sec.querySelector('[data-ssc]');
+  if (!root) return;
+  const btns = [...root.querySelectorAll('[data-ssc-go]')];
+  const ctx = root.querySelector('[data-ssc-ctx]');
+  const next = root.querySelector('[data-ssc-next]');
+  btns.forEach((b) =>
+    b.addEventListener('click', () => {
+      const id = b.dataset.sscGo;
+      btns.forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+      root.dataset.page = id;
+      root.querySelectorAll('[data-ssc-view]').forEach((v) => (v.hidden = v.dataset.sscView !== id));
+      if (ctx) ctx.innerHTML = `Sees <b>${SSC_PAGES[id].ctx}</b>`;
+      // The workflow reply arrives once, on the first visit to the workflow; going back keeps the conversation as it is.
+      if (id === 'wf' && next?.hidden) next.hidden = false;
+    }),
+  );
+}
+
+/* ── Blocking and asynchronous agent questions (#agent-questions) ────────────────────────────────────────────────────────
+   One idea: in Work › Needs you, one worker waits on a decision while another states its assumption and keeps going.
+   Truth: the question contract (packages/protocol/src/sessions/permissions/questionV1.ts: mode block | continue, and continue
+   requires an assumption) and the grouped Send (apps/ui/.../renderers/workflow/QuestionSendGroup.tsx). An app recreation on
+   the shared .aui primitives until a capture of both cards together exists. Static. */
+const AQ_NEEDS = '<span class="aui-pill aui-pill--needs"><i></i>Waiting</span>';
+const agentQuestionsHTML = `<div class="aui aui--sheet aq" role="img" aria-label="Work, Needs you: migration-v3 waits on a blocking decision with two choices, docs-sync keeps working on a stated assumption, and Send 1 answer.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Needs you</b><small>Work · Reconnect overhaul</small></div>
+    ${auiGroup({ rows: [
+      auiRow({ g: 'm:codex', title: 'migration-v3', sub: 'Blocking decision', right: AQ_NEEDS }),
+      `<li class="aq__ask"><p>Backfill the 2.1M legacy rows now, or migrate new rows only?</p>${auiChoices([{ label: 'Backfill now', on: true }, { label: 'New rows only' }])}</li>`,
+    ] })}
+    ${auiGroup({ rows: [
+      auiRow({ g: 'm:claude', title: 'docs-sync', sub: 'Stated assumption', meta: 'Working' }),
+      '<li class="aq__ask"><p class="aq__assume">Using “Workspaces” as the product name. Reply to change it.</p></li>',
+    ] })}
+    <div class="aui-acts">${auiBtn('Send 1 answer', 'primary')}</div>
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev',
 
@@ -1562,7 +1667,7 @@ export default {
       id: 'controls',
       eyebrow: 'QUEUE, STEER & FORK',
       title: 'Talk to a busy agent, fork any turn, and keep long lists&nbsp;tidy.',
-      lede: 'Send a correction mid-turn, queue the next step or interrupt, branch a new idea from any message, dial tool detail up or down, and file sessions with Spaces, tags and pins. Every control below works, so click around.',
+      lede: 'Send a correction mid-turn, queue the next step or interrupt, branch a new idea from any message, dial tool detail up or down, and file sessions with Spaces, tags and pins. Every control below works, so click around. Choose Open in Side Chat to keep any session beside the page you are working on—see <a href="#side-chat">Side Chat</a>.',
       html: showcaseHTML(),
       mount(sec) {
         mountShowcase(sec);
@@ -1577,6 +1682,37 @@ export default {
       lede: 'Type <code>/btw</code> and a question about the work. The answer rises above the composer while the agent keeps going, its turn, queue and plan untouched. Tuck it away, add the answer to your next message, or continue it as a side chat.',
       html: sideQuestionHTML(),
       mount: mountSideQuestion,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'agent-questions',
+      label: 'Blocking and asynchronous agent questions',
+      items: [
+        {
+          flip: true,
+          eyebrow: 'AGENT QUESTIONS',
+          title: 'Blocking questions wait; async questions keep moving',
+          text: 'Workers tell you whether they are stopped on a decision or continuing with an explicit assumption, and you answer every waiting worker in one pass.',
+          points: [
+            '<b>Blocking questions.</b> When a worker hits a choice it should not guess on, it pauses its turn and raises a structured question: single choice, multiple choice or free text. Blocking requests surface in the composer tray and under <b>Work › Needs you</b>.',
+            '<b>Asynchronous questions.</b> When a worker has a sensible default, it states its assumption and keeps working. Under the <b>Important</b> follow level, assumption-backed questions stay quiet until you inspect Work or step in to steer.',
+            '<b>Grouped Send.</b> When several parallel workers are waiting at once, fill in your answers in <b>Work › Needs you</b> and send them together in one gesture. Each answer routes back to its asking worker.',
+          ],
+          link: { href: '/features/agents#question-chain', label: 'See how an orchestrator routes questions →' },
+          pic: { html: agentQuestionsHTML, ar: 0.95, w: 460 },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'side-chat',
+      eyebrow: 'SIDE CHAT & SCREEN CONTEXT',
+      title: 'Keep an agent beside any screen in Happier',
+      lede: 'Open a docked or floating Side Chat anywhere in the app, and the agent sees which page and item you are working on.',
+      html: sideChatHTML(),
+      mount: mountSideChat,
     },
 
     {
@@ -1702,7 +1838,7 @@ export default {
         ],
         [
           'Can I move a running session to another machine?',
-          'Yes. Move a live session to another of your machines, a server or a cloud machine and it keeps its session and transcript. Claude Code and OpenCode sessions move today, Codex is experimental. In the same sheet choose whether your files Keep updated, are copied once, or stay where they are.',
+          'Yes. Move a live session to another of your machines, a server or a cloud machine and it keeps its session and transcript. Claude Code and OpenCode sessions move with their transcript; Codex support is experimental. In the same sheet choose whether your files Keep updated, are copied once, or stay where they are.',
         ],
         [
           'Can another agent take over the same session?',

@@ -3,8 +3,11 @@
 // home.js wires the parts it owns (hero, downloads, install, dusk).
 import * as long from './home-long.js';
 import * as short from './home-short.js';
+import { armJourneyFigs } from './journey-figs.js';
 
 const mode = short.SHORT ? short : long;
+// "Keep only what you use" (#modular) is in both homes; its plugin sheet is server-rendered (home.ts) and armed here.
+armJourneyFigs(document.getElementById('modular'));
 export const armPage = () => mode.armPage();
 export const paintNear = () => mode.paintNear();
 export { setTrailActive, setDepth, setTool } from './home-long.js';

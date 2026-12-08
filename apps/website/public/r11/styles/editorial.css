@@ -443,6 +443,15 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-ex__link:focus-visible { outline: 2px solid var(--azure); outline-offset: 6px; }
 .ed-ex__go { display: inline-block; margin-left: .4em; font: 400 .9em/1 var(--sans); color: var(--fg-3); transition: color .2s, transform .3s var(--ease-out); }
 .ed-ex__link:hover .ed-ex__go, .ed-ex__link:focus-visible .ed-ex__go { color: var(--sun-ink); transform: translateX(3px); }
+/* Two columns (extrasListHTML cols: 2) for four points that read as two pairs; phones stack them like every list. */
+@media (min-width: 721px) {
+  .ed-ex--2 { --ex-cols: 2; }
+  .ed-ex--2 .ed-ex__item:nth-child(n) { padding-left: var(--ex-pad); border-left: 1px solid var(--line); }
+  .ed-ex--2 .ed-ex__item:nth-child(2n + 1) { padding-left: 0; border-left: 0; }
+  .ed-ex--2 .ed-ex__item--link:nth-child(n)::before { left: 0; }
+  .ed-ex--2 .ed-ex__item--link:nth-child(2n + 1)::before { left: -12px; }
+  .ed-ex--2 p { max-width: 48ch; }
+}
 
 /* ── Bars: an account pool on dot bars (R10 why #bars) ──────────────────────────────────────────────────────────────── */
 .ed-bars { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; }
@@ -487,6 +496,9 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-seat--empty b { color: var(--fg-3); }
 .ed-vows { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px var(--gap); margin-top: clamp(48px, 5vw, 72px); padding-top: 28px; border-top: 1px solid var(--line-2); }
 .ed .ed-vows h3 { font-size: var(--fs-card); line-height: 1.12; letter-spacing: -0.028em; }
+/* Four vows sit in one row (two on narrower screens) instead of leaving one alone on a second row; phones stack them. */
+@media (min-width: 1101px) { .ed-vows:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: clamp(24px, 3vw, 48px); } }
+@media (min-width: 721px) and (max-width: 1100px) { .ed-vows:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ed-vows p { margin-top: 10px; max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
 
 /* ── Loop: an agent walks the line of work and stops where you asked it to wait (R10 why #loopDemo) ─────────────────── */
@@ -903,6 +915,8 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
 .aui-state { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--fg-3); white-space: nowrap; }
 .aui-state > span { display: none; align-items: center; gap: 6px; }
 .aui-state[data-fixed] { display: inline-flex; }
+/* A pinned state (state({ fixed })) shows its word: its glyph and word sit in direct children, not the idle/run/done trio. */
+.aui-state[data-fixed] > span { display: inline-flex; }
 .aui-state[data-fixed="done"] { color: var(--fg-3); }
 /* Only leaf rows carry data-state (never a container of other stateful rows), so the nearest one decides. */
 [data-state="idle"] .aui-state__idle, [data-state="run"] .aui-state__run, [data-state="done"] .aui-state__done { display: inline-flex; }
@@ -988,6 +1002,23 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
 .aui-btn--text { padding: 0 6px; color: var(--fg-2); box-shadow: none; }
 .aui-masked { font: 400 13px/1 var(--mono); letter-spacing: .1em; color: var(--fg-2); }
 .aui-acts { display: flex; justify-content: flex-end; gap: 8px; }
+/* Choice rows (aui.js choices): a radio and a label per option, the chosen one tinted edge to edge. */
+.aui-choices { display: grid; gap: 4px; }
+.aui-choice { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 42px; padding: 8px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.aui-choice[data-on] { background: var(--aui-fill-2); box-shadow: none; }
+.aui-choice__r { flex: none; width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+.aui-choice[data-on] .aui-choice__r { box-shadow: inset 0 0 0 5px var(--fg); }
+/* A notice inside a surface (aui.js notice): amber when it waits for a person, with its actions under the sentence. */
+.aui-notice { display: grid; gap: 4px; min-width: 0; padding: 11px 13px; border-radius: 11px; background: var(--aui-fill); }
+.aui-notice p { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.35; color: var(--fg); }
+.aui-notice p i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); }
+.aui-notice b { font-weight: 600; }
+.aui-notice small { font-size: 12.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.aui-notice .aui-acts { justify-content: flex-start; margin-top: 6px; }
+.aui-notice--needs { background: color-mix(in srgb, var(--sun) 12%, transparent); }
+.aui-notice--needs p { color: var(--attention); }
+.aui-notice--needs p i { background: currentColor; }
+:root[data-theme="dark"] .aui-notice--needs p { color: #f0b45a; }
 /* Settings-sheet recreations (a titled sheet of grouped rows, as a page or modal in the app): shared by every page. */
 .aui--sheet { width: 100%; }
 .aui--sheet > .aui-body { padding-top: 18px; }

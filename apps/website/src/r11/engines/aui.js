@@ -216,6 +216,14 @@ export const group = ({ title, desc, rows: rs = [] }) =>
 export const toggle = (on = true) => `<span class="aui-switch"${on ? ' data-on' : ''} aria-hidden="true"><i></i></span>`;
 export const btn = (label, kind = 'quiet') => `<span class="aui-btn aui-btn--${kind}">${esc(label)}</span>`;
 export const masked = (dots = 12) => `<span class="aui-masked">${'•'.repeat(dots)}</span>`;
+/** Choice rows (the app's HappierRadioChoiceList, as a question or a flow step draws them): a radio and a label per
+ *  option, the chosen one tinted edge to edge. items: [{ label, sub?, on? }]. */
+export const choices = (items) =>
+  `<ul class="aui-choices">${items.map((c) => `<li class="aui-choice"${c.on ? ' data-on' : ''}><span class="aui-choice__r" aria-hidden="true"></span><span class="aui-row__t"><b>${esc(c.label)}</b>${c.sub ? `<small>${esc(c.sub)}</small>` : ''}</span></li>`).join('')}</ul>`;
+/** A notice inside a surface: a tone dot and one bold line, a sentence under it, then its actions (raw HTML, e.g. btn()).
+ *  `needs` is amber (it waits for a person); `quiet` is a plain fill. */
+export const notice = ({ tone = 'needs', title, text = '', acts = '' }) =>
+  `<div class="aui-notice aui-notice--${tone}"><p><i></i><b>${esc(title)}</b></p>${text ? `<small>${text}</small>` : ''}${acts ? `<span class="aui-acts">${acts}</span>` : ''}</div>`;
 /** A segmented control as a row accessory (the app's SegmentedControl for 2–4 short options): `on` is the selected index. */
 export const seg = (options, on = 0) =>
   `<span class="ed-seg aui-seg" aria-hidden="true">${options.map((o, i) => `<span${i === on ? ' data-on' : ''}>${esc(o)}</span>`).join('')}</span>`;
@@ -226,3 +234,6 @@ export const field = (value, { sub = '', input = false } = {}) =>
 /** A setting the organization locked: the value, a lock glyph and "Managed by <org>" (the app's OrganizationPolicy notice). */
 export const locked = (value, org) =>
   `<span class="aui-locked"><b>${esc(value)}</b><small>${icon('lock', 11)}Managed by ${esc(org)}</small></span>`;
+/** A sheet: its title and one line under it, then its sections (`group`) and actions (`.aui-acts`). Titles are HTML. */
+export const sheet = (title, sub, body) =>
+  `<div class="aui aui--sheet"><div class="aui-body"><div class="aui-sheet__h"><b>${title}</b><small>${sub}</small></div>${body}</div></div>`;

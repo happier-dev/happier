@@ -4,8 +4,9 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
 import { TEAM_PRICING_SUMMARY } from '../r11/data/cloudPlans';
+import ENTERPRISE_DEMOS from '../r11/data/enterprise.js';
 import { computeTopologyHTML } from '../r11/engines/compute-topology.js';
-import { extrasListHTML, spotlightsHTML } from '../r11/editorialRenderer';
+import { extrasListHTML, heroFigureHTML, spotlightsHTML, tabsBlockHTML } from '../r11/editorialRenderer';
 
 const FAQ_PLUS_SVG = (
     <svg
@@ -22,10 +23,81 @@ const FAQ_PLUS_SVG = (
     </svg>
 );
 
-const CONTACT_HREF = 'mailto:hello@happier.dev?subject=Happier%20Enterprise%20%26%20Teams';
+const CONTACT_HREF = 'mailto:hello@happier.dev?subject=Happier%20for%20our%20company';
+const CLOUD_HREF = 'https://cloud.happier.dev/';
+const SELF_HOST_HREF = 'https://docs.happier.dev/self-hosting/self-host-runtime';
+const IDENTITY_DOCS_HREF = 'https://docs.happier.dev/self-hosting/auth-enterprise-identity';
 
 /** The page's sections carry the site's calm sky, as the page's layout mood does. */
 const PAGE = { sky: 'calm', palette: 'daybreak' };
+
+/** The hero's proof: a real Discussion where teammates and agents decide together, with the same Discussion on a phone (the
+ *  Discussions page's own captures, through the shared hero figure). */
+const HERO_FIG_HTML = heroFigureHTML(
+    {
+        desk: {
+            r11: 'discussions/room-hero',
+            size: [2880, 1880],
+            crop: [0, 0, 2880, 1880],
+            alt: 'A Happier Discussion: Ana, Ben and you decide a retry cap with Claude Code and GPT-6 Sol, while a Release Bot draft waits for you to post it.',
+        },
+        phone: {
+            phone: 'discussion.hero-phone',
+            alt: 'A Discussion on a phone: teammates and agents reply, and a Bot’s draft waits for you to post it.',
+        },
+        cap: 'Teammates, agents and a Bot decide in one Discussion; the Bot’s draft waits until you post it.',
+    },
+    PAGE,
+);
+
+/** #together: what a teammate can do in a shared session. */
+const TOGETHER_POINTS = [
+    {
+        icon: 'sessions',
+        title: 'See shared work first',
+        text: 'Open Team Sessions to see which shared tasks are active and who is responsible, so two engineers do not fix the same bug twice. Each teammate picks their own follow level.',
+    },
+    {
+        icon: 'lock',
+        title: 'Choose what is shared',
+        text: 'Set new Team sessions to Private, Shared or Always shared. Organize people into Groups and choose whether newcomers see earlier shared sessions or start from joining.',
+    },
+    {
+        icon: 'check',
+        title: 'Steer without handing over approvals',
+        text: 'Grant Can view, Can steer or Admin per person, Group or Team. Steering lets a colleague guide the next turn; approving tool runs stays with you unless you delegate it.',
+    },
+    {
+        icon: 'chat',
+        title: 'Discuss beside the session',
+        text: 'Open a Session Discussion with teammates and agents so implementation decisions stay attached to the work, or reply from Slack, email, Discord and Telegram.',
+    },
+];
+
+/** #hosting: who can read a shared session, wherever the Home runs. */
+const KEY_PATH = [
+    { icon: 'team', who: 'You & authorized teammates', can: 'Decrypt', note: 'Your devices hold the keys', tone: 'yes' },
+    { icon: 'homes', who: 'Happier Home', can: 'Ciphertext only', note: 'Runs membership and policy, holds no session keys', tone: 'no' },
+    { icon: 'machines', who: 'Execution machine', can: 'Sees what it runs', note: 'Reads what is sent to it to run the agent', tone: 'run' },
+];
+const WHERE = [
+    {
+        id: 'cloud',
+        title: 'Happier Cloud',
+        tag: 'Built in Switzerland · Happier Cloud hosted in the EU',
+        text: 'Nothing to install or keep running: start a team, invite people and connect your machines.',
+        href: CLOUD_HREF,
+        label: 'Start a team',
+    },
+    {
+        id: 'self',
+        title: 'Your own servers',
+        tag: 'MIT licensed · the same features',
+        text: 'Run the Home inside your network on one Docker container with SQLite, or on Kubernetes with Postgres, S3 and Redis.',
+        href: SELF_HOST_HREF,
+        label: 'Self-host guide',
+    },
+];
 
 /** The top of the page: the same feature list as /features and every feature page (editorialRenderer `extrasListHTML`).
  *  Titles and sentences are HTML, as in the feature data. */
@@ -44,9 +116,9 @@ const CAPABILITIES = [
     },
     {
         icon: 'lock',
-        title: 'End-to-end encryption &amp; your own Home',
-        text: 'Encrypted on your devices by default. Use Happier Cloud, or run the Home yourself on one Docker container or on Kubernetes with Postgres, S3 and Redis.',
-        href: '#run-it-yourself',
+        title: 'End-to-end encrypted, post-quantum by default',
+        text: 'Encrypted on your devices with a hybrid post-quantum key exchange. Use Happier Cloud, or run the Home yourself on one Docker container or on Kubernetes.',
+        href: '#hosting',
     },
     {
         icon: 'key',
@@ -226,8 +298,7 @@ const SHOWCASE = {
             title: 'Shared cloud sandboxes and team machines in one place.',
             text: 'Launch isolated sandboxes on Daytona, E2B, Vercel or Docker, open folders on Coder workspaces and SSH hosts, connect Hetzner or DigitalOcean build servers, or attach developer machines, without splitting your team across separate tools.',
             points: [
-                'Share a live session with teammates at Can view, Can steer or Admin, with tool approvals kept separate',
-                'Following is separate from access: people follow only what they care about and keep the access their role gives them',
+                'Members start sandboxes from presets the Team approved, and nobody is handed the provider token',
                 'Works with Claude Code, Codex, OpenCode, Cursor, Antigravity, and any ACP agent',
             ],
             fact: 'Same session, transcript, and permission model whether work runs in a cloud sandbox, a VPC server, or a laptop.',
@@ -418,12 +489,13 @@ const SECURITY_SPOTS = {
             id: 'sign-in-providers',
             eyebrow: 'SIGN-IN PROVIDERS',
             title: 'Choose how people sign in, and what Teams may connect.',
-            text: 'Add OIDC providers such as Okta and Entra ID, GitHub sign-in with organisation rules, WorkOS for a Team’s company sign-in, or certificates your proxy verifies with mTLS. Decide whether Teams may use the Home’s providers.',
+            text: 'Connect your company identity provider: OIDC (Okta, Entra ID, Auth0, Keycloak), WorkOS SSO including SAML through WorkOS, GitHub sign-in with organisation rules, or certificates your proxy verifies with mTLS. Test sign-in safely before changing access.',
             points: [
                 'Require membership of any or all GitHub organisations, checked again on the interval you set',
-                'Identity providers may sit on private addresses only when you list the hosts',
+                'Decide whether Teams may use the Home’s providers',
                 'Providers set by your deployment show as read-only',
             ],
+            link: { href: IDENTITY_DOCS_HREF, label: 'Enterprise identity guide' },
             palette: 'indigo',
             disc: '0.3,0.4,0.9',
             pic: {
@@ -435,6 +507,26 @@ const SECURITY_SPOTS = {
                 alt: 'Sign-in providers for a Home: GitHub sign-in ready, WorkOS needing a client ID, Okta tested, Entra ID needing a retest, Acme SSO set by the deployment, and a GitHub App verified on two organisations',
             },
             cap: 'GitHub, WorkOS and company sign-in for one Home.',
+        },
+        {
+            id: 'directory-sync',
+            eyebrow: 'DIRECTORY SYNC & AUDIT',
+            title: 'Groups come from your directory. Changes are on record.',
+            text: 'Map directory groups such as Release Engineering to Happier Groups through WorkOS Directory Sync or GitHub organisations. Inspect Home Activity for sign-outs, role changes and policy updates.',
+            points: [
+                'Owner and Admin roles are granted by Team owners, never minted by the directory',
+                'Track shared-credential use by person, model or session',
+            ],
+            palette: 'glacier',
+            disc: '0.4,0.5,0.9',
+            pic: {
+                r11: 'teams/auth-directory',
+                size: [2880, 1880],
+                crop: [1310, 150, 1180, 1610],
+                mcrop: [1310, 1430, 1180, 330],
+                alt: 'Acme directory through WorkOS Directory Sync: the last sync and the next one, the people it provides to the Platform Team, one paused after suspension in Acme, and the engineering directory group mapped to the Engineering Team Group',
+            },
+            cap: 'People and groups from your directory flow into the Team.',
         },
         {
             id: 'team-policy',
@@ -527,6 +619,27 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         ],
     },
     {
+        q: 'Do we need a cloud account to use Happier?',
+        a: [
+            'No. Agents run on machines you already have: your people’s computers and the machines you share with your Team. Connecting your company’s cloud for sandboxes is optional, and that provider bills you directly.',
+            'Happier Cloud charges only for what Happier operates for you: always-on connections, managed servers, hosted voice, analytics, retention and Team seats. Metered features stop at your limit; you are never billed past your plan.',
+        ],
+    },
+    {
+        q: 'Can admins read our conversations?',
+        a: [
+            'Conversations are end-to-end encrypted by default, and a Team or Home admin role opens no one’s private conversations. Someone who runs the machine a session works on is trusted with what is sent to that machine.',
+            'A self-hosted server can choose plaintext storage instead, if you want server-side indexing; that choice is explicit and stated in the server’s policy.',
+        ],
+    },
+    {
+        q: 'How does post-quantum encryption work in Happier?',
+        a: [
+            'End-to-end encryption is post-quantum by default: a hybrid key exchange (X25519 with ML-KEM-768) and post-quantum signatures (ML-DSA-65). Data from before 0.3 keeps the protection it was created with.',
+            'Happier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
+        ],
+    },
+    {
         q: 'Is there an audit log?',
         a: [
             'Yes. The Home’s Activity view lists administration events (policy, settings, sign-in providers and account changes) with who made each one, and never includes secret values. Team credentials and saved secrets keep their own activity, showing who used a value and who revealed it, and Database Workbench records each write.',
@@ -556,6 +669,85 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
 ];
 
 const ENTERPRISE_PAGE_CSS = `
+  /* A quiet line under a call to action. */
+  .ent-note {
+    margin: 14px 0 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--fg-3);
+  }
+  .ent-cta-box .ent-note { max-width: 60ch; margin: 0; font-size: 14px; }
+  /* The sentence and link that close a section. */
+  .ent-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px 28px;
+    margin: clamp(22px, 2.4vw, 30px) 0 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--fg-3);
+  }
+  .ent-foot > span { max-width: 72ch; text-wrap: pretty; }
+  /* #workspace: the role cards fill the tab stage at the width the recreations were drawn for. */
+  .ent-role .aui-feed { flex: none; }
+  /* #together: the Teams page's shared-session demo, then the four things a teammate can do. */
+  .ent-tog { margin-bottom: clamp(28px, 3vw, 44px); }
+  .ent-tog-pts + .ent-foot { margin-top: clamp(26px, 2.8vw, 36px); }
+  /* #hosting: who can read a shared session, then where the Home runs. */
+  .ent-keys { margin: 0; }
+  .ent-keys__path {
+    list-style: none;
+    margin: 0;
+    padding: clamp(18px, 2vw, 26px);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+  }
+  .ent-keys__path li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    column-gap: 14px;
+    row-gap: 3px;
+    align-content: start;
+    padding: 6px clamp(14px, 2vw, 28px);
+  }
+  .ent-keys__path li + li { border-left: 1px dashed var(--line-2, var(--line)); }
+  .ent-keys__path canvas { grid-row: 1 / span 3; display: block; width: 32px; height: 32px; }
+  .ent-keys__path b { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+  .ent-keys__path em {
+    justify-self: start;
+    font-style: normal;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 2px 9px;
+    border-radius: 999px;
+    color: var(--fg-2);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .ent-keys__path [data-tone="yes"] em { color: var(--live); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--live) 45%, transparent); }
+  .ent-keys__path span { font-size: 13.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+  .ent-keys__cap { margin-top: 14px; font-size: 14px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+  .ent-keys__cap b { font-weight: 500; color: var(--fg-2); }
+  .ent-where {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: clamp(24px, 2.6vw, 36px);
+  }
+  .ent-where__card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: clamp(20px, 2.2vw, 28px);
+    text-align: left;
+  }
+  .ent-where__tag { margin: 0; font-size: 13px; font-weight: 500; color: var(--fg-3); }
+  .ent-where__card h3 { margin: 0; font-size: clamp(20px, 1.7vw, 24px); line-height: 1.2; letter-spacing: -0.022em; color: var(--fg); }
+  .ent-where__card > p:not(.ent-where__tag) { margin: 0; font-size: 15px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+  .ent-where__card > a { margin-top: auto; padding-top: 6px; }
   /* Three ways to run: a picture first, then a title, a sentence and a link. */
   .ent-ways {
     display: grid;
@@ -794,6 +986,12 @@ const ENTERPRISE_PAGE_CSS = `
   }
   /* Phone: each way keeps its picture, title and link; each layer puts what it sets under its name. */
   @media (max-width: 720px) {
+    .ent-foot { font-size: 14px; }
+    .ent-keys__path { grid-template-columns: minmax(0, 1fr); padding: 8px 16px; }
+    .ent-keys__path li { padding: 12px 0; }
+    .ent-keys__path li + li { border-left: 0; border-top: 1px dashed var(--line-2, var(--line)); }
+    .ent-where { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .ent-where__card > p:not(.ent-where__tag) { font-size: 14.5px; }
     .ent-way > p { display: none; }
     .ent-layers { padding: 4px 16px; }
     .ent-layers li { grid-template-columns: minmax(0, 1fr); row-gap: 10px; padding: 14px 0; }
@@ -807,6 +1005,9 @@ export function R11EnterprisePage() {
     return (
         <R11Layout activeSlug="enterprise" mood="calm">
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
+            <link rel="stylesheet" href="/r11/styles/diagram.css" />
+            {/* #together embeds the Teams page's shared-session demo, styled by its own feature sheet (scoped to .ed--teams). */}
+            <link rel="stylesheet" href="/r11/styles/features/teams.css" />
             <style dangerouslySetInnerHTML={{ __html: ENTERPRISE_PAGE_CSS }} />
 
             <div className="ed" id="main" data-r11-agents="">
@@ -816,36 +1017,84 @@ export function R11EnterprisePage() {
                             <p className="ed-crumb">
                                 <span className="alpha-pill">
                                     <i aria-hidden="true" />
-                                    Happier 0.3 · Enterprise &amp; Teams
+                                    Happier for companies
                                 </span>
                             </p>
-                            <h1>Built for engineering teams that need real control.</h1>
+                            <h1>
+                                One workspace for your team and its agents.{' '}
+                                <span className="soft">Hosted by us or by you.</span>
+                            </h1>
                             <p className="ed-hero__lede">
-                                Run coding agents across shared cloud sandboxes, dedicated team servers, or developer
-                                laptops, with SSO, directory sync, end-to-end encryption, shared model access without
-                                handing out keys, and approvals on the actions you choose.
+                                Engineers, designers, marketers and operators work alongside their agents across code,
+                                design, marketing and deployments. Share sessions and machines with your team, sign in with
+                                your identity provider, broker model keys, and keep conversations end-to-end encrypted, on
+                                Happier Cloud or your own servers.
                             </p>
                             <div className="ed-acts">
-                                <button
-                                    type="button"
-                                    className="btn btn--solid"
-                                    data-open-waitlist="enterprise-hero"
-                                >
-                                    Join 0.3 Alpha
-                                </button>
+                                <a className="btn btn--solid" href={CLOUD_HREF}>
+                                    Start a team
+                                </a>
                                 <a className="ed-quiet" href={CONTACT_HREF}>
-                                    <span>Evaluating for your org?</span> Talk to us{' '}
-                                    <span className="arrow" aria-hidden="true">→</span>
+                                    Talk to us <span className="arrow" aria-hidden="true">→</span>
                                 </a>
                             </div>
+                            <p className="ent-note">Export or self-host anytime.</p>
                         </div>
+                        <div dangerouslySetInnerHTML={{ __html: HERO_FIG_HTML }} />
                     </div>
                 </header>
+
+                <section className="ed-sec" id="workspace" aria-labelledby="workspace-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <p className="ed-eyebrow">ONE WORKSPACE</p>
+                            <h2 id="workspace-h">Coding at the core. The whole team in the loop.</h2>
+                            <p className="ed-lede">
+                                Teams stop losing context between chat threads, design links and deploy logs. Keep the tools
+                                you already rely on, and turn off any built-in plugin your team does not use.
+                            </p>
+                        </div>
+                        <div dangerouslySetInnerHTML={{ __html: tabsBlockHTML(ENTERPRISE_DEMOS.workspaceRoles, PAGE) }} />
+                        <p className="ent-foot" data-quiet="">
+                            <span>
+                                Nothing locks you in: connect Sentry, PostHog or your own internal tools, turn off built-in
+                                plugins (Design, Growth, SEO, Social) and uninstall any added plugin.
+                            </span>
+                            <a className="ed-quiet" href="/features/teams">
+                                See how Teams work <span className="arrow" aria-hidden="true">→</span>
+                            </a>
+                        </p>
+                    </div>
+                </section>
+
+                <section className="ed-sec" id="together" aria-labelledby="together-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <p className="ed-eyebrow">LIVE SESSIONS, SHARED</p>
+                            <h2 id="together-h">Work on it together. Not over screenshots.</h2>
+                            <p className="ed-lede">
+                                See what teammates are already building, join a running session at the permission level you
+                                grant, and keep decisions beside the work.
+                            </p>
+                        </div>
+                        <div className="ed ed--teams ent-tog" dangerouslySetInnerHTML={{ __html: ENTERPRISE_DEMOS.togetherHTML() }} />
+                        <div
+                            className="ent-tog-pts"
+                            dangerouslySetInnerHTML={{ __html: extrasListHTML(TOGETHER_POINTS, { cols: 2 }) }}
+                        />
+                        <p className="ent-foot" data-quiet="">
+                            <span>Sharing never signs anyone up for notifications, and following never changes access.</span>
+                            <a className="ed-quiet" href="/features/teams">
+                                Explore Teams &amp; Sharing <span className="arrow" aria-hidden="true">→</span>
+                            </a>
+                        </p>
+                    </div>
+                </section>
 
                 <section className="ed-sec ed-sec--extras" id="pillars" aria-labelledby="pillars-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ENTERPRISE CAPABILITIES</p>
+                            <p className="ed-eyebrow">WHAT YOUR IT TEAM GETS</p>
                             <h2 id="pillars-h">One governed workspace for every agent, machine, and team.</h2>
                             <p className="ed-lede">
                                 Designed for security-conscious engineering organisations scaling from ten developers to
@@ -853,6 +1102,48 @@ export function R11EnterprisePage() {
                             </p>
                         </div>
                         <div dangerouslySetInnerHTML={{ __html: extrasListHTML(CAPABILITIES) }} />
+                    </div>
+                </section>
+
+                <section className="ed-sec" id="hosting" aria-labelledby="hosting-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <p className="ed-eyebrow">ENCRYPTION &amp; HOSTING</p>
+                            <h2 id="hosting-h">End-to-end encrypted, post‑quantum by default.</h2>
+                            <p className="ed-lede">
+                                Every session is encrypted on your devices with post-quantum cryptography, wherever the Home
+                                runs. Home admins manage membership and policy without session keys.
+                            </p>
+                        </div>
+                        <figure className="ent-keys" data-quiet="">
+                            <ol className="ent-keys__path ed-glass" aria-label="Who can read a shared session">
+                                {KEY_PATH.map((k) => (
+                                    <li key={k.who} data-tone={k.tone}>
+                                        <canvas data-dot-icon={k.icon} data-size={32} aria-hidden="true" />
+                                        <b>{k.who}</b>
+                                        <em>{k.can}</em>
+                                        <span>{k.note}</span>
+                                    </li>
+                                ))}
+                            </ol>
+                            <figcaption className="ent-keys__cap">
+                                <b>Hybrid X25519 + ML‑KEM‑768 key exchange, ML‑DSA‑65 signatures.</b>{' '}
+                                Happier Voice and Always-On inbound payloads are processed in transit, and the machine
+                                running a session sees what is sent to it.
+                            </figcaption>
+                        </figure>
+                        <div className="ent-where" data-quiet="">
+                            {WHERE.map((w) => (
+                                <article key={w.id} className="ent-where__card ed-glass">
+                                    <p className="ent-where__tag">{w.tag}</p>
+                                    <h3>{w.title}</h3>
+                                    <p>{w.text}</p>
+                                    <a className="ed-quiet" href={w.href}>
+                                        {w.label} <span className="arrow" aria-hidden="true">→</span>
+                                    </a>
+                                </article>
+                            ))}
+                        </div>
                     </div>
                 </section>
 
@@ -986,24 +1277,27 @@ export function R11EnterprisePage() {
                     <div className="wrap">
                         <div className="ent-cta-box" data-quiet="">
                             <p className="ed-eyebrow">GET STARTED</p>
-                            <h2 id="ent-cta-h">Bring Happier to your engineering organisation.</h2>
+                            <h2 id="ent-cta-h">Bring Happier to your company.</h2>
                             <p>
                                 Run the Home on your own infrastructure under the MIT licence, or let Happier Cloud run it
                                 for you. Talk to us about SSO, MDM rollout and self-hosting.
                             </p>
                             <p>{TEAM_PRICING_SUMMARY}</p>
                             <div className="ed-acts" style={{ justifyContent: 'center', marginTop: 8 }}>
-                                <button
-                                    type="button"
-                                    className="btn btn--solid"
-                                    data-open-waitlist="enterprise-close"
-                                >
-                                    Join 0.3 Alpha
-                                </button>
+                                <a className="btn btn--solid" href={CLOUD_HREF}>
+                                    Start a team
+                                </a>
                                 <a className="btn btn--ghost" href={CONTACT_HREF}>
-                                    Contact enterprise team
+                                    Talk to us
                                 </a>
                             </div>
+                            <p className="ent-note">
+                                Export or self-host anytime. Metered features stop at your limit; you are never billed past
+                                your plan.{' '}
+                                <a className="ed-quiet" href="/plans#teams">
+                                    Estimate your Team seats <span className="arrow" aria-hidden="true">→</span>
+                                </a>
+                            </p>
                             <div className="ent-cta-links">
                                 <a className="ed-quiet" href="/plans">
                                     Plans &amp; pricing <span className="arrow" aria-hidden="true">→</span>

@@ -793,11 +793,11 @@ const INV_HTML = `<div class="aui ins-win ins-inv" data-ins-inv>
     </div>
   </div>
   <div class="ins-inv__sess">
-    <div class="aui-head"><span class="aui-head__mark" data-inv-mark>${mark('claude', 18)}</span><span class="aui-head__t"><b>Why did checkout drop after v1.4.2?</b><small data-inv-sub>northwind-web · Claude Code</small></span><span class="aui-pill aui-pill--ok" data-inv-pill><i></i>Draft pull request</span></div>
+    <div class="aui-head"><span class="aui-head__mark" data-inv-mark>${mark('claude', 18)}</span><span class="aui-head__t"><b>Why did checkout drop after v1.4.2?</b><small data-inv-sub>northwind-web · Claude Code</small></span><span class="aui-pill aui-pill--ok" data-inv-pill><i></i>Fix ready to review</span></div>
     <div class="ins-inv__feed" data-inv-feed>
       <div class="aui-you"><small>From Insights</small><p>Investigate the conversion drop after v1.4.2.</p><span class="ins-inv__att"><span>${icon('clock', 12)}14:48–15:16</span><span>${icon('chart', 12)}3 event shifts</span><span>${icon('branch', 12)}4 commits</span><span class="ins-hide-n">${icon('activity', 12)}Telemetry errors</span></span></div>
       <div class="ins-inv__step" data-inv-step="1">${tools(INV_TOOLS, { attrs: 'data-inv-tools' })}</div>
-      <div class="ins-inv__step" data-inv-step="2">${say('<b>Found it.</b> <code>8a3f9c1</code> validates postcodes on the address step and rejects any with a space, so <code>SW1A 1AA</code> fails. Telemetry has <b>212</b> <code>ValidationError: postcode</code> since 15:02, which matches the −22% on <code>checkout_started</code>.')}${say('I fixed the pattern on <code>fix/postcode-space</code>, added a test for spaced postcodes, and opened a draft pull request.')}</div>
+      <div class="ins-inv__step" data-inv-step="2">${say('<b>Found it.</b> <code>8a3f9c1</code> validates postcodes on the address step and rejects any with a space, so <code>SW1A 1AA</code> fails. Telemetry has <b>212</b> <code>ValidationError: postcode</code> since 15:02, which matches the −22% on <code>checkout_started</code>.')}${say('I fixed the pattern on <code>fix/postcode-space</code> and added a test for spaced postcodes. Open a draft pull request?')}</div>
     </div>
   </div>
 </div>`;
@@ -895,6 +895,21 @@ function mountStore(sec) {
   );
 }
 
+/* ── Agent data: one Session reads a named funnel and a deploy comparison through built-in Actions it is allowed to use,
+   then stops at a rollback that needs your approval. Static: the three rows are the whole idea. ──────────────────── */
+const AD_TOOLS = [
+  { g: 'chart', name: 'Insights', detail: 'Funnel “Signup → Checkout” · 7 days', tail: '<span class="ins-ad__ok">Allowed</span>' },
+  { g: 'activity', name: 'Deploy impact', detail: 'p95 POST /checkout · v1.4.1 → v1.4.2', tail: '<span class="ins-ad__ok">Allowed</span>' },
+  { g: 'shield', name: 'Roll back v1.4.2', detail: 'northwind-web · Production', attrs: 'data-ask', tail: '<span class="ins-ad__ask">Needs approval</span>' },
+];
+const AGENT_DATA_HTML = `<div class="aui ins-win ins-ad" role="img" aria-label="A Claude Code session reads the Signup to Checkout funnel and the p95 comparison for POST /checkout through Happier’s built-in Actions, both allowed, then waits for approval before rolling back v1.4.2.">
+  <div class="aui-head"><span class="aui-head__mark">${mark('claude', 18)}</span><span class="aui-head__t"><b>Speed up checkout</b><small>northwind-web · Claude Code</small></span><span class="aui-pill aui-pill--needs"><i></i>Needs you</span></div>
+  <div class="ins-ad__feed">
+    ${tools(AD_TOOLS, { status: '' })}
+    ${say('Checkout p95 went from <b>410 ms</b> to <b>1.2 s</b> after v1.4.2, and the funnel lost <b>0.9 pts</b> at Checkout. I can roll back while I work on the fix.')}
+  </div>
+</div>`;
+
 /* A text-and-figure spotlight inside a custom section (custom sections are the ones that mount). */
 const spot = ({
   id,
@@ -905,10 +920,15 @@ const spot = ({
   fig,
   flip = false,
   cap = '',
+  links = [],
 }) =>
   `<div class="ed-spot${flip ? ' ed-spot--flip' : ''} ins-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">${eyebrow}</p><h3 id="${id}-h">${title}</h3><p>${text}</p>${
     points.length
       ? `<ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul>`
+      : ''
+  }${
+    links.length
+      ? `<p class="ins-links">${links.map(([href, label]) => `<a class="ed-quiet" href="${href}">${label} <span class="arrow" aria-hidden="true">→</span></a>`).join('')}</p>`
       : ''
   }</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ins-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${fig}</div>${
     cap ? `<figcaption class="ed-cap"><span>${cap}</span></figcaption>` : ''
@@ -920,7 +940,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Product analytics tied to every deploy, on your own Home',
-    lede: 'Track pageviews, sources, trends, breakdowns, and conversion funnels right beside your errors and traces, then ask an agent to investigate the exact release that caused a drop.',
+    lede: 'Track pageviews, sources, trends, breakdowns, and named funnels beside your errors and traces, compare equal windows before and after a release, and let an agent investigate when a metric moves.',
     stage: HERO_HTML,
     mount: mountHero,
     cap: 'The Product tab of an Environment: a week of visitors with every deploy on the chart. Pick a number to chart it.',
@@ -990,11 +1010,11 @@ export default {
         id: 'investigate',
         eyebrow: 'Agents',
         title: 'Ask an agent to investigate a drop',
-        text: 'When a release dents signups or checkout completion, you do not have to copy numbers into a chat window. Open an agent session from the deploy comparison so Claude Code, Codex, or Antigravity can read the event shifts, inspect the changed commits, cross-check <a href="/features/telemetry">Telemetry</a> errors from the same window, and draft a fix.',
+        text: 'When a release coincides with slower routes or lower conversion, you do not have to copy numbers into a chat window. An armed regression Workflow—or your own tap—starts a diagnosis Session with the before-and-after windows, release receipt, and <a href="/features/telemetry">Telemetry</a> errors attached so Claude Code, Codex, or Antigravity can inspect the evidence and propose a fix.',
         points: [
           'The deploy window, event shifts and commits come attached',
           'Agents read the same numbers you see, through the same Actions',
-          'The fix arrives as a branch and a draft pull request you review',
+          'Any code change, rollback, or deploy waits for your review and approval',
         ],
         fig: INV_HTML,
       }),
@@ -1002,11 +1022,32 @@ export default {
     },
     {
       type: 'custom',
+      id: 'agent-data',
+      label: 'Data your agents can use',
+      html: spot({
+        id: 'agent-data',
+        flip: true,
+        eyebrow: 'Agent access',
+        title: 'Data your agents can use, without separate MCP wiring',
+        text: 'Connect product analytics, funnels, SEO audits, and Search Console once; coding agents read what you allow through built-in Actions, and ask before doing the rest.',
+        points: [
+          'Agents working on a feature or bug can query your named funnels, deploy comparisons, crawl diffs, and Search Console history directly through Happier’s built-in Actions—no per-session MCP servers or API keys to wire up.',
+          'Access follows your existing policy: read the metrics and views you permit, while writes, outward posts, and production changes pause for your approval.',
+          'Keep the stack you already use. Connect PostHog or Sentry alongside Insights, or turn off built-in Growth and Analytics plugins whenever you do not need them.',
+        ],
+        links: [
+          ['/features/growth', 'Explore Growth &amp; Search Console'],
+          ['/features/databases#data-views', 'See Database Data Views'],
+        ],
+        fig: AGENT_DATA_HTML,
+      }),
+    },
+    {
+      type: 'custom',
       id: 'storage',
       label: 'Self-hosted by default',
       html: spot({
         id: 'storage',
-        flip: true,
         eyebrow: 'Where events live',
         title: 'Self-hosted by default, ready to scale when you are',
         text: 'Product events are stored in a dedicated SQLite database on your collector machine, kept separate from your OTLP traces and logs so high traffic never crowds out error history. When an app grows to millions of events, you can point the same store interface at a single-node self-hosted ClickHouse instance, and if you already use PostHog or Sentry, they stay first-class right beside Insights.',

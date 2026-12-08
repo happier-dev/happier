@@ -11,7 +11,7 @@ const SVG = (d, s = 14, w = 1.9) =>
   `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const FILL = (d, s = 14) =>
   `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${d}</svg>`;
-const I = {
+export const I = {
   hashf: SVG('<path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/>', 13),
   layers: SVG(
     '<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/>',
@@ -133,14 +133,14 @@ const nwPlans = (kind) =>
       `<div class="nw-card${p.pop ? ' is-pop' : ''}"><small>${p.n}${p.pop ? '<i>Most popular</i>' : ''}</small><b>${p.p}<span>${p.u}</span></b><p>${p.t}</p><em class="nw-btn${p.pop ? '' : ' nw-btn--ghost'}">${p.b}</em></div>`,
   ).join('')}</div>`;
 /** The /launch page at one width: `vp` desk | phone, `hero` center | split | band. */
-const launchPage = ({ vp = 'desk', hero = 'split', plans = 'row' } = {}) =>
+export const launchPage = ({ vp = 'desk', hero = 'split', plans = 'row' } = {}) =>
   `<div class="nw nw--${vp}" data-hero="${hero}" data-plans="${plans}">${nwNav(vp)}${nwHero(hero, vp)}${nwPlans(plans)}</div>`;
-const frameBox = (page, { vp = 'desk', cls = '', extra = '' } = {}) =>
+export const frameBox = (page, { vp = 'desk', cls = '', extra = '' } = {}) =>
   `<div class="dz-frame dz-frame--${vp}${cls ? ` ${cls}` : ''}"><div class="dz-frame__box">${page}${extra}</div></div>`;
 /** The campaign visual: the launch page's band hero cut to a 1.91:1 social card. */
 const campaign = (cls = '') =>
   `<div class="mk-social${cls ? ` ${cls}` : ''}" aria-hidden="true"><div class="nw nw--desk mk-social__nw" data-hero="band"><div class="nw-hero nw-hero--band"><h4>Winter Reserve</h4><p>Roasted on Monday, at your door by Thursday.</p></div><div class="nw-bag"><i></i></div></div></div>`;
-const pin = (letter, color, text, cls = '') =>
+export const pin = (letter, color, text, cls = '') =>
   `<span class="mk-pin${cls ? ` ${cls}` : ''}" aria-hidden="true"><i style="--c:${color}">${letter}</i><span>${text}</span></span>`;
 
 /* ── Hero: the launch page in Studio, desktop and phone side by side, a comment pinned to the phone hero ──────────────── */

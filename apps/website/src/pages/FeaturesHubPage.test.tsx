@@ -78,13 +78,16 @@ it('puts every feature in the same one group on /features, in the Features menu 
   ).toEqual(['software-factory', 'why']);
 });
 
-it('links the use-case index from the desktop Use cases menu', () => {
+it('shows the featured use cases in the desktop Use cases menu, then the index that lists them all', () => {
   const page = parse(<R11Nav litePrice={LITE_PRICE} />);
   const uc = [...page.querySelectorAll('#r11-uc a')].map((a) =>
     a.getAttribute('href'),
   );
+  const featured = USE_CASES.filter((u) => u.featured);
+  expect(featured.length).toBeGreaterThan(0);
+  expect(featured.length).toBeLessThan(USE_CASES.length);
   expect(uc).toEqual([
-    ...USE_CASES.map((u) => `/use-cases/${u.slug}`),
+    ...featured.map((u) => `/use-cases/${u.slug}`),
     '/use-cases',
   ]);
 });

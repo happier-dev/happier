@@ -578,3 +578,7 @@
   .ed--reviews .rv-stage { padding: 8px 6px 10px; }
   .rv-b .rv-b__side, [data-rd] .rp-f__sum, .rv-k .rv-q, .ed--reviews :is(#walkthrough, #walkthrough-tour) .rv-note { display: none; }
 }
+
+/* ── Incoming pull requests (#incoming-pr): the captured head reads as an id; the privacy line closes the card quietly. ── */
+.rv-in .aui-row__meta code { font: 400 12px/1 var(--mono); color: var(--fg-2); }
+.rv-in .rv-in__note { font-size: 12.5px; line-height: 1.45; color: var(--fg-3); }

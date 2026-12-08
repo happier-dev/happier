@@ -39,7 +39,7 @@ const FOLLOW_TEAM = {
     { av: 'AN', tone: 'sun', name: 'Ana', sub: 'Can steer · wants it all', kind: 'person', level: 'everything' },
     { av: 'BE', tone: 'azure', name: 'Ben', sub: 'Can view · Inbox only', kind: 'person', level: 'quiet' },
     { av: 'PR', tone: 'rose', name: 'Priya', sub: 'Can view · opens it when needed', kind: 'person', level: 'off' },
-    { icon: 'bot', name: 'Release captain', sub: 'Bot session · follows this one', kind: 'session', level: 'important' },
+    { icon: 'subagents', name: 'Release lead', sub: 'Lead session · same Home · follows this one', kind: 'session', level: 'important' },
   ],
   note: 'Sharing never signs anyone up for notifications. Shared sessions start at Not following, each person picks a level, and following never changes who can open the session.',
 };
@@ -288,7 +288,7 @@ function togWindowHTML(viewer, delegated) {
     ${togComposer(viewer)}`;
 }
 
-function togetherHTML() {
+export function togetherHTML() {
   const seg = TOG_PEOPLE.map((p, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ttg-v="${p.id}">${esc(p.short)} · ${esc(p.level)}</button>`).join('');
   const rows = TOG_PEOPLE.map((p) => `<li class="ttg__row" data-ttg-row="${p.id}"${p.id === 'maya' ? ' data-me' : ''}>${av(p.ini, p.tone)}<span class="tss__id"><b>${esc(p.name)}</b><small>${esc(p.via)}</small></span><span class="tss__lv">${esc(p.level)}</span>${p.id === 'jules' ? `<div class="ttg__del"><span class="tss__id"><b>Can approve permission requests</b><small>A separate switch for each person</small></span><button type="button" class="tsw" role="switch" aria-checked="false" aria-label="Jules can approve permission requests" data-ttg-del><i></i></button></div>` : ''}</li>`).join('');
   return `<div class="ttg" data-ttg>
@@ -317,7 +317,7 @@ const TOG_SAY = {
   ben: () => 'Ben can view: every turn arrives live, read only. To write, Ben asks Maya for Can steer.',
 };
 
-function mountTogether(sec) {
+export function mountTogether(sec) {
   const root = sec.querySelector('[data-ttg]');
   if (!root) return;
   const win = root.querySelector('[data-ttg-win]');
@@ -353,6 +353,50 @@ function mountTogether(sec) {
   });
   del.addEventListener('click', () => { delegated = !delegated; paint(); });
   paint();
+}
+
+/* ── Team visibility (#team-sessions): the Team Sessions route lists shared work the viewer may open, with who is
+   responsible and each person's level (apps/ui app/(app)/teams/[teamId]/sessions.tsx). Opening the first row shows its
+   Session Discussion's decision. Both views share one grid cell, so opening one never resizes the card. ─────────── */
+const TTS_ROWS = [
+  { g: 'm:claude', title: 'Fix checkout retries', sub: 'Responsible: Jules Chen · Can steer', meta: 'Running', open: true },
+  { g: 'm:codex', title: 'Audit Stripe webhooks', sub: 'Responsible: Priya Nair · Can view', meta: 'Running' },
+  { g: 'm:claude', title: 'Release 2.4 notes', sub: 'Responsible: Maya Park · Can view', meta: 'Idle' },
+];
+function teamSessionsHTML() {
+  const rows = TTS_ROWS.map((r) => (r.open
+    ? `<li class="aui-row tts__row"><button type="button" class="tts__hit" data-tts-open aria-expanded="false" aria-controls="tts-disc" aria-label="Open the Discussion beside ${esc(r.title)}"></button><span class="aui-row__g">${A.mark(r.g.slice(2), 18)}</span><span class="aui-row__t"><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></span><span class="aui-row__meta">${esc(r.meta)}</span><span class="tts__disc">${A.icon('chat', 14)}Discussion</span><span class="aui-row__chev">${A.icon('chevR', 14)}</span></li>`
+    : A.row({ g: r.g, title: esc(r.title), sub: esc(r.sub), meta: esc(r.meta) }))).join('');
+  const list = A.sheet('Team sessions', 'Northstar Studio · shared work you can open', A.group({ title: 'Active now', rows: [rows] }));
+  const disc = A.sheet('Fix checkout retries', 'Session Discussion · Jules, Priya and Claude Code', `
+    ${A.group({ title: 'Decided here', rows: [
+      A.row({ g: 'check', title: 'Keep retry backoff at 30s', sub: 'Agreed by Jules Chen and Priya Nair' }),
+      A.row({ g: 'm:claude', title: 'Claude Code', sub: 'The backoff test passes at 30s on staging.', meta: '10:42' }),
+    ] })}
+    <div class="aui-acts"><button type="button" class="aui-btn aui-btn--text" data-tts-back>Back to Team sessions</button></div>`);
+  return `<div class="tts" data-tts>
+    <div class="ed-plate tts__stage" data-palette="sand" data-disc="0.42,0.22,1.05"><canvas class="art" aria-hidden="true"></canvas>
+      <div class="tts__cell"><div class="tts__view" data-tts-list>${list}</div><div class="tts__view" id="tts-disc" data-tts-disc inert>${disc}</div></div>
+    </div>
+    <p class="tts__more"><span>Shared work only: private sessions never appear here.</span><a class="ed-quiet" href="/features/discussions">See Discussions <span class="arrow" aria-hidden="true">→</span></a></p>
+  </div>`;
+}
+function mountTeamSessions(sec) {
+  const root = sec.querySelector('[data-tts]');
+  if (!root) return;
+  const open = root.querySelector('[data-tts-open]');
+  const back = root.querySelector('[data-tts-back]');
+  const list = root.querySelector('[data-tts-list]');
+  const disc = root.querySelector('[data-tts-disc]');
+  const show = (on) => {
+    root.toggleAttribute('data-open', on);
+    open.setAttribute('aria-expanded', String(on));
+    disc.inert = !on;
+    list.inert = on;
+    (on ? back : open).focus({ preventScroll: true });
+  };
+  open.addEventListener('click', () => show(true));
+  back.addEventListener('click', () => show(false));
 }
 
 /* ── Share keys if you want to (#keys): brokered (the raw key stays on the custodian's Machine; the default for new
@@ -974,7 +1018,7 @@ function mountTeamSetup(sec) {
 /* ── App sheets for public links, outside-tool keys, managed policy and shared setups; code panels for the ledger ─────────────────────────────────────────── */
 /* App recreations built from the real components where a code panel stood in before (copy follows the app's own
    strings: teamsTranslations externalApi, sessionSharing public link, OrganizationPolicy, share sheet). */
-const sheet = (title, sub, body) => `<div class="aui aui--sheet"><div class="aui-body"><div class="aui-sheet__h"><b>${title}</b><small>${sub}</small></div>${body}</div></div>`;
+const { sheet } = A;
 
 const EXTERNAL_API_SHEET = sheet('Anthropic Team account', 'Shared credential · Northstar Studio', `
   ${A.group({ title: 'External API access', desc: 'Use this provider from compatible tools outside Happier.', rows: [
@@ -1208,6 +1252,16 @@ export default {
 
     {
       type: 'custom',
+      id: 'team-sessions',
+      eyebrow: 'Team visibility',
+      title: 'See what your team is working on before you duplicate it',
+      lede: 'Open Team Sessions to scan active shared work, see who is responsible, open a linked Discussion or step in when a teammate hands the session over.',
+      html: teamSessionsHTML(),
+      mount: mountTeamSessions,
+    },
+
+    {
+      type: 'custom',
       id: 'keys',
       eyebrow: 'Credentials',
       title: 'Share a key only if you want to, and pick how',
@@ -1243,6 +1297,7 @@ export default {
             '<b>Team &amp; Group managed defaults.</b> Preselect model, Machine placement, connected service, permission mode, and approval profile, always showing where each choice came from.',
             '<b>Defaults guide, never trap.</b> Managed defaults preselect without locking, while shared approval profiles only tighten.',
             '<b>External sharing rules.</b> Set external sharing to Allowed, Team admins only, or Disabled, with a preview whenever a Session’s Primary Team changes.',
+            '<b>Groups &amp; history horizon.</b> Put a newcomer in the Release Group with history set to From joining so they see new Team shares without retroactive access to older grants.',
           ],
           pic: { ...TEAM_SETTINGS, alt: 'Team Settings with New sessions set to Private, Shared, or Always shared, Sharing outside the Team, and New members see From joining or Earlier too.' },
           cap: 'New-session sharing, external sharing, and history for newcomers, set once per Team.',
@@ -1255,7 +1310,7 @@ export default {
       id: 'follow',
       eyebrow: 'Follow levels & updates',
       title: 'Share a session without forcing notifications on anyone',
-      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, so a post reaches some as a push, others as a quiet Inbox line, and the rest not at all. Pick what happens, then change anyone’s level.',
+      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#question-chain">See orchestrator sessions →</a>',
       html: followTeamHTML(FOLLOW_TEAM),
       mount: (sec) => mountFollowTeam(sec, FOLLOW_TEAM),
     },
@@ -1264,7 +1319,7 @@ export default {
       type: 'walk',
       id: 'day-one',
       eyebrow: 'Guided onboarding',
-      title: 'From invite link to first commit in minutes',
+      title: 'From invite link to a reviewed project setup',
       lede: 'Admins define "What new members get" and preview the exact flow before sending a single invite. An agent can even request the same setup batch for your approval.',
       beats: [
         {
@@ -1308,8 +1363,8 @@ export default {
     {
       type: 'custom',
       id: 'team-setup',
-      eyebrow: 'One-click Team setup',
-      title: 'A new teammate is ready in one click',
+      eyebrow: 'Team project setup',
+      title: 'Review and apply your team’s project setup',
       lede: 'They see everything shared with them, what applies to their account, and what still needs setting up on their machine. One click handles it all with no .env files or setup wiki, pausing in place only when a sudo password or GitHub code needs them. If a step fails, Retry picks up from that step, and the finished setup becomes their defaults in New Session.',
       html: teamSetupHTML(),
       mount: mountTeamSetup,
@@ -1339,6 +1394,10 @@ export default {
         {
           title: 'Never falls back to plaintext',
           text: 'Encrypted Session sharing stays locked until recipient envelopes are ready, never silently downgrading to plaintext.',
+        },
+        {
+          title: 'Post-quantum by default',
+          text: 'End-to-end encryption uses a hybrid post-quantum key exchange (X25519 with ML-KEM-768) and post-quantum signatures (ML-DSA-65), while Home admins still hold no session keys.',
         },
       ],
     },
@@ -1642,7 +1701,7 @@ export default {
           claim: 'Brokered by default, honest limits',
           body: 'Raw keys stay on the custodian’s Machine by default, with optional disclosed direct delivery and OpenAI/Anthropic-compatible external endpoints.',
           specs: [
-            ['Delivery', 'Brokered (default) · Direct (disclosed) · Cloud-provider (in progress)'],
+            ['Delivery', 'Brokered (default) · Direct (disclosed)'],
             ['External API', '/api/provider-broker/v1 (/responses, /chat/completions, /messages, /models)'],
             ['Limits', 'Enforced on next brokered request; external API tracks request counts only'],
             ['Exports', 'Formula-safe CSV generated on the keyholding client'],
@@ -1724,10 +1783,6 @@ export default {
           'How are Team seats priced?',
           'Self-hosted Teams are free for any size. Visit our Plans page for Happier Cloud Team details.',
         ],
-        [
-          'When are Teams available?',
-          'Teams & Sharing are part of Happier 0.3, currently in alpha preview. Join the 0.3 alpha waitlist to get early access and join #0-3-alpha on Discord.',
-        ],
       ],
     },
   ],
@@ -1735,7 +1790,7 @@ export default {
   close: {
     guide: 'https://docs.happier.dev/accounts/teams',
     title: 'Bring your team into one Home',
-    text: 'Join the 0.3 alpha for early access to live Session sharing, brokered model keys, Team Machine Pools, and #0-3-alpha on Discord.',
+    text: 'Start a Team on Happier Cloud or self-host your own Home. Share live Sessions, Machines and brokered model credentials on your terms.',
     gaTitle: 'Bring your team into one Home',
     gaText: 'Install Happier and share live Sessions, Machines, and brokered model credentials with your team.',
   },

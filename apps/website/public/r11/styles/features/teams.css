@@ -777,3 +777,24 @@ html.light .ed--teams {
   .ed--teams .tsu__kind { padding-block: 7px; }
   .ed--teams .ttg__acch { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* named for screen readers */
 }
+
+/* ── #team-sessions: one Team Sessions sheet; its first row opens that session's Discussion in the same cell, so the
+   card keeps its size. ─────────────────────────────────────────────────────────────────────────────────────────── */
+.ed--teams .tts { display: grid; gap: 14px; min-width: 0; }
+.ed--teams .tts__stage { display: grid; place-items: center; padding: clamp(16px, 3vw, 44px); }
+.ed--teams .tts__cell { display: grid; width: min(100%, 560px); }
+.ed--teams .tts__view { grid-area: 1 / 1; display: flex; min-width: 0; transition: opacity .2s; }
+.ed--teams .tts__view .aui { flex: 1; }
+.ed--teams .tts [data-tts-disc], .ed--teams .tts[data-open] [data-tts-list] { opacity: 0; visibility: hidden; }
+.ed--teams .tts[data-open] [data-tts-disc] { opacity: 1; visibility: visible; }
+.ed--teams .tts__row { cursor: pointer; }
+.ed--teams .tts__row:hover { background: var(--aui-fill-2); }
+.ed--teams .tts__hit { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+.ed--teams .tts__hit:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
+.ed--teams .tts__disc { display: inline-flex; flex: none; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-2); }
+.ed.ed--teams .tts__more { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; margin: 0; font-size: 14px; line-height: 1.45; color: var(--fg-3); }
+@media (prefers-reduced-motion: reduce) { .ed--teams .tts__view { transition: none; } }
+@media (max-width: 720px) {
+  .ed--teams .tts__stage { padding: 10px 8px; }
+  .ed--teams .tts .aui-row__meta { display: none; }
+}

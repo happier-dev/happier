@@ -28,6 +28,7 @@ import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { journeyHTML, mountJourney, journeyShot, SHIP_STOPS } from '../engines/ship-journey.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 const SETUP = { lab: 'servers/setup-review', size: [2880, 3162] };
 const CREATE = { lab: 'servers/add-createAgent', size: [2880, 1880] };
@@ -439,6 +440,89 @@ const SV_SVG = {
 };
 const svIco = (n) => `<i class="sv-ico" aria-hidden="true">${SV_SVG[n]}</i>`;
 
+/* ── Look after your servers (`type: 'custom'`, #look-after). One idea: who looks after shop-prod. The Machine overview's
+      "Who looks after it" choice (MachineLookedAfterBySection, its lines from alwaysOnLookAfterTranslations) switches
+      between your own machines and Happier Cloud; enrollment returns whether Happier can control the server's power
+      (registerAlwaysOnServerEnrollmentRoutes canControlPower). Below it, the per-job upkeep rules from the Always-On plan:
+      Automatic, Ask first or Off for each job, and Reboot fixed to Ask first. The status line and the footer reserve
+      both states (engines/reserve.js), so the card keeps its height when the choice changes. ─────────────────────── */
+const LA_WHO = {
+  machines: {
+    label: 'Your machines',
+    line: 'Checks run from vps-ams while it’s online',
+    foot: 'vps-ams runs this upkeep while it’s online. Each change is recorded in shop-prod’s activity log.',
+  },
+  cloud: {
+    label: 'Happier Cloud',
+    line: 'Watches shop-prod from outside, around the clock',
+    foot: 'Happier Cloud runs this upkeep while your laptop is closed. Each change is recorded in shop-prod’s activity log.',
+  },
+};
+const LA_MODES = [['auto', 'Automatic'], ['ask', 'Ask first'], ['off', 'Off']];
+const LA_JOBS = [
+  ['daemon', 'Happier daemon updates', 'auto'],
+  ['restart', 'Supported service restarts', 'auto'],
+  ['security', 'Security updates', 'ask'],
+  ['disk', 'Disk cleanup', 'auto'],
+  ['reboot', 'Reboot', 'ask', true],
+];
+const laRadios = (name, opts, on, locked) =>
+  `<span class="ed-seg sla__seg" role="radiogroup" aria-label="${name}">${opts
+    .map(([id, label]) => {
+      const sel = id === on;
+      return `<button type="button" role="radio" data-v="${id}" aria-checked="${sel}" tabindex="${sel ? 0 : -1}"${locked && !sel ? ' disabled' : ''}>${label}</button>`;
+    })
+    .join('')}</span>`;
+const lookAfterHTML = `<div class="sla">
+  <div class="sla__text" data-quiet>
+    <p>Enroll any Linux server you already own over SSH or create one in your Hetzner or DigitalOcean account. From the server’s overview, choose whether your own machines watch it or Happier Cloud looks after it while your laptop is closed. Your server stays in your own provider account; Happier Cloud saves you from keeping a second machine online to watch it.</p>
+    <ul class="ed-spot__pts">
+      <li><strong>Routine upkeep under your rules.</strong> Set per-job rules for Happier daemon updates, supported service restarts, security updates, and disk cleanup. Reboots always ask for your approval.</li>
+      <li><strong>Power and recovery visibility.</strong> See whether Happier has provider power access for a server before you rely on it, and inspect every maintenance change in the server’s activity log.</li>
+      <li><strong>Agent diagnosis on failure.</strong> When a service stops or a health check fails, open Investigate with the server’s redacted logs and deployment history attached, or let an armed Workflow start the diagnosis Session for you.</li>
+    </ul>
+    <p class="sla__links"><a class="ed-quiet" href="/features/always-on#where">See how Always-On works <span class="arrow" aria-hidden="true">→</span></a><a class="ed-quiet" href="/plans">Compare Cloud plans <span class="arrow" aria-hidden="true">→</span></a></p>
+  </div>
+  <div class="aui sla__card" data-sla>
+    <div class="sla__id">${svIco('server')}<span><b>shop-prod</b><small>Hetzner · CX32 · in your Hetzner account</small></span></div>
+    <div class="sla__who">
+      <p class="sla__k" id="sla-who-l">Looked after by</p>
+      <span class="ed-seg sla__seg sla__seg--who" role="radiogroup" aria-labelledby="sla-who-l">${Object.entries(LA_WHO)
+        .map(([id, w], i) => `<button type="button" role="radio" data-who="${id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${w.label}</button>`)
+        .join('')}</span>
+      <p class="sla__line ed-reserve"><span aria-live="polite" data-sla-line>${LA_WHO.machines.line}</span>${reserveHTML(Object.values(LA_WHO).map((w) => w.line))}</p>
+    </div>
+    <dl class="sla__facts"><div><dt>Provider power access</dt><dd><i class="sla__dot" aria-hidden="true"></i>Yes, through Hetzner</dd></div></dl>
+    <p class="sla__k sla__k--rules">Upkeep rules</p>
+    <ul class="sla__jobs">${LA_JOBS.map(
+      ([id, label, on, locked]) =>
+        `<li class="sla__job${locked ? ' is-locked' : ''}"><span class="sla__jt"><b>${label}</b>${locked ? `<small>${SV_SVG.lock}Always asks for your approval</small>` : ''}</span>${laRadios(label, LA_MODES, on, locked)}</li>`,
+    ).join('')}</ul>
+    <p class="sla__foot ed-reserve"><span data-sla-foot>${LA_WHO.machines.foot}</span>${reserveHTML(Object.values(LA_WHO).map((w) => w.foot))}</p>
+  </div>
+</div>`;
+
+/** Arms #look-after: every radiogroup takes clicks and arrow keys; the "Looked after by" choice swaps the two lines. */
+function mountLookAfter(root) {
+  const el = root.querySelector('[data-sla]');
+  if (!el) return;
+  const line = el.querySelector('[data-sla-line]'), foot = el.querySelector('[data-sla-foot]');
+  el.querySelectorAll('[role="radiogroup"]').forEach((g) => {
+    const btns = [...g.querySelectorAll('button:not([disabled])')];
+    const pick = (b) => {
+      btns.forEach((x) => { const on = x === b; x.setAttribute('aria-checked', String(on)); x.tabIndex = on ? 0 : -1; });
+      if (b.dataset.who) { line.textContent = LA_WHO[b.dataset.who].line; foot.textContent = LA_WHO[b.dataset.who].foot; }
+    };
+    btns.forEach((b, i) => {
+      b.addEventListener('click', () => pick(b));
+      b.addEventListener('keydown', (e) => {
+        const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return;
+        e.preventDefault(); const nb = btns[(i + d + btns.length) % btns.length]; pick(nb); nb.focus();
+      });
+    });
+  });
+}
+
 const svShot = journeyShot;
 
 /* ── #recipe: a fresh VPS → checked recipes → a production-ready server, applied inside Happier ───────────────────── */
@@ -766,6 +850,16 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'look-after',
+      eyebrow: 'LOOKED AFTER',
+      title: 'Look after your servers',
+      lede: 'Choose which maintenance jobs run automatically, which ask you first, and when an agent steps in to diagnose a failure.',
+      html: lookAfterHTML,
+      mount: mountLookAfter,
+    },
+
+    {
       type: 'tabs',
       id: 'ops',
       eyebrow: 'BUILT FOR REAL FLEETS',
@@ -975,7 +1069,7 @@ export default {
       type: 'faq',
       title: 'Questions about Servers',
       items: [
-        ['Does Happier host my servers?', 'No. Servers live in your own cloud account or on any Linux server you can reach over SSH, and your cloud bills you directly. Creating servers works with Hetzner and DigitalOcean today, as part of the 0.3 alpha. Your apps keep running even if you uninstall Happier.'],
+        ['Does Happier host my servers?', 'No. Servers live in your own cloud account or on any Linux server you can reach over SSH, and your cloud bills you directly. Creating servers works with Hetzner and DigitalOcean. Your apps keep running even if you uninstall Happier.'],
         ['Can I manage an existing Linux VPS I set up before Happier?', 'Yes. Run <code>happier machine enroll --ssh user@host --role server</code>. Happier detects running services and occupied ports, so nothing already there is overwritten.'],
         ['Does Happier keep root SSH access or store my sudo password?', 'No. Happier uses SSH to install its unprivileged daemon, then connects outbound. Administrator access is None, Ask each time, or Preauthorized. With Ask each time you type the password for one operation, and it is never stored. Agents run as happier-agent, without sudo.'],
         ['Can an AI agent spin up paid servers or restart production services on its own?', 'Paid servers always show the price and wait for you. Machine setup and OS updates ask first by default. Start, Stop and Restart run directly unless you set that Action to Ask first, everywhere or on one server.'],

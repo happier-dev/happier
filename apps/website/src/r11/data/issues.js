@@ -9,7 +9,7 @@
 // four-row ledger → ten FAQ → dusk. Custom section styles are scoped in /features/issues (.ho, .bk).
 //
 // Off the page until the Forge program verifies them: CI operations, deployment approvals and releases. Merge readiness and
-// local `act` runs have their own block (`#merge-readiness`); PR watch (`#pr-watch`, custom) is shown and labelled in development
+// local `act` runs have their own block (`#merge-readiness`); PR watch (`#pr-watch`, custom) is shown as a Happier feature (owner final-state rule, 12-02)
 // (docs code/pull-requests "PR watch integration"; triage prWatch/prGlance strings).
 // Antigravity replaces Gemini CLI everywhere. No `contrast` strip.
 //
@@ -808,7 +808,7 @@ function mountMerge(sec) {
    then a CI failure arriving as a PR update and the agent acting within the chosen mode. Product truth: triage
    prWatch/prGlance strings (packages/plugins/triage sessions/pullRequestGlance, PullRequestWatchOffer.tsx), docs
    code/pull-requests "PR watch integration" (Account default Notify, three fixing rounds, Never stop, no force-push or
-   merge), lab forge-ci c2/c3. In development: the section and its note say so. */
+   merge), lab forge-ci c2/c3. Shown as a Happier feature (owner final-state rule, 12-02). */
 const PW_MODES = [
   { k: 'off', n: 'Off', cap: 'Link only', d: 'Stays linked. Nothing is watched.' },
   { k: 'notify', n: 'Notify', cap: 'Not woken', d: 'You’re notified. Claude Code isn’t woken.' },
@@ -857,7 +857,7 @@ const prWatchHTML = () => `<div class="pw rp" data-pw>
         </div>
       </figure>
     </div>
-    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-pw-status></p><p class="pw__note">In development. Watching runs on the Machine that holds the checkout, never force-pushes or merges, and every push and reply shows in the session.</p></div>
+    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-pw-status></p><p class="pw__note">Watching runs on the Machine that holds the checkout, never force-pushes or merges, and every push and reply shows in the session.</p></div>
   </div>`;
 
 function mountPrWatch(sec) {
@@ -968,7 +968,7 @@ const EXTRAS = [
   more('/features/files', 'GitHub PR files and Viewed marks', 'Review long PRs in Happier.', 'file'),
   more('#sources-wall', 'Write your own source', 'A plugin adds any tracker.', 'cube'),
   more('/features/teams', 'Shared Happier tasks', 'Share a task to view or edit, end-to-end encrypted.', 'team'),
-  more('#pr-watch', 'CI, releases and PR watch', 'See why Merge is blocked now; releases and PR watch are still in development.', 'clock'),
+  more('#pr-watch', 'CI, releases and PR watch', 'See why Merge is blocked and let the session that opened a PR see it through CI.', 'clock'),
 ];
 
 export default {
@@ -1090,7 +1090,7 @@ export default {
     {
       type: 'custom',
       id: 'pr-watch',
-      eyebrow: 'PR WATCH · IN DEVELOPMENT',
+      eyebrow: 'PR WATCH',
       title: 'Let the session that opened a pull request see it through&nbsp;CI.',
       lede: 'When a session opens a pull request, watch it from that session. Failed checks and review comments arrive there, and you choose how far the agent goes: just tell you, investigate read-only, fix and ask before pushing, or fix and push on its own. It stops after three fix rounds and asks you.',
       html: prWatchHTML(),

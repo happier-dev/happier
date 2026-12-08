@@ -571,3 +571,11 @@
   .sw__stage { padding: 12px 10px 14px; }
   .sw__feed { height: 284px; }
 }
+
+/* ── Questions up the chain (#question-chain): the walk's app cards keep the shared .aui look; on phones they tighten their
+   padding so the tallest stop fits the square walk frame at 360px. ──────────────────────────────────────────────────── */
+@media (max-width: 720px) {
+  .ed--agents .qc .aui-head { padding: 11px 14px 6px; }
+  .ed--agents .qc .aui-body { gap: 12px; padding: 4px 14px 14px; }
+  .ed--agents .qc .aui-row { min-height: 46px; padding-block: 7px; }
+}

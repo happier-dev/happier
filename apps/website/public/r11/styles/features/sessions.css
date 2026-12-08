@@ -2654,3 +2654,55 @@
   .ed--sessions .srt__facts { gap: 6px; margin-top: 12px; }
   .ed--sessions .srt__facts li { height: 28px; }
 }
+
+/* R21 · #side-chat: one Side Chat docked beside a page that changes under it. The window keeps one height for both pages
+   and the feed is bottom-anchored inside it, so the arriving reply never moves the page. */
+.ed--sessions .ssc { display: grid; gap: 16px; }
+.ed--sessions .ssc__ctl { display: flex; justify-content: center; }
+.ed--sessions .ssc__app { height: 500px; }
+.ed--sessions .ssc__page { padding: 18px 22px; gap: 12px; }
+.ed--sessions .ssc__view { display: grid; align-content: start; gap: 10px; }
+.ed--sessions .ssc__view[hidden] { display: none; }
+.ed--sessions .ssc__title { font-size: 19px; font-weight: 600; letter-spacing: -.01em; color: var(--fg); }
+.ed--sessions .ssc__needs { color: var(--attention); }
+.ed--sessions .ssc__chat { width: clamp(300px, 40%, 400px); }
+.ed--sessions .ssc__sh { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px 16px; }
+.ed--sessions .ssc__sh > span { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.ed--sessions .ssc__sh b { font-size: 14px; font-weight: 600; }
+.ed--sessions .ssc__sh small { overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ed--sessions .ssc__sh > svg:last-child { color: var(--fg-3); }
+.ed--sessions .ssc__ctx { margin: 0 14px 4px 16px; padding: 5px 10px; border-radius: 999px; font-size: 12px; line-height: 1.35; color: var(--fg-2); background: var(--aui-fill); }
+.ed--sessions .ssc__ctx > span, .ed--sessions .ssc__ctx > .ed-ghost { display: flex; align-items: center; gap: 4px; padding-left: 19px; }
+.ed--sessions .ssc__ctx > svg { position: absolute; margin: 2px 0 0; color: var(--fg-3); }
+.ed--sessions .ssc__ctx b { font-weight: 500; color: var(--fg); }
+.ed--sessions .ssc__feed .aui-say, .ed--sessions .ssc__feed .aui-you p { font-size: 13.5px; }
+.ed--sessions .ssc__next { display: grid; gap: 14px; }
+.ed--sessions .ssc__next:not([hidden]) { animation: sbtw-in .32s var(--ease-out) both; }
+.ed--sessions .ssc__next[hidden] { display: none; }
+.ed--sessions .ssc__chat .aui-comp { margin: 0 12px 12px; }
+.ed--sessions .ssc__facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 28px; margin: 6px 0 0; padding: 0; list-style: none; }
+.ed--sessions .ssc__facts li { display: grid; align-content: start; gap: 5px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ed--sessions .ssc__facts b { font-size: 14.5px; font-weight: 600; color: var(--fg); }
+.ed--sessions .ssc__facts span { font-size: 13.5px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.ed--sessions .ssc__more { margin: 0; }
+@media (prefers-reduced-motion: reduce) { .ed--sessions .ssc__next:not([hidden]) { animation: none; } }
+@media (max-width: 960px) {
+  .ed--sessions .ssc__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* Phones: the page's header and first rows stay visible above the Side Chat, which opens as the app's sheet. */
+@media (max-width: 720px) {
+  .ed--sessions .ssc__app { flex-direction: column; height: 640px; }
+  .ed--sessions .ssc__page { flex: none; height: 196px; padding: 14px 16px 0; overflow: hidden; }
+  .ed--sessions .ssc__view .aui-row:nth-child(n+3) { display: none; }
+  .ed--sessions .ssc__title { font-size: 16px; }
+  .ed--sessions .ssc__chat { position: relative; flex: 1; width: auto; min-height: 0; margin-top: -8px; padding-top: 10px; border-left: 0; border-radius: 18px 18px 0 0; background: var(--aui-bg); box-shadow: 0 -16px 36px -18px rgba(0, 0, 0, .45), 0 -1px 0 var(--aui-hair); }
+  .ed--sessions .ssc__chat::before { content: ""; position: absolute; left: 50%; top: 7px; width: 36px; height: 5px; margin-left: -18px; border-radius: 999px; background: var(--fg-4); }
+  .ed--sessions .ssc__facts { grid-template-columns: 1fr; gap: 14px; }
+}
+
+/* ── Agent questions (#agent-questions): a worker's question sits under its row on the same sheet. ──────────────────── */
+.aq .aq__ask { display: grid; gap: 10px; padding: 0 14px 14px 46px; }
+.aq .aq__ask > p { font-size: 13.5px; line-height: 1.45; color: var(--fg); text-wrap: pretty; }
+.aq .aq__assume { color: var(--fg-2) !important; }
+.aq .aui-row .aui-pill { margin-left: auto; }
+@media (max-width: 720px) { .aq .aq__ask { padding-left: 14px; } }

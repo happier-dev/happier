@@ -33,3 +33,6 @@
   .dy__stop:last-child .dy__rail::after { display: none; }
   .dy__t { font-size: 16px; }
 }
+/* A step without a real capture: its journey figure, top-anchored in the same frame (journey-figs.js). */
+.dy__shot--fig .jfw { position: absolute; inset: 0 0 auto; }
+.dy__shot--fig .jf { border-radius: 12px 12px 0 0; box-shadow: none; }

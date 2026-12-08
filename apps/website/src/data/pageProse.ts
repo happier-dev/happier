@@ -201,7 +201,7 @@ export const PAGE_PROSE = {
         p1: "The <1>encryption model reference</1> covers the same ground as procedure — what restore asks of you, what each storage mode means for an account, which flow to reach for when a device cannot read a session yet.",
         p2: "Encryption is a claim about content, and a claim about content is only half an answer. Here is the other half, at the same level of detail: the columns a server operating this relay can read without a key.",
         p3: "Security",
-        p4: "End-to-end encryption, with the keys on your own devices",
+        p4: "End-to-end encrypted, post-quantum by default",
         p5: "Happier keeps one coding session in sync between the computer it runs on and every device you watch it from, and a relay server sits in the middle of that. This page is the architecture under that sentence: which key is made where, what the relay actually holds, what it can still see, and what changes on a server configured to turn encryption off.",
         p6: "Your encryption keys are created on your own device",
         p7: "Linking a new device, and how your keys reach it",

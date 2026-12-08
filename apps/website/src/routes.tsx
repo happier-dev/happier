@@ -489,12 +489,12 @@ const TERMINAL: Route = {
  */
 const ENTERPRISE: Route = {
     path: '/enterprise',
-    title: 'Self-hosted Happier for teams — SSO, mTLS, your data',
+    title: 'Happier for companies: your team and its agents together',
     description:
-        'Run the Happier relay yourself: GitHub org and OIDC group gating, forwarded mTLS, offboarding re-checks, storage policy, retention, Docker with Postgres.',
-    ogTitle: 'Self-host the Happier relay behind your own SSO',
+        'Your team and its agents in one workspace for code, design, marketing and deploys. SSO, directory sync, post-quantum encryption, cloud or self-hosted.',
+    ogTitle: 'One workspace for your team and its agents',
     ogDescription:
-        'A relay you host, locked to your GitHub org or OIDC groups, with client certificates, offboarding re-checks and a storage policy you choose. MIT-licensed, all of it.',
+        'Share live sessions and machines, sign in with your identity provider and broker model keys. End-to-end encrypted, post-quantum by default, hosted by us or by you.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -543,8 +543,8 @@ const SECURITY: Route = {
     path: '/security',
     title: 'End-to-end encryption in Happier — what the relay sees',
     description:
-        'Session content is sealed on the device that wrote it. The keys, the columns a relay can still read, and what changes under a plaintext storage policy.',
-    ogTitle: 'End-to-end encryption, with the keys on your own devices',
+        'End-to-end encrypted and post-quantum by default, with keys made on your devices. What a relay can still read, and what a plaintext policy changes.',
+    ogTitle: 'End-to-end encrypted, post-quantum by default',
     ogDescription:
         'Your session is encrypted under a per-session key on the device that made it, and the relay is handed a sealed copy it has nothing to open. Here is what it can still see — named, not glossed.',
     ogImage: '/images/og.png',

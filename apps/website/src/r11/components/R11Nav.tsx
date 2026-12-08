@@ -388,7 +388,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                     </div>
                 </div>
 
-                {/* Desktop Use cases dropdown: every use case (useCases.ts), then the /use-cases index */}
+                {/* Desktop Use cases dropdown: the featured use cases (useCases.ts), then the /use-cases index with all of them */}
                 <div
                     id="r11-uc"
                     ref={ucRef}
@@ -399,7 +399,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                 >
                     <div className="mega__in mega__in--uc">
                         <ul className="mega__uc-grid" aria-label="Use cases">
-                            {USE_CASES.map((uc) => {
+                            {USE_CASES.filter((uc) => uc.featured).map((uc) => {
                                 const resolved = linkProps(`/use-cases/${uc.slug}`);
                                 return (
                                     <li key={uc.slug}>
