@@ -259,7 +259,10 @@ function resolveLiveApplyDisposition(params: Readonly<{
       'The unscoped active account settings snapshot changed before the live update could be applied.',
     );
   }
-  if (active.scopeKey === scopeKey && active.settingsVersion >= settingsVersion) {
+  // Home's read of the same revision confirms a disk-cached snapshot; the commit
+  // owner admits exactly that confirmation (commitActiveAccountSettingsSnapshot).
+  if (active.scopeKey === scopeKey && (active.settingsVersion > settingsVersion
+    || active.settingsVersion === settingsVersion && active.source === 'network')) {
     return contextFromActiveSnapshot(active);
   }
   return null;

@@ -254,7 +254,12 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
-    it('confirms a disk-started receiver\'s check-in choice through Home once instead of waiting for a Settings write', async () => {
+    // The live #1060 runner read a disk cache its daemon had just written, so Home
+    // still served that same revision: a same-revision read must confirm it.
+    it.each([
+        { home: 'at the cached revision', version: 1, afterTurns: 3 },
+        { home: 'ahead of the cache', version: 2, afterTurns: 9 },
+    ])('confirms a disk-started receiver\'s check-in choice through Home once ($home) instead of waiting for a Settings write', async ({ version, afterTurns }) => {
         // A runner started within the cache TTL publishes disk Settings and never
         // reads Home on its own; Agent-sourced input then looped retryable until an
         // unrelated Account Settings write arrived (#1060 replay, 7 min).
@@ -271,7 +276,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         const settingsGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (new URL(String(url)).pathname !== '/v2/account/settings') return { status: 404, data: {} };
             return homeAvailable
-                ? { status: 200, data: { content: { t: 'plain', v: { coordinationAutonomousCheckIn: { afterTurns: 9 } } }, version: 2 } }
+                ? { status: 200, data: { content: { t: 'plain', v: { coordinationAutonomousCheckIn: { afterTurns } } }, version } }
                 : { status: 503, data: {} };
         });
         const settingsReads = () => settingsGet.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings').length;
@@ -282,11 +287,11 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(getActiveAccountSettingsSnapshot()?.source).toBe('cache');
 
         homeAvailable = true;
-        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
-        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 2 });
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns });
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: version });
         const readsAfterConfirmation = settingsReads();
         // Confirmed once: later inputs read the published snapshot, not Home.
-        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns });
         expect(settingsReads()).toBe(readsAfterConfirmation);
     });
 

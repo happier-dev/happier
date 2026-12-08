@@ -80,6 +80,22 @@ describe('applyAccountSettingsV2Update', () => {
     expect(applyProcessEnv).not.toHaveBeenCalled();
   });
 
+  it('confirms a disk-cached snapshot with Home\'s read of that same revision', async () => {
+    // A runner started within the cache TTL publishes the copy its daemon just
+    // wrote from this Home revision. Home's read of it is the confirmation.
+    const accountCredentials = tokenOnlyCredentials('plain-account');
+    const rawSettings = { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' };
+    setActiveAccountSettingsSnapshot({ source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings),
+      settingsVersion: 3, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(accountCredentials) });
+
+    await expect(applyAccountSettingsV2Update({
+      credentials: accountCredentials,
+      update: { content: { t: 'plain', v: rawSettings }, version: 3 },
+    })).resolves.toMatchObject({ settingsVersion: 3 });
+
+    expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 3 });
+  });
+
   it('applies a plain live update with token-only credentials without account crypto material', async () => {
     const accountCredentials = tokenOnlyCredentials('plain-account');
 
