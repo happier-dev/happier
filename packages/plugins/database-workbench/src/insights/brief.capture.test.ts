@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { plugin } from '../manifest.js';
 import { buildDatabaseFindingBriefV1 } from './brief.js';
+import { formatDuration, formatMoment } from '../ui/surface/insights/format.js';
 
 it('keeps the selected committed trace and follow-up Action operands in the Session brief', () => {
     const source = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
@@ -27,7 +28,7 @@ it('keeps the selected committed trace and follow-up Action operands in the Sess
         ok: true, source, traceId, summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [],
         findings: [{ v: 1, sourceRef: { pluginId: 'happier.telemetry', localId: 'capture-findings' },
             sourceScope: { serverId: 'home', machineId: 'collector' }, evidenceIdentity: 'observation',
-            kind: 'failing_endpoint', title: 'Endpoint request failed', observedWindow: { fromMs: 100, toMs: 140 },
+            kind: 'failing_endpoint', title: 'Endpoint request failed', observedWindow: { fromMs: 1796652517061, toMs: 1796652517101 },
             coverage: { status: 'partial', reasons: ['partial_observation'] }, summary: { records: 1, totalTimeMs: 40 },
             environmentObservation: { shapeKey: 'checkout-failure', reportedService: { kind: 'workload_reported', name: 'checkout' } },
             exercise: 'Repeat the selected application request', verification }],
@@ -36,6 +37,10 @@ it('keeps the selected committed trace and follow-up Action operands in the Sess
     const finding = result.findings[0];
     const brief = buildDatabaseFindingBriefV1(finding);
     expect(brief.text).toContain(finding.exercise);
+    expect(brief.text).toContain(formatDuration(finding.summary.totalTimeMs));
+    expect(brief.text).toContain(formatMoment(finding.observedWindow.fromMs));
+    expect(brief.text).toContain('partial');
+    expect(brief.text).not.toMatch(/\{|\b\d{13}\b/);
     expect(brief.text).toContain(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1);
     expect(brief.text).toContain(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1);
     expect(JSON.parse(brief.evidence.items[0].text)).toMatchObject({ currentDetail: finding, verification });
@@ -83,6 +88,8 @@ it('previews the selected native managed database finding through the Workbench 
         const result = DatabaseFindingBriefBuildResultV1Schema.parse(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1),
             { target, request, recordKey: selected.recordKey }, invocation));
         if (!result.ok) throw new Error(result.code);
+        expect(result.brief.text).toContain('1 record');
+        expect(result.brief.text).not.toMatch(/\{|\b\d{13}\b/);
         expect(JSON.parse(result.brief.evidence.items[0]!.text)).toMatchObject({
             baseline: { summary: { records: 1, size: { bytes: '4096' } } },
             currentDetail: { target, object: { kind: 'table', relation }, verification: { read: request, basis } },

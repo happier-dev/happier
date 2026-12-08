@@ -309,8 +309,16 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
   const sql = useDatabaseConsole(props.targetKey);
   const host = useHostDatabaseWorkbench();
   const error = sql.error;
-  const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
+  const cause = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause : undefined;
+  const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
+  const readModeRefusal = sql.mode === 'read' && cause?.source === 'engine' && (
+    nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
+    (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
+  );
+  const errorMessage = readModeRefusal
+    ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+    : error?.message;
   const savedQuery = useDatabaseSavedQuery(props.targetKey);
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
     if (error) sql.dismissError(error);
@@ -455,8 +463,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
             // A positioned engine error leads with the line it points at, as the editor marks it (lab dbConsole/error).
             title={sql.error.range && sql.error.positionedIn !== undefined
               ? translate('plugins.database.console.errorAtLine', 'Line {line}: {message}', {
-                line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: sql.error.message })
-              : sql.error.message}
+                line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: errorMessage ?? sql.error.message })
+              : errorMessage ?? sql.error.message}
             details={[nativeErrorCode ?? sql.error.code, sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
             description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}

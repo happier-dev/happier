@@ -7,8 +7,7 @@ const percent = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
 
-/** Counts read as the whole workbench reads them (`sizes.ts#formatCount`). */
-export { formatCount } from '../sizes.js';
+export { formatCount } from '../counts.js';
 
 /** Milliseconds as the shortest honest unit: 0.21 ms, 41.2 ms, 1.2 s, 12 min 39 s. */
 export function formatDuration(ms: number | null | undefined): string | null {

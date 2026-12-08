@@ -1,4 +1,5 @@
 import { browserExceptionSetupReferenceV1 } from './browserSetup.js';
+import { formatCount, formatDuration, formatMoment } from '../ui/surface/insights/format.js';
 import type {
     DatabaseFindingBaselineV1,
     DatabaseFindingV1,
@@ -40,6 +41,20 @@ const FINDING_LABEL: Readonly<Record<DatabaseFindingBaselineV1['kind'], string>>
     repeated_query: 'Repeated query',
 };
 
+function describeObservation({ summary, observedWindow, coverage }: Pick<DatabaseFindingBaselineV1, 'summary' | 'observedWindow' | 'coverage'>): string {
+    const duration = formatDuration(summary.totalTimeMs);
+    const facts = [
+        `${formatCount(summary.records, { full: true })} ${summary.records === 1 ? 'record' : 'records'}`,
+        summary.calls === undefined ? null : `${formatCount(summary.calls, { full: true })} calls`,
+        summary.rows === undefined ? null : `${formatCount(summary.rows, { full: true })} rows`,
+        summary.blocking === undefined ? null : `${formatCount(summary.blocking.blockers, { full: true })} blockers`,
+        duration === null ? null : `${duration} total`,
+    ].filter(fact => fact !== null);
+    const { fromMs, toMs } = observedWindow;
+    const window = fromMs === toMs ? `at ${formatMoment(toMs)}` : `from ${formatMoment(fromMs)} to ${formatMoment(toMs)}`;
+    return `Before: ${facts.join(', ')} ${window}. Coverage: ${coverage.status}.`;
+}
+
 function findingBrief(instructions: readonly string[], label: string, evidence: object): Brief {
     return { text: instructions.join('\n\n'), evidence: { v: 1, items: [{
         source: { kind: 'databaseFinding', label }, author: { kind: 'process' }, text: JSON.stringify(evidence),
@@ -69,7 +84,7 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
         const verification = selectedSource ? undefined : finding.verification;
         return findingBrief([
             `Investigate the ${verification ? 'capture' : 'database'} finding “${detail.title}” and propose the smallest justified improvement.`,
-            `The source measured ${JSON.stringify(detail.summary)} before the change, from ${detail.observedWindow.fromMs} to ${detail.observedWindow.toMs} ms. It reported ${JSON.stringify(detail.coverage)} for coverage.`,
+            describeObservation(detail),
             ...(verification ? [`Inspect the retained baseline using ${verification.readBefore.action} and its exact input in the evidence.`] : []),
             ...(detail.exercise ? ['Repeat the source’s verification exercise. ' + detail.exercise] : []),
             verification
@@ -140,8 +155,7 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
     };
     return findingBrief([
         `Investigate this database ${finding.kind} finding and propose the smallest justified improvement.`,
-        `Before: ${JSON.stringify(before.summary)}.`,
-        `Before observation window: ${before.observedWindow.fromMs}–${before.observedWindow.toMs} ms. Coverage: ${JSON.stringify(before.coverage)}.`,
+        describeObservation(before),
         'The evidence preserves these before numbers separately from the selected finding detail. A later detail read describes current evidence and does not reconstruct the earlier observation.',
         ...(finding.omittedTextReason === undefined ? [] : ['Statement text is unavailable; its omission reason is included in the evidence.']),
         'Verify against the same database and interval basis using the exact verification Action operands included in the evidence.',

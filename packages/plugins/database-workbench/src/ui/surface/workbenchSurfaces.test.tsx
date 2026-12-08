@@ -3300,6 +3300,12 @@ describe('Database workbench surfaces', () => {
               hint: 'Use the column i.due_at.',
             } } };
           }
+          if (request.requestId === 'run-read-refused') {
+            expect(request.preparation?.input).toMatchObject({ mode: 'read', statement: { sql: 'INSERT INTO public.invoices SELECT NULL WHERE false' } });
+            return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error', cause: {
+              source: 'engine', code: '25006', message: 'cannot execute INSERT in a read-only transaction', statementIndex: 0,
+            } } };
+          }
           if (request.requestId === 'run-unknown-console') {
             return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
@@ -3380,6 +3386,14 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('42601')).toBeTruthy();
       expect(document.body.textContent).toContain('Use the column i.due_at.');
       expect(saved).toMatchObject({ history: [{ sql, finishedAt: expect.any(Number), failed: true }] });
+
+      await editDraft('INSERT INTO public.invoices SELECT NULL WHERE false');
+      await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-read-refused' }); });
+      await settle();
+      expect(await fixture.queryByText('Read mode only runs statements that leave the database unchanged.')).toBeTruthy();
+      if (!(await fixture.queryByText('25006'))) await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(await fixture.queryByText('25006')).toBeTruthy();
+      await editDraft(sql);
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });
       await settle();

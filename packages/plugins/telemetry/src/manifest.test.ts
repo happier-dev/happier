@@ -55,8 +55,13 @@ describe('Telemetry plugin manifest', () => {
       { id: 'http-error-rate', source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number', unit: '1' } },
       { id: 'open-issues', source: { resource: 'environment-open-issues' }, value: { kind: 'number', unit: '{issue}' } },
     ]);
-    expect(projectPluginPortableUiDeclarationsV1(manifest)[`listExtension:happier.telemetry:${TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1}`])
-      .toMatchObject({ listExtension: { entity: 'service' } });
+    const serviceColumns = projectPluginPortableUiDeclarationsV1(manifest)[`listExtension:happier.telemetry:${TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1}`];
+    const optionalColumn = { width: expect.any(Number), align: 'end', priority: expect.any(Number), defaultHidden: true };
+    expect(serviceColumns).toMatchObject({ listExtension: {
+      entity: 'service',
+      filterFields: expect.arrayContaining(['http-p95', 'http-error-rate', 'open-issues'].map(id =>
+        expect.objectContaining({ id, byline: true, column: expect.objectContaining(optionalColumn) }))),
+    } });
   });
 
   it('passes the host manifest parser', () => {

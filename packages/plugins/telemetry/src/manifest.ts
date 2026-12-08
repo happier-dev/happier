@@ -136,9 +136,10 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   entity: 'service', filterFields: [{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: 'Requests',
    source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number', unit: '{request}' },
    column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true },
-  }, ...Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, { title, unit }]) => ({
+  }, ...Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, { title, unit, columnPriority }]) => ({
    id, title, source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number' as const, unit },
    byline: true as const,
+   column: { width: 112, align: 'end' as const, priority: columnPriority, defaultHidden: true },
   })), TELEMETRY_OPEN_ISSUES_FIELD],
  } }, views: [...TELEMETRY_WIDGET_VIEWS, {
   id: TELEMETRY_INSIGHTS_PAGE_ID,

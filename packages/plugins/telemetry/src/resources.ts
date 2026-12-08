@@ -16,8 +16,8 @@ import { readTelemetryEnvironmentMetrics, readTelemetryMetricsOverview } from '.
 type ResourceContext = Parameters<NonNullable<PluginDynamicResourceRuntime['createProducer']>>[0];
 
 export const TELEMETRY_SERVICE_SUMMARY_FIELDS = {
-    'http-p95': { property: 'p95Ms', title: 'p95', unit: 'ms' },
-    'http-error-rate': { property: 'errorRate', title: 'Errors', unit: '1' },
+    'http-p95': { property: 'p95Ms', title: 'p95', unit: 'ms', columnPriority: 19 },
+    'http-error-rate': { property: 'errorRate', title: 'Errors', unit: '1', columnPriority: 18 },
 } as const;
 
 /** The finite Action owns source admission and the existing database lease for every demanded read. */
