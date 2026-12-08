@@ -44,6 +44,7 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
 import {
   UsageBodyInsufficient,
+  UsageBodyReadFailed,
   UsageBodyReading,
   UsageCoverageLine,
   UsageShowAllRows,
@@ -323,7 +324,9 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const pooledValueDetails = hasPools && !glance
     ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
     : null;
-  const reading = readUsageCoachState(props.slice) === 'reading';
+  const coachState = readUsageCoachState(props.slice);
+  const reading = coachState === 'reading';
+  const failed = coachState === 'failed';
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
   const configuration = <UsagePlanDisclosure title={t('usage.board.coach.configure')} testID={`${props.testID}.configure`}>
@@ -332,9 +335,18 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const nowMs = Date.now();
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(
-    coach ? t('usage.board.coach.caption', { checks: coach.evaluations.filter(row => row.status !== 'disabled').length }) : null,
+    coach && !failed ? t('usage.board.coach.caption', { checks: coach.evaluations.filter(row => row.status !== 'disabled').length }) : null,
     period,
   ));
+  // A failed evidence read is said once, as not read; checks evaluated over it would claim there was too little work.
+  if (failed)
+    return (
+      <View style={styles.body}>
+        <UsageBodyReadFailed slice={props.slice} sources={USAGE_COACH_COVERAGE_SOURCES} onRetry={refresh} testID={props.testID} />
+        {configuration}
+        {pooledValueDetails}
+      </View>
+    );
   if (!coach)
     return (
       <View style={styles.body}>

@@ -1158,6 +1158,15 @@ describe('Work and Coach widget bodies', () => {
     expect(words).toContain(t('usage.board.coach.firstUseTitle'));
     expect(words).toContain(t('usage.board.coach.firstUseAction'));
   });
+  it('says a Coach whose evidence read failed was not read, never that there is not enough work (USAGE-DESIGN-R4-1208)', async () => {
+    const failed = resolveUsagePageAggregation({ queries: [query],
+      sources: [{ source: 'accounting', status: 'error' }, { source: 'how_you_work', status: 'error' }], nowMs: 1000 }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageCoachWidget {...props} slice={failed} id="usage_coach" testID="failed-coach" />);
+    const words = screen.getTextContent();
+    expect(words).not.toContain(t('usage.board.coach.firstUseTitle'));
+    expect(words).not.toContain(t('usage.board.coach.emptyTitle'));
+    expect(screen.findHostByTestId('failed-coach.loading')).toBeNull();
+  });
   it('shows admitted Sessions checked from the canonical result and recovers after retry', async () => {
     const project = (admitted: number, notRead?: number) => resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, status: 'available', value: slice.accounting!, asOfMs: 1000 }],

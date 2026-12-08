@@ -3,7 +3,7 @@ import { readEffectiveUsageCoachSnooze, type UsageCoachFinding } from '@happier-
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageCoachController, UsageCoachSnapshot } from './usageCoachController';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { readUsageCoverageGaps } from './usageBodyKit';
+import { isUsageReadFailed, readUsageCoverageGaps } from './usageBodyKit';
 
 export function readUsageCoachFailureMessage(error: NonNullable<UsageCoachSnapshot['error']>): 'usage.board.coach.undoConflict' | 'usage.board.coach.actionFailed' {
   return isUsageCoachUndoActionIdV1(error.actionId) && error.failure.errorCode.endsWith('conflict')
@@ -13,14 +13,17 @@ export function readUsageCoachFailureMessage(error: NonNullable<UsageCoachSnapsh
 export const USAGE_COACH_COVERAGE_SOURCES = ['accounting', 'how_you_work', USAGE_COACH_PREFERENCES_READ_SOURCE] as const;
 
 /** Evidence activity is independent of whether a previous evaluation is retained as stale. */
-export function readUsageCoachState(slice: UsageQueryResultSlice): 'reading' | 'ready' | 'unavailable' {
+export function readUsageCoachState(slice: UsageQueryResultSlice): 'reading' | 'failed' | 'ready' | 'unavailable' {
   const settlement = slice.sources.find(source => source.source === USAGE_COACH_PREFERENCES_READ_SOURCE);
+  const sources = slice.shownQuery.includeSessionEvidence ? USAGE_COACH_COVERAGE_SOURCES : ['accounting'];
   // Some hosts can show an initial Activity projection before the first
   // Resource publication. Its base coverage still describes that first frame.
   const reading = settlement ? settlement.status === 'pending'
-    : readUsageCoverageGaps(slice, slice.shownQuery.includeSessionEvidence ? USAGE_COACH_COVERAGE_SOURCES : ['accounting'])
-      .some(source => source.status === 'pending' || source.status === 'not_loaded');
-  return reading ? 'reading' : slice.coach ? 'ready' : 'unavailable';
+    : readUsageCoverageGaps(slice, sources).some(source => source.status === 'pending' || source.status === 'not_loaded');
+  if (reading) return 'reading';
+  // Checks evaluated over a failed evidence read have nothing to say about the work: they were not read.
+  if (isUsageReadFailed(slice, sources)) return 'failed';
+  return slice.coach ? 'ready' : 'unavailable';
 }
 
 type HiddenUsageCoachFinding = Readonly<{ finding: UsageCoachFinding; snoozedUntilMs: number | null }>;
