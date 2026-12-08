@@ -2066,6 +2066,35 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), latest);
 });
 
+test('rolling changed tests deliver a 2013-file replay across the process boundary', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const dir = 'scripts/workspaces/replay-file-selection-with-long-relative-paths';
+  const files = Array.from({ length: 2013 }, (_, index) => `${dir}/${String(index).padStart(4, '0')}.test.mjs`);
+  for (const file of files) await write(file, 'export {};');
+  git('add', '--', dir);
+  git('commit', '-qm', 'Add the full changed-tests selection');
+  const checked = git('rev-parse', 'HEAD');
+  const worker = 'large-worker-result.mjs';
+  await write(worker, `
+import { readFileSync } from 'node:fs';
+const { tree, selectionFile } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+const files = JSON.parse(readFileSync(selectionFile, 'utf8'));
+console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({
+  tree, rows: files.map(file => ({ file, status: 'pass' })),
+}));
+`);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    FIXTURE_CHANGED_TEST_WORKER_RESULT: join(repo, worker) };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  const ledger = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.equal(run.status, 0, run.stderr + ledger);
+  assert.match(ledger, new RegExp(`CHANGED-TESTS-GREEN .*head=${checked}`, 'u'));
+  const rows = JSON.parse(ledger.slice(ledger.indexOf(' [{') + 1));
+  assert.deepEqual(rows.map(row => row.file), files);
+});
+
 test('rolling changed tests publish worker setup faults separately from confirmed failures', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const realFailure = 'scripts/workspaces/realFailure.test.mjs';
@@ -2079,7 +2108,9 @@ test('rolling changed tests publish worker setup faults separately from confirme
   // Substitute the admitted worker process; the controller still uses real Git transfer and parses its envelope.
   const output = 'worker-result.mjs';
   await write(output, `
-const { tree, files } = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+import { readFileSync } from 'node:fs';
+const { tree, selectionFile } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+const files = JSON.parse(readFileSync(selectionFile, 'utf8'));
 const rows = files.map(file => file === ${JSON.stringify(realFailure)}
   ? { file, status: 'fail', detail: 'Assertion failed' }
   : { file, status: 'unavailable', detail: 'Generated client missing' });
@@ -2126,7 +2157,9 @@ test('rolling changed tests publish one INFO for each historical worker refusal 
     ['ssh: connect to host test-worker: Connection refused', 255],
   ]) {
     await write(worker, `
-const { tree, files } = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+import { readFileSync } from 'node:fs';
+const { tree, selectionFile } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+const files = JSON.parse(readFileSync(selectionFile, 'utf8'));
 console.error(${JSON.stringify(message)});
 if (${status} === 0) console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({
   tree, rows: files.map(file => ({ file, status: 'fail', detail: 'Vitest failed in vitest.integration.config.ts.' })),

@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -826,10 +826,17 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     preparationScope: value('preparation-scope'),
     repoDir: value('repo-dir'),
   };
+  const judgmentSelectionFile = value('judged-files-file');
+  const selectedFiles = options.filter(item => item.startsWith('--judged-file=')).map(item => item.slice('--judged-file='.length));
+  if (judgmentSelectionFile) {
+    const files = JSON.parse(await readFile(judgmentSelectionFile, 'utf8'));
+    if (!Array.isArray(files) || !files.every(file => typeof file === 'string')) throw new Error('invalid admission file selection');
+    for (const file of files) selectedFiles.push(file);
+  }
   process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
     floorKiB: Number(value('floor-kib')), machine: value('machine'),
     projects, treeIds: value('judged-trees')?.split(','),
-    selectedFiles: options.filter(item => item.startsWith('--judged-file=')).map(item => item.slice('--judged-file='.length)),
+    selectedFiles,
     repoDir, locks: JSON.parse(value('workspace-locks') ?? '[]'),
     noWait: options.includes('--no-wait'), requireInherited: options.includes('--require-inherited'),
     failureId: value('failure-id'), command: argv[delimiter + 1], args: argv.slice(delimiter + 2),

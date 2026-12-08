@@ -1929,6 +1929,7 @@ export const GIT_WORKER_TOOL_PATHS = [
   'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
   'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
+  'apps/ui/scripts/localeAssetPaths.cjs',
   'apps/cli/scripts/importCycleEvaluation.mjs', 'apps/cli/scripts/importCycleGuard.mjs',
   'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
   // Build source inputs are imported when the checker derives revision-owned artifacts.
@@ -2718,7 +2719,8 @@ async function workerChangedTests(argv, entry) {
   const slug = option('slug');
   const ref = option('ref');
   const tree = option('tree');
-  const files = JSON.parse(option('files') ?? 'null');
+  const selectionFile = process.env.HAPPIER_GIT_WORKER_REQUEST;
+  const files = selectionFile ? JSON.parse(readFileSync(selectionFile, 'utf8')) : null;
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${CHANGED_TESTS_LANE}`
     || !/^[a-f0-9]{40,64}$/u.test(tree ?? '') || !Array.isArray(files) || !files.length
     || !files.every(file => typeof file === 'string' && TEST_FILE_RE.test(file) && !file.startsWith('/')
@@ -2752,9 +2754,11 @@ async function workerChangedTests(argv, entry) {
     const worktree = join(scratch, 'worktree');
     try {
       git(['worktree', 'add', '--detach', '--quiet', worktree, revision]);
-      const env = { ...process.env, HAPPIER_ROLLING_TEST_REQUEST: JSON.stringify({ worktree, installDir, tree, files }) };
+      const requestFile = join(scratch, 'request.json');
+      writeFileSync(requestFile, JSON.stringify({ worktree, installDir, tree, selectionFile }), { mode: 0o600 });
+      const env = { ...process.env, HAPPIER_ROLLING_TEST_REQUEST_FILE: requestFile };
       const command = admittedCommand(state, [process.execPath, workerEntry, '--changed-tests-admitted'], false,
-        undefined, 'focused-validation', { trees: [tree], files });
+        undefined, 'focused-validation', { trees: [tree], selectionFile });
       const child = spawn(command[0], command.slice(1), { env, stdio: 'inherit' });
       const [status] = await once(child, 'close');
       return status ?? 75;
@@ -3033,7 +3037,8 @@ function admittedCommand(repo, payload, cached, projects, className = 'compilati
   return cached || process.platform === 'win32' ? payload : [launcher,
     '--heavyweight-admission', `--class=${className}`, `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
     ...(projects ? [`--projects=${projects}`] : []),
-    ...(judgment ? [`--judged-trees=${judgment.trees.join(',')}`, ...judgment.files.map(file => `--judged-file=${file}`)] : []),
+    ...(judgment ? [`--judged-trees=${judgment.trees.join(',')}`, ...(judgment.selectionFile
+      ? [`--judged-files-file=${judgment.selectionFile}`] : judgment.files.map(file => `--judged-file=${file}`))] : []),
     '--exec-admitted', '--', ...payload];
 }
 
@@ -3156,7 +3161,7 @@ async function probeChangedTests(git, dispatch, commit, files) {
   const tree = git(['rev-parse', `${commit}^{tree}`]).trim();
   const run = await dispatch([tree], { label: `changed tests ${commit}`,
     unavailable: (code, worker) => ({ status: 75, failure: { code }, worker }),
-    args: ['--worker-changed-tests', `--tree=${tree}`, `--files=${JSON.stringify(files)}`],
+    args: ['--worker-changed-tests', `--tree=${tree}`], request: files,
     retry: result => result.status !== 0 || Boolean(result.refusal) });
   const worker = run.worker ?? 'none eligible';
   const notRun = (code, detail) =>
@@ -3604,10 +3609,11 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--worker-coherence')) return await workerCoherence(argv, entry);
   if (argv.includes('--worker-changed-tests')) return await workerChangedTests(argv, entry);
   if (argv.includes('--changed-tests-admitted') && process.env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
-    const request = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+    const { selectionFile, ...request } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+    const files = JSON.parse(readFileSync(selectionFile, 'utf8'));
     const { runChangedTests } = await import('./rollingChangedTestsRunner.mjs');
     prepareExactTreeFeaturePolicies(request.worktree, process.env);
-    process.stdout.write(`${CHANGED_TESTS_RESULT}${JSON.stringify(await runChangedTests(request))}\n`);
+    process.stdout.write(`${CHANGED_TESTS_RESULT}${JSON.stringify(await runChangedTests({ ...request, files }))}\n`);
     return 0;
   }
   if (argv.includes('--prepare-dependencies') && process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST) {

@@ -1021,6 +1021,8 @@ test-changing commit. Worker refusals and configuration, collection, and
 suite setup failures are reported as INCOMPLETE with the worker identified.
 A batch can report both RED test outcomes and INCOMPLETE worker checks. The
 worker checks each Vitest file through its owning config and project.
+The controller streams the selected paths. The worker passes the selection file
+to admission and to the replay process.
 
 For Protocol and Plugin SDK declarations, the controller admits the original
 comparison, materializing one exact Git tree at a time. The dispatcher removes

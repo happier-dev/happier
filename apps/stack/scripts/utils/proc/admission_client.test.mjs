@@ -321,8 +321,10 @@ test('the broker snapshot identifies waiting and recently finished judgments wit
     assert.match(initial.queue.recentlyFinished[0].commandDigest, /^[0-9a-f]{64}$/);
     assert.equal(initial.queue.recentlyFinished[0].finishedAt <= initial.queue.sampledAt, true);
 
+    const selection = join(fixture.root, 'selection.json');
+    await writeFile(selection, JSON.stringify(['private/b.ts', 'private/a.ts']));
     availableMemoryKiB = 0;
-    for (const args of [command('private/customer-a.test.mjs', `${tree},${anotherTree}`, ['private/b.ts', 'private/a.ts']),
+    for (const args of [[...command('private/customer-a.test.mjs', `${tree},${anotherTree}`, []), `--judged-files-file=${selection}`],
       command('private/customer-b.test.mjs'), command('private/customer-a.test.mjs', 'private/source'),
       command('private/customer-a.test.mjs', tree, ['private/a.ts']),
       [...command(join(fixture.root, 'private/customer-a.test.mjs')), '--identity-cwd=apps/stack'],
