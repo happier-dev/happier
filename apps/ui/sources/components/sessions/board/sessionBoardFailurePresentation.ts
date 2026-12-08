@@ -42,6 +42,7 @@ export function resolveSessionBoardFailurePresentation(code: string): SessionBoa
         case 'approval_execution_outcome_unknown':
             return { kind: 'outcomeUnknown', message: t('sessionBoard.mutation.outcomeUnknown'), severity: 'warning' };
         case 'session_board_forbidden':
+        case 'session_forbidden':
         case 'forbidden':
         case 'not_authenticated':
             return { kind: 'forbidden', message: t('sessionBoard.mutation.denied'), severity: 'error' };

@@ -10,6 +10,7 @@ describe('resolveSessionBoardFailurePresentation', () => {
         ['session_board_note_too_large', 'noteTooLarge', 'sessionBoard.mutation.noteTooLarge'],
         ['malformed', 'invalid', 'sessionBoard.mutation.invalid'],
         ['session_board_forbidden', 'forbidden', 'sessionBoard.mutation.denied'],
+        ['session_forbidden', 'forbidden', 'sessionBoard.mutation.denied'],
         ['not_authenticated', 'forbidden', 'sessionBoard.mutation.denied'],
         ['session_board_item_not_found', 'notFound', 'sessionBoard.mutation.notFound'],
         ['not_found', 'notFound', 'sessionBoard.mutation.notFound'],

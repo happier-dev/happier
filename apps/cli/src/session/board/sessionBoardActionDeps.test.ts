@@ -731,15 +731,24 @@ describe('CLI Board Action family', () => {
     } } });
     expect(sourceItem.destination).toBe('board');
   });
-  it('refuses stale, same-Session and foreign-Home copy sources before a destination write', async () => {
+  it('refuses stale, same-Session, foreign-Home and forbidden copy sources before a destination write', async () => {
     let sourceReadable = true;
+    let sourceRecordReads = 0;
+    let destinationWrites = 0;
     app.get('/v2/sessions/source-session', async (_request, reply) => sourceReadable
       ? { session: { ...rawSession, id: 'source-session' } }
       : reply.code(403).send({ error: 'session_forbidden' }));
-    app.get('/v2/sessions/source-session/system-records/record', async request => ({ record: (request.query as Record<string, string>).kind === 'layout.v1' ? null : {
-      id: 'source-row', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'source-visual' },
-      revision, content: { t: 'plain', v: item }, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
-    } }));
+    app.get('/v2/sessions/source-session/system-records/record', async request => {
+      sourceRecordReads++;
+      return { record: (request.query as Record<string, string>).kind === 'layout.v1' ? null : {
+        id: 'source-row', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'source-visual' },
+        revision, content: { t: 'plain', v: item }, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+      } };
+    });
+    app.put('/v2/sessions/session-one/board', async () => {
+      destinationWrites++;
+      return { operation: 'upsert_item', itemId: 'copied-visual', outcome: 'created', itemRevision: revision };
+    });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
       serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' }) });
     const ctx = { surface: 'cli', authority: 'present_user', serverId: 'home-a', defaultSessionId: 'session-one',
@@ -757,7 +766,12 @@ describe('CLI Board Action family', () => {
       ...input.copySource, serverId: 'other-home',
     } }, ctx)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     sourceReadable = false;
-    expect(await executor.execute('session.board.item.upsert', input, ctx)).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+    sourceRecordReads = 0;
+    expect(await executor.execute('session.board.item.upsert', input, ctx)).toMatchObject({
+      ok: false, errorCode: 'session_forbidden', error: 'session_forbidden',
+    });
+    expect(sourceRecordReads).toBe(0);
+    expect(destinationWrites).toBe(0);
   });
   it('rekeys an inline widget and its definition while preserving independent destination bindings', async () => {
     const sourceItem = { ...item, source: { kind: 'widget', instance: { v: 1, id: 'source-visual',

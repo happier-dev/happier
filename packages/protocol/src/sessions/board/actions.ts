@@ -589,7 +589,7 @@ const BoardDefiniteFailureCodeV1Schema = lazyZodSchema(() => z.enum([
   'cancelled', 'corrupt_or_unopenable', 'encryption_material_unavailable', 'forbidden',
   'invalid_response', 'locked', 'malformed', 'mode_mismatch', 'not_authenticated',
   'not_found', 'offline', 'protocol_unavailable', 'server_error', 'server_target_mismatch',
-  'unsupported_action', 'unsupported_version',
+  'session_forbidden', 'unsupported_action', 'unsupported_version',
 ]));
 export type SessionBoardDefiniteFailureCodeV1 = z.infer<typeof BoardDefiniteFailureCodeV1Schema>;
 const BoardDefiniteFailureV1Schema = lazyZodSchema(() => z.strictObject({
