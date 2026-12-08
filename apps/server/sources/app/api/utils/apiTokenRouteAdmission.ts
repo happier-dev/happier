@@ -1,3 +1,5 @@
+import { z } from "zod/mini";
+
 import type {
     RestrictedCredentialRouteBinding,
     RestrictedCredentialRouteMachineField,
@@ -18,6 +20,9 @@ import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/pro
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;
 export const SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR = "session_runtime_public_auth_forbidden" as const;
+export const SessionRuntimePublicAuthForbiddenResponseSchema = z.strictObject({
+    error: z.literal(SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR),
+});
 
 /**
  * HTTP ingress keeps the PAT's exact Action/target restriction. Session access

@@ -1,5 +1,4 @@
 import { AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
-import { z } from 'zod/mini';
 
 import type { Fastify } from '@/app/api/types';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
@@ -7,6 +6,7 @@ import { verifyRequestPrincipal } from '@/app/api/utils/verifyRequestPrincipal';
 import {
     resolveOptionalPublicAuthDisposition,
     SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR,
+    SessionRuntimePublicAuthForbiddenResponseSchema,
 } from '@/app/api/utils/apiTokenRouteAdmission';
 import { projectUnavailableHomeAuthEntry, resolveAuthEntry } from '@/app/auth/entry/resolveAuthEntry';
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
@@ -36,9 +36,7 @@ export function registerAuthEntryRoute(app: Fastify, params: Readonly<{
                 body: AuthEntryRequestV1Schema,
                 response: {
                     200: AuthEntryProjectionV1Schema,
-                    403: z.strictObject({
-                        error: z.literal(SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR),
-                    }),
+                    403: SessionRuntimePublicAuthForbiddenResponseSchema,
                 },
             },
         },

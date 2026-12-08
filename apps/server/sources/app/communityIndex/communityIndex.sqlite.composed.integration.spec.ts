@@ -52,6 +52,10 @@ describe('Community Index through the server API', () => {
 
             harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
             expect((await app.inject({ url: catalogPath, headers })).statusCode).toBe(404);
+            const disabledReport = await app.inject({ method: 'POST', url: '/v1/community-index/listings/not-listed/report',
+                payload: { kind: 'abuse', details: 'Listing unavailable' } });
+            expect(disabledReport.statusCode).toBe(404);
+            expect(disabledReport.json()).toEqual({ error: 'not_found' });
         }, { authentication: 'real' });
     });
 
@@ -79,7 +83,9 @@ describe('Community Index through the server API', () => {
                     scope: 'account_directory:read' },
             }, { kind: 'community_index_publisher', authority: 'account_automation', signIn: { existing: directorySignIn.id } });
             expect((await app.inject({ url: publisherListingsPath, headers: bearer(wrongScope) })).statusCode).toBe(401);
-            expect((await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(native) })).statusCode).toBe(403);
+            const nativeMint = await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(native) });
+            expect(nativeMint.statusCode).toBe(403);
+            expect(nativeMint.json()).toEqual({ error: 'invalid_request' });
 
             for (const token of [publisher, native, terminal]) {
                 const mine = await app.inject({ url: publisherListingsPath, headers: bearer(token) });

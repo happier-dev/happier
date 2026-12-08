@@ -35,7 +35,7 @@ import {
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import type { Fastify } from '@/app/api/types';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
-import { SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
+import { SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR, SessionRuntimePublicAuthForbiddenResponseSchema } from '@/app/api/utils/apiTokenRouteAdmission';
 import { readOptionalPublicAuthDisposition } from '@/app/api/utils/optionalPublicAuth';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { recordCommunityIndexAdoption, setCommunityIndexCreatorFollow } from '@/app/communityIndex/adoption';
@@ -162,8 +162,10 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     app.get(homeDomainActionPathForMethod(action.following, 'GET'), { ...native, schema: { response: { 200: CommunityIndexFollowingV1Schema } } }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
 
+    const reportResponses = { 201: CommunityIndexReportReceiptV1Schema, 404: CommunityIndexActionErrorV1Schema };
+    const publicReportResponses = { ...reportResponses, 403: SessionRuntimePublicAuthForbiddenResponseSchema };
     app.post(`${listing}/report`, { ...publicReport,
-        schema: { params, body: CommunityIndexPublicReportInputV1Schema, response: { 201: CommunityIndexReportReceiptV1Schema } },
+        schema: { params, body: CommunityIndexPublicReportInputV1Schema, response: publicReportResponses },
     }, async (request, reply) => {
         const auth = await readOptionalPublicAuthDisposition(request.headers.authorization);
         if (auth.status === 'session_runtime_forbidden') return reply.code(403).send({ error: SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR });
@@ -172,7 +174,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         }));
     });
     app.post(`${listing}/dmca`, { ...publicReport,
-        schema: { params, body: CommunityIndexReportDetailsInputV1Schema, response: { 201: CommunityIndexReportReceiptV1Schema } },
+        schema: { params, body: CommunityIndexReportDetailsInputV1Schema, response: publicReportResponses },
     }, async (request, reply) => {
         const auth = await readOptionalPublicAuthDisposition(request.headers.authorization);
         if (auth.status === 'session_runtime_forbidden') return reply.code(403).send({ error: SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR });
@@ -180,7 +182,6 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
             reporterAccountId: auth.status === 'authenticated' ? auth.principal.userId : null,
         }));
     });
-    const reportResponses = { 201: CommunityIndexReportReceiptV1Schema, 404: CommunityIndexActionErrorV1Schema };
     app.post(homeDomainActionPathForMethod(action.report, 'POST'), { ...native, config: publicReport.config,
         schema: { params, body: CommunityIndexPresentUserReportInputV1Schema, response: reportResponses },
     }, async (request, reply) => sendResult(reply, await submitCommunityIndexReport({
