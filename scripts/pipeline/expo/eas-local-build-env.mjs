@@ -38,16 +38,17 @@ export function createEasLocalBuildEnv(opts) {
   }
 
   if (opts.platform === 'android') {
-    const gradleHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_HEAP_MB) ?? 8192;
+    // Hosted Android runners have 4 CPUs / 16 GiB: share memory with Kotlin, Metro and CMake.
+    // Keep Gradle's heap local to Gradle; JAVA_TOOL_OPTIONS is inherited by every forked JVM.
+    const gradleHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_HEAP_MB) ?? 4096;
     const kotlinDaemonHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_KOTLIN_DAEMON_HEAP_MB) ?? 2048;
-    const gradleWorkersMax = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_WORKERS_MAX) ?? 1;
+    const gradleWorkersMax = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_WORKERS_MAX) ?? 2;
     const gradleJvmArgs = `-Xmx${gradleHeapMb}m -Dfile.encoding=UTF-8`;
     const kotlinDaemonJvmArgs = `-Xmx${kotlinDaemonHeapMb}m`;
 
     const preferIpv4Raw = String(env.HAPPIER_EAS_ANDROID_PREFER_IPV4 ?? '').trim().toLowerCase();
     const preferIpv4 = preferIpv4Raw ? preferIpv4Raw !== '0' && preferIpv4Raw !== 'false' : true;
     const javaToolOptions = splitFlags(env.JAVA_TOOL_OPTIONS);
-    ensureFlag(javaToolOptions, `-Xmx${gradleHeapMb}m`, (candidate) => /^-Xmx/i.test(candidate));
     ensureFlag(javaToolOptions, '-Dfile.encoding=UTF-8', (candidate) => candidate.startsWith('-Dfile.encoding='));
     if (preferIpv4) {
       ensureFlag(javaToolOptions, '-Djava.net.preferIPv4Stack=true');
@@ -69,7 +70,8 @@ export function createEasLocalBuildEnv(opts) {
     ensureFlag(gradleOptions, `-Xmx${gradleHeapMb}m`, (candidate) => /^-Xmx/i.test(candidate));
     ensureFlag(gradleOptions, '-Dfile.encoding=UTF-8', (candidate) => candidate.startsWith('-Dfile.encoding='));
     ensureFlag(gradleOptions, '-Dorg.gradle.daemon=false', (candidate) => candidate.startsWith('-Dorg.gradle.daemon='));
-    ensureFlag(gradleOptions, '-Dorg.gradle.parallel=false', (candidate) => candidate.startsWith('-Dorg.gradle.parallel='));
+    ensureFlag(gradleOptions, '-Dorg.gradle.parallel=true', (candidate) => candidate.startsWith('-Dorg.gradle.parallel='));
+    ensureFlag(gradleOptions, '-Dorg.gradle.caching=true', (candidate) => candidate.startsWith('-Dorg.gradle.caching='));
     ensureFlag(
       gradleOptions,
       `-Dorg.gradle.workers.max=${gradleWorkersMax}`,
