@@ -347,32 +347,21 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-dg .dg__panel { background: color-mix(in srgb, var(--bg-1) 72%, transparent); }
 .ed span.only-narrow { display: none !important; }
 
-/* ── The walkthrough, in the loop's anatomy: the rail, then the stop's words beside its screen ─────────────────────────
-   The screen takes its tallest picture's shape (--walk-ar, editorialRenderer walkScreenAr), so a card fills its frame;
-   the words stack in one cell, so the column keeps the longest stop's height and nothing moves between steps. */
-.ed-walk > .ed-loop__rail { margin-bottom: 0; }
-.ed-walk__stage { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); column-gap: var(--gap); row-gap: 20px; align-items: center; margin-top: 28px; }
-.ed-walk__screen { container-type: size; aspect-ratio: var(--walk-ar, 1.6); }
-.ed-walk__caps { display: grid; grid-template-rows: auto auto; align-content: center; min-width: 0; }
-.ed-walk__cap { grid-area: 1 / 1; display: grid; align-content: start; row-gap: 10px; visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
+/* ── The walkthrough: a quiet rail, one large screen, a two-sentence caption ────────────────────────────────────────── */
+.ed-walk__screen { container-type: size; aspect-ratio: 16 / 9.2; }
+.ed-walk__screen .ed-layer { --pad: clamp(24px, 3.4vw, 52px); }
+.ed-walk__caps { position: relative; display: grid; margin-top: 24px; }
+.ed-walk__cap { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: var(--gap); row-gap: 8px; align-items: start; visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
 .ed-walk__cap[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
-.ed-walk__n { display: flex; align-items: center; gap: 10px; min-height: 1.2em; font-size: 13.5px; color: var(--fg-3); }
+.ed-walk__n { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--fg-3); }
 .ed-walk__n time { font: 500 12.5px/1.2 var(--mono); color: var(--sun-ink); }
-.ed .ed-walk__cap h3 { font-size: clamp(24px, 2.2vw, 32px); line-height: 1.1; letter-spacing: -0.028em; max-width: 20ch; text-wrap: balance; }
-.ed-walk__p { max-width: 42ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
-.ed-walk__link { justify-self: start; margin-top: 2px; }
-.ed-walk__nav { grid-area: 2 / 1; display: flex; gap: 8px; margin-top: 24px; }
+.ed-walk > .ed-loop__rail { margin-bottom: 18px; }
+.ed-walk__cap h3 { font-size: var(--fs-moment); line-height: 1.1; letter-spacing: -0.032em; max-width: 20ch; }
+.ed-walk__p { max-width: 44ch; padding-top: 4px; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed-walk__link { grid-column: 2; justify-self: start; margin-top: 2px; }
+.ed-walk__nav { position: absolute; right: 0; top: -6px; display: flex; gap: 8px; }
 .ed-walk__nav button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: var(--fg-2); box-shadow: 0 0 0 1px var(--line-2) inset; transition: color .2s, background-color .2s; }
 .ed-walk__nav button:hover { color: var(--fg); background: var(--fill); }
-/* A walk of whole app windows: the words above one full-width screen, the title beside its text, the arrows at the right. */
-.ed-walk--wide .ed-walk__stage { grid-template-columns: minmax(0, 1fr); row-gap: 24px; }
-.ed-walk--wide .ed-walk__caps { position: relative; }
-.ed-walk--wide .ed-walk__cap { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: var(--gap); row-gap: 8px; }
-.ed-walk--wide .ed-walk__n { grid-column: 1 / -1; min-height: 28px; padding-right: 104px; }
-.ed .ed-walk--wide .ed-walk__cap h3 { grid-column: 1; }
-.ed-walk--wide .ed-walk__p, .ed-walk--wide .ed-walk__link { grid-column: 2; }
-.ed-walk--wide .ed-walk__p { padding-top: 4px; }
-.ed-walk--wide .ed-walk__nav { grid-area: auto; position: absolute; top: -10px; right: 0; margin: 0; }
 
 /* ── The ledger: rows on the left, one proof beside them; a row opens into its depth ────────────────────────────────── */
 .ed-lg { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: clamp(24px, 3vw, 44px); align-items: start; }
@@ -585,12 +574,8 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
   .ed-bn:has(> :nth-child(4)) { --bn-cols: 2; }
   .ed-cd { grid-column: span max(var(--span, 4), 6); }
   .ed-cd:nth-child(3):last-child:not(.ed-cd--wide) { grid-column: span 12; }
-  .ed-walk__stage { grid-template-columns: minmax(0, 1fr); margin-top: 20px; }
-  .ed-walk__caps { position: relative; }
-  .ed-walk__nav { grid-area: auto; position: absolute; top: -10px; right: 0; margin: 0; }
-  .ed-walk__n { min-height: 28px; padding-right: 104px; }
-  .ed-walk--wide .ed-walk__cap { grid-template-columns: minmax(0, 1fr); }
-  .ed-walk--wide .ed-walk__p, .ed-walk--wide .ed-walk__link { grid-column: 1; }
+  .ed-walk__cap { grid-template-columns: minmax(0, 1fr); }
+  .ed-walk__link { grid-column: 1; }
   .ed-ex { --ex-cols: 2; }
   .ed-ex__item:nth-child(n) { padding-left: var(--ex-pad); border-left: 1px solid var(--line); }
   .ed-ex__item:nth-child(2n + 1) { padding-left: 0; border-left: 0; }
@@ -682,10 +667,6 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
   .ed-walk__screen .ed-layer:has(> [data-mcrop-fit], > .ed-fit--html), .ed-lg__fig .ed-layer:has(> [data-mcrop-fit], > .only-narrow) { place-items: center; padding: 16px; }
   .ed-walk__screen .ed-fit--html { width: 100%; max-width: none; }
   .ed-walk__screen .ed-shot, .ed-lg__fig .ed-shot { --cap-r: 12px 0 0 0; }
-  /* The words sit close above the screen, so a step's text and picture read as one screen. */
-  .ed-walk__stage { margin-top: 14px; row-gap: 14px; }
-  .ed-walk__cap { row-gap: 8px; }
-  .ed-walk__n, .ed-walk--wide .ed-walk__n { min-height: 24px; }
   /* A code card fits the short phone frame whole: its title and Copy stay in view and the pre scrolls the rest. */
   .ed-lg__fig .ed-layer:has(.ed-code) { place-items: center; padding: 14px; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   .ed-lg__fig .ed-layer > .ed-code { display: flex; flex-direction: column; max-height: 100%; }
@@ -693,6 +674,7 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
   .ed-lg__fig .ed-layer > .ed-code pre { flex: 1 1 auto; min-height: 0; overflow: auto; }
   .ed-lg__fig .ed-fit .ed-code { width: 100%; }
   .ed-code pre { font-size: 11.5px; padding: 14px; }
+  .ed-walk__nav { top: -8px; }
   /* A spotlight is one idea: title, lede, then its picture inside the same screen. The points under the lede spell out
      what the lede and the picture already say, like the tab panels below, so they return on wider screens. */
   .ed-spot { row-gap: 20px; }
@@ -706,8 +688,9 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
   .ed-tabs__rail li { scroll-snap-align: start; }
   .ed-tabs__tab { font-size: 14.5px; padding: 8px 14px; }
   .ed-tabs__panel { row-gap: 20px; }
-  /* Phones keep every panel stacked in the stage's one grid cell, as wider screens do, so the stage holds its tallest panel
-     and switching tabs never moves the page below it. */
+  /* A phone shows only the chosen panel, so a short panel never leaves the tallest one's empty band; the tap that switches
+     panels sits above the change. */
+  .ed-tabs__panel:not([data-on]) { display: none; }
   /* The title takes the full width (18ch wraps it to three or four lines here), and the points under the lede, which
      spell out what the lede and the picture already say, return on wider screens. */
   .ed-tabs__info h3 { max-width: none; }
@@ -1287,45 +1270,4 @@ button.rp-tab:hover { color: var(--fg); }
   .efl__rows { gap: 6px; }
   .efl__row { row-gap: 6px; padding: 8px 10px; }
   .efl__foot { margin-top: 12px; }
-}
-
-/* ── The feature list with thumbnails (extrasListHTML items with a `pic`: /use-cases) ─────────────────────────────────
-   A gapped grid of cards (picture, title, one sentence) on six tracks, three cards a row. A group of 3n + 2 widens its
-   last two cards to half the row and a group of 3n + 1 widens its last card to the full row, so no row ends in an empty
-   cell. Two cards a row on tablets (an odd last card takes the row) and one on phones. */
-.ed-ex--pics { --ex-cols: 6; gap: clamp(28px, 3vw, 40px) var(--gap); border-top: 0; }
-.ed-ex--pics .ed-ex__item:nth-child(n) { grid-column: span 2; padding: 0; border: 0; }
-.ed-ex--pics .ed-ex__item:nth-child(3n + 1):nth-last-child(2), .ed-ex--pics .ed-ex__item:nth-child(3n + 2):last-child { grid-column: span 3; }
-.ed-ex--pics .ed-ex__item:nth-child(3n + 1):last-child { grid-column: span 6; }
-.ed-ex--pics .ed-ex__item--link::before { display: none; }
-.ed-ex--pics .ed-ex__link { display: block; border-radius: var(--r-4); }
-.ed-ex--pics .ed-ex__link:focus-visible { outline-offset: 4px; }
-/* The picture fills its fixed-height frame: a capture covers it (its crop is already the part worth reading), an HTML
-   figure renders at its own width and scales to the frame's height (--thumb-h, unitless px), centred. */
-.ed-ex--pics { --thumb-h: 220; }
-.ed-ex__pic { width: 100%; height: calc(var(--thumb-h, 220) * 1px); aspect-ratio: auto; margin-bottom: 18px; transition: border-color .2s, transform .35s var(--ease-out); }
-.ed-ex__pic .ed-layer { padding: 0; }
-.ed-ex__pic .ed-fit:not(.ed-fit--html) { width: min(max(100cqw, 100cqh * var(--ar)), var(--nat-w) * 1.25px); max-width: none; }
-.ed-ex__pic .ed-fit--html { position: absolute; left: 50%; top: 50%; width: calc(var(--nat-w) * 1px); max-width: none; translate: -50% -50%; scale: calc(var(--thumb-h, 220) * var(--ar) / var(--nat-w)); pointer-events: none; }
-.ed-ex__pic .ed-shot { --cap-r: 0; }
-.ed-ex--pics .ed-ex__link:hover .ed-ex__pic { border-color: var(--line-2); transform: translateY(-2px); }
-.ed-ex--pics p { max-width: 46ch; }
-@media (max-width: 1040px) {
-  .ed-ex--pics { --ex-cols: 2; }
-  .ed-ex--pics .ed-ex__item:nth-child(n) { grid-column: span 1; padding: 0; border: 0; }
-  .ed-ex--pics .ed-ex__item:nth-child(odd):last-child { grid-column: span 2; }
-}
-@media (max-width: 720px) {
-  .ed-ex--pics { --ex-cols: 1; --thumb-h: 184; gap: 28px; }
-  .ed-ex--pics .ed-ex__item:nth-child(n), .ed-ex--pics .ed-ex__item:nth-child(odd):last-child { grid-column: auto; padding: 0; }
-  .ed-ex--pics .ed-ex__link { display: block; }
-  .ed-ex__pic { margin-bottom: 14px; }
-  /* An HTML figure recomposes for phones by the viewport (its own stylesheet), so on a phone it lays out at the card's
-     width, at reading size, and the frame shows its top. */
-  .ed-ex__pic .ed-layer:has(> .ed-fit--html) { place-items: start center; padding: 14px 14px 0; }
-  .ed-ex__pic .ed-fit--html { position: static; width: 100%; translate: none; scale: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ed-ex__pic { transition: none; }
-  .ed-ex--pics .ed-ex__link:hover .ed-ex__pic { transform: none; }
 }

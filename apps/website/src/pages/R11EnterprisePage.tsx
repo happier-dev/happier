@@ -99,44 +99,44 @@ const WHERE = [
     },
 ];
 
-/** #why, under the hero: what a company gains, one line each, each jumping to the section that shows it. The same feature
- *  list owner as every feature page (editorialRenderer `extrasListHTML`); titles and sentences are HTML. */
-const WHY = [
+/** The top of the page: the same feature list as /features and every feature page (editorialRenderer `extrasListHTML`).
+ *  Titles and sentences are HTML, as in the feature data. */
+const CAPABILITIES = [
     {
-        icon: 'apps',
-        title: 'Design, launch and deploys beside the code',
-        text: 'Designers, marketers and operators work in the same project as the engineers and their agents, so context is not lost between tools.',
-        href: '#workspace',
-    },
-    {
-        icon: 'sessions',
-        title: 'Nobody fixes the same bug twice',
-        text: 'See who is responsible for each shared fix, and steer a teammate’s agent without taking over their laptop.',
-        href: '#together',
-    },
-    {
-        icon: 'agent',
-        title: 'Any agent, any model, any machine',
-        text: 'Claude Code, Codex, Cursor and the rest run on shared sandboxes, your servers or laptops, under the same rules.',
+        icon: 'cloud',
+        title: 'Shared sandboxes &amp; team servers',
+        text: 'Members start sandboxes on a shared server or on Daytona, E2B, Vercel, Modal, Fly or Coder from presets the Team approved, or keep working on their laptops.',
         href: '#compute',
     },
     {
+        icon: 'team',
+        title: 'SSO, directory sync &amp; roles',
+        text: 'Sign in through OIDC (Okta, Entra ID, Auth0 and others), WorkOS or a GitHub organisation, sync Teams from your directory, and give access by Team, Group and role.',
+        href: '#security',
+    },
+    {
         icon: 'lock',
-        title: 'Encrypted on your devices',
-        text: 'End-to-end encrypted and post-quantum by default, on Happier Cloud or your own servers. The Home holds no session keys.',
+        title: 'End-to-end encrypted, post-quantum by default',
+        text: 'Encrypted on your devices with a hybrid post-quantum key exchange. Use Happier Cloud, or run the Home yourself on one Docker container or on Kubernetes.',
         href: '#hosting',
     },
     {
-        icon: 'check',
-        title: 'Your sign-in, your rules',
-        text: 'SSO and directory sync, approvals per action and machine, and desktops locked to your Home by your MDM.',
-        href: '#governance',
+        icon: 'key',
+        title: 'Brokered credentials &amp; usage limits',
+        text: 'Share Anthropic, OpenAI, Google, OpenRouter or your own gateway with a Team: members run models while the key stays on the machine that holds it.',
+        href: '#showcase-credentials',
     },
     {
-        icon: 'key',
-        title: 'Model keys never handed out',
-        text: 'Members run models through a shared account while the key stays on one machine, with limits per person.',
-        href: '#credentials',
+        icon: 'check',
+        title: 'Approvals per action and machine',
+        text: 'Choose what agents run on their own, what asks a person first and what stays off, so production waits for a person while staging moves on.',
+        href: '#showcase-approvals',
+    },
+    {
+        icon: 'devices',
+        title: 'Managed desktops &amp; machine limits',
+        text: 'One policy file from your MDM locks desktops to your Home, sets which agents may run and how much permission they get, and turns features off.',
+        href: '#security',
     },
 ];
 
@@ -214,7 +214,7 @@ const WAYS: ReadonlyArray<Way> = [
         id: 'sandboxes-on-demand',
         fig: 'demand',
         title: 'Ephemeral and team sandboxes on demand',
-        text: 'Each session gets its own sandbox from a Team preset, on a shared server or on Daytona, E2B, Vercel, Modal or Fly, and nobody is handed the provider token.',
+        text: 'Each session gets its own sandbox from a Team preset, on a shared server or a cloud provider, and nobody is handed the provider token.',
         href: '/features/machines',
         label: 'Machines and sandboxes',
         alt: 'A Team preset running three sessions, each in its own sandbox: Docker on a shared server, E2B and Vercel.',
@@ -223,7 +223,7 @@ const WAYS: ReadonlyArray<Way> = [
         id: 'hosts-or-laptops',
         fig: 'places',
         title: 'A shared build host or developer laptops',
-        text: 'Connect Hetzner or DigitalOcean build servers in your cloud or VPC, open folders on Coder workspaces and SSH hosts, and keep engineers’ own laptops in the same workspace.',
+        text: 'Connect build servers in your cloud or VPC, add any server over SSH, and keep engineers’ own laptops in the same workspace.',
         href: '/features/servers',
         label: 'Servers',
         alt: 'Machines in one workspace: a shared Hetzner build host, a shared DigitalOcean CI runner and Maya’s MacBook.',
@@ -286,7 +286,126 @@ function WayFigure({ way }: { way: Way }) {
     );
 }
 
-type Layer = Mark & { name: string; who: string; sets: ReadonlyArray<string>; href?: string };
+/** Captures for the spotlights: lab (`lab`) or site media (`r11`); `crop` frames what the words are about and `mcrop` is the
+ *  tighter phone crop (editorialRenderer `fitted`). */
+const SHOWCASE = {
+    id: 'showcase',
+    label: 'Inside the workspace',
+    items: [
+        {
+            id: 'showcase-workspaces',
+            eyebrow: 'COMPUTE WITHOUT LOCK-IN',
+            title: 'Shared cloud sandboxes and team machines in one place.',
+            text: 'Launch isolated sandboxes on Daytona, E2B, Vercel or Docker, open folders on Coder workspaces and SSH hosts, connect Hetzner or DigitalOcean build servers, or attach developer machines, without splitting your team across separate tools.',
+            points: [
+                'Members start sandboxes from presets the Team approved, and nobody is handed the provider token',
+                'Works with Claude Code, Codex, OpenCode, Cursor, Antigravity, and any ACP agent',
+            ],
+            fact: 'Same session, transcript, and permission model whether work runs in a cloud sandbox, a VPC server, or a laptop.',
+            link: { href: '/features/teams#shared-compute', label: 'How Teams share compute' },
+            palette: 'daybreak',
+            disc: '0.78,0.28,0.85',
+            pic: {
+                lab: 'remote-workspaces/add-menu',
+                size: [2880, 1880],
+                crop: [40, 80, 1420, 1130],
+                alt: 'Happier workspace picker showing shared cloud sandboxes, remote servers, and container environments',
+            },
+            cap: 'Open a folder on a Coder workspace or an SSH host straight from the Projects menu.',
+        },
+        {
+            id: 'showcase-credentials',
+            eyebrow: 'BROKERED MODEL CREDENTIALS',
+            title: 'Share model accounts without handing out keys.',
+            text: 'Share a connected account or provider with a Team, a Group or chosen people through Happier’s broker: they run models with it while the key stays on the machine that holds it. When someone truly needs a value, give it as a saved secret, encrypted end to end.',
+            points: [
+                'Limits per credential, member, Group or person, on requests, tokens or cost',
+                'Request policy narrows models, request formats and reasoning effort',
+                'Remove someone and their next brokered request stops',
+            ],
+            fact: 'Brokered by default. Giving someone the value directly is a separate choice, and the share sheet says so.',
+            link: { href: '/features/teams#keys', label: 'How key sharing works' },
+            palette: 'indigo',
+            disc: '0.24,0.32,0.82',
+            pic: {
+                r11: 'teams/cred-share',
+                size: [2880, 1880],
+                crop: [880, 80, 1120, 800],
+                alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine',
+            },
+            cap: 'Teammates use the account through your machine; the key never leaves it.',
+        },
+        {
+            id: 'showcase-approvals',
+            eyebrow: 'PRODUCTION GOVERNANCE',
+            title: 'Production asks a person first. Staging moves on its own.',
+            text: 'Let agents prepare releases, apply server setup and diagnose services. For every action, choose who may run it from the app, from agents, automations, voice or the CLI, and override it per machine.',
+            points: [
+                'Off, Ask first or Allowed, set separately for agents, automations, voice and the CLI',
+                'Per machine: shop-prod asks first while a development server runs without asking',
+                'Approve or deny from desktop, browser or phone, with the change shown when the action reports one',
+            ],
+            fact: 'Turn a capability off for the whole Home from server policy, and every app hides it instead of failing mid-run.',
+            palette: 'aurora',
+            disc: '0.76,0.68,0.86',
+            pic: {
+                lab: 'servers/approvals-setting',
+                size: [2880, 2006],
+                crop: [900, 100, 1700, 1440],
+                alt: 'Approval settings for Apply Machine setup: agents, voice and the CLI set to Ask first, with shop-prod asking first and vps-1 allowed',
+            },
+            cap: 'Apply Machine setup asks first for agents, and production asks even when a development server does not.',
+        },
+        {
+            id: 'showcase-reviews',
+            eyebrow: 'REVIEWS WITH PEOPLE AND AGENTS',
+            title: 'Teammates, agents and review engines on the same change.',
+            text: 'Review a turn, a branch, a commit or a pull request with coding agents that each run on the model, key and machine you pick, a Bot, a teammate and a review engine such as CodeRabbit. Findings are verified, and the fixes you approve go back to the session that can make them.',
+            points: [
+                'Teammates leave line comments and a verdict in Happier, next to the agents’ findings',
+                'Add a double-check step that verifies the first reviewers’ findings',
+                'Round two shows what was fixed, what is still there and what is new',
+            ],
+            fact: 'Reviewers read the changes without editing them, and report back in one place.',
+            link: { href: '/features/reviews', label: 'How Reviews work' },
+            palette: 'daybreak',
+            disc: '0.5,0.12,1.15',
+            // Phones end the list at CodeRabbit (mcrop), so the words and the list share one screen.
+            pic: {
+                lab: 'reviews/start-sheet',
+                size: [2880, 3640],
+                crop: [840, 970, 1180, 1240],
+                mcrop: [840, 970, 1180, 1110],
+                alt: 'Who reviews: Claude and Codex in new sessions with their own model and key, an existing session, the Release desk Bot, teammate Ari Novak and the CodeRabbit review engine',
+            },
+            cap: 'Pick reviewers from sessions, Bots, people and engines in one list.',
+        },
+        {
+            id: 'showcase-databases',
+            eyebrow: 'DATA ACCESS',
+            title: 'Decide who can change each database, and how far agents may go.',
+            text: 'Turn on editing for an Environment, pick the people, Groups or Teams who may change data, and set agents to None, Read, or Read and write. Everyone else who can open the Environment reads only.',
+            points: [
+                'Agent writes ask first, with the exact SQL on the approval card',
+                'Reads run through a read-only database role; credentials never reach a transcript',
+                'Rows and SQL travel end to end encrypted from the machine to your device',
+            ],
+            fact: 'Parameter values are never stored on the server, not even in approval history.',
+            palette: 'glacier',
+            disc: '0.26,0.66,0.84',
+            // The cut 75 capture shows one database's access popover: Can edit, the review note and the agents' level.
+            pic: {
+                lab: 'databases/dbAccess-sheet',
+                size: [2880, 1880],
+                crop: [170, 192, 790, 368],
+                alt: 'Access to the capture database: you can edit rows, every change is reviewed before it is applied, and agents are set to Read and write, asking first',
+            },
+            cap: 'Edit access and how far agents may go, for one database.',
+        },
+    ],
+};
+
+type Layer = Mark & { name: string; who: string; sets: ReadonlyArray<string> };
 
 /** Who decides what: each layer has one owner, from the device up to a single action. */
 const LAYERS: ReadonlyArray<Layer> = [
@@ -294,21 +413,18 @@ const LAYERS: ReadonlyArray<Layer> = [
         icon: 'homes',
         name: 'Home',
         who: 'Home owner and admins',
-        href: '/features/self-hosting',
         sets: ['Sign-in providers', 'Who may join', 'Who may create Teams', 'Encryption policy', 'Retention', 'Features on or off'],
     },
     {
         icon: 'team',
         name: 'Team',
         who: 'Team owners and admins',
-        href: '/features/teams',
         sets: ['Roles and Groups', 'Directory sync', 'Default sharing', 'Sharing outside the Team', 'Shared credentials and limits'],
     },
     {
         icon: 'machines',
         name: 'Machine',
         who: 'Its owner',
-        href: '/features/machines',
         sets: ['Who may use it, and at which role', 'Sandbox presets', 'Capacity and lifetime'],
     },
     {
@@ -321,48 +437,22 @@ const LAYERS: ReadonlyArray<Layer> = [
         icon: 'check',
         name: 'Action',
         who: 'The approval policy',
-        href: '/features/actions',
         sets: ['Off', 'Ask first', 'Allowed', 'Per agent, automation, voice and CLI', 'Per machine'],
     },
 ];
 
-/** #governance controls: approvals, data access, sharing defaults and retention beside the account, device and token
- *  controls; each links to where it is explained. */
-const CONTROLS = [
-    {
-        icon: 'check',
-        title: 'Production asks first, staging moves on',
-        text: 'Every action works from the app, agents, automations, voice, the CLI and MCP. Set each to Off, Ask first or Allowed per machine, and approve from desktop, browser or phone.',
-        href: '/features/actions',
-    },
-    {
-        icon: 'database',
-        title: 'Data access per database',
-        text: 'Choose who may change data in each Environment and set agents to None, Read, or Read and write. Everyone else reads only, and agent writes ask first with the exact SQL.',
-        href: '/features/databases',
-    },
-    {
-        icon: 'team',
-        title: 'Team sharing defaults',
-        text: 'Set whether sessions start private, shared or always shared, who may share outside the Team and who sees Reviews. Archive a Team to stop its access and keep its history.',
-        href: '/features/teams',
-    },
+/** Account, device and token controls the audit found missing from this page; each links to where it is explained. */
+const PROTECTIONS = [
     {
         icon: 'clock',
-        title: 'Retention with a dry run',
-        text: 'Set how long the Home keeps inactive sessions, usage records, automation runs and audit history, and count what each rule would delete before it runs.',
-        href: '/features/self-hosting',
-    },
-    {
-        icon: 'file',
         title: 'Administration activity',
         text: 'The Home records each policy, sign-in and account change with who made it, and never the secret values.',
         href: '/features/self-hosting',
     },
     {
         icon: 'devices',
-        title: 'Device sign-ins &amp; offboarding',
-        text: 'See every device and terminal signed in to an account and sign them out, with its API tokens if you choose. Suspend an account, and directory sync removes people from Teams.',
+        title: 'Device sign-ins',
+        text: 'See every device and terminal signed in to an account and sign them out. Signing out everywhere can also revoke its API tokens.',
         href: '/security',
     },
     {
@@ -383,24 +473,27 @@ const CONTROLS = [
         text: 'Saved secrets and Team credentials show who used a value and who revealed it, as separate events.',
         href: '/features/secrets',
     },
+    {
+        icon: 'team',
+        title: 'Offboarding',
+        text: 'Suspend an account and sign it out everywhere. Directory sync removes people from Teams, and their next brokered request is refused.',
+        href: '/features/teams',
+    },
 ];
 
-/** #governance deep dives, after the map and the controls: how people sign in (with the directory), and how model keys are
- *  shared without handing them out. */
-const GOV_SPOTS = {
-    id: 'governance-spots',
-    label: 'Sign-in and model credentials',
+const SECURITY_SPOTS = {
+    id: 'security-controls',
+    label: 'Sign-in, sharing and retention',
     items: [
         {
-            id: 'sign-in',
-            eyebrow: 'SIGN-IN & DIRECTORY',
-            title: 'Sign in the way your company does.',
-            text: 'Connect OIDC (Okta, Entra ID, Auth0, Keycloak), WorkOS SSO including SAML through WorkOS, GitHub sign-in with organisation rules, or certificates your proxy verifies with mTLS, and test sign-in safely before changing access. Directory groups such as Release Engineering map to Happier Groups through WorkOS Directory Sync or GitHub organisations.',
+            id: 'sign-in-providers',
+            eyebrow: 'SIGN-IN PROVIDERS',
+            title: 'Choose how people sign in, and what Teams may connect.',
+            text: 'Connect your company identity provider: OIDC (Okta, Entra ID, Auth0, Keycloak), WorkOS SSO including SAML through WorkOS, GitHub sign-in with organisation rules, or certificates your proxy verifies with mTLS. Test sign-in safely before changing access.',
             points: [
                 'Require membership of any or all GitHub organisations, checked again on the interval you set',
-                'Owner and Admin roles are granted by Team owners, never minted by the directory',
-                'Decide whether Teams may use the Home’s providers; providers set by your deployment show as read-only',
-                'Invite by link or email, or admit people from your directory',
+                'Decide whether Teams may use the Home’s providers',
+                'Providers set by your deployment show as read-only',
             ],
             link: { href: IDENTITY_DOCS_HREF, label: 'Enterprise identity guide' },
             palette: 'indigo',
@@ -416,27 +509,66 @@ const GOV_SPOTS = {
             cap: 'GitHub, WorkOS and company sign-in for one Home.',
         },
         {
-            id: 'credentials',
-            eyebrow: 'BROKERED MODEL CREDENTIALS',
-            title: 'Share models, not keys.',
-            text: 'Share a connected account (Anthropic, OpenAI, Google, OpenRouter or your own gateway) with a Team, a Group or chosen people through Happier’s broker: they run models with it while the key stays on the machine that holds it. When someone truly needs a value, give it as a saved secret, encrypted end to end.',
+            id: 'directory-sync',
+            eyebrow: 'DIRECTORY SYNC & AUDIT',
+            title: 'Groups come from your directory. Changes are on record.',
+            text: 'Map directory groups such as Release Engineering to Happier Groups through WorkOS Directory Sync or GitHub organisations. Inspect Home Activity for sign-outs, role changes and policy updates.',
             points: [
-                'Limits per credential, member, Group or person, on requests, tokens or cost',
-                'Request policy narrows models, request formats and reasoning effort',
-                'Remove someone and their next brokered request stops',
+                'Owner and Admin roles are granted by Team owners, never minted by the directory',
                 'Track shared-credential use by person, model or session',
             ],
-            fact: 'Brokered by default. Giving someone the value directly is a separate choice, and the share sheet says so.',
-            link: { href: '/features/teams#keys', label: 'How key sharing works' },
-            palette: 'indigo',
-            disc: '0.24,0.32,0.82',
+            palette: 'glacier',
+            disc: '0.4,0.5,0.9',
             pic: {
-                r11: 'teams/cred-share',
+                r11: 'teams/auth-directory',
                 size: [2880, 1880],
-                crop: [880, 80, 1120, 800],
-                alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine',
+                crop: [1310, 150, 1180, 1610],
+                mcrop: [1310, 1430, 1180, 330],
+                alt: 'Acme directory through WorkOS Directory Sync: the last sync and the next one, the people it provides to the Platform Team, one paused after suspension in Acme, and the engineering directory group mapped to the Engineering Team Group',
             },
-            cap: 'Teammates use the account through your machine; the key never leaves it.',
+            cap: 'People and groups from your directory flow into the Team.',
+        },
+        {
+            id: 'team-policy',
+            eyebrow: 'TEAM POLICY',
+            title: 'Set what a Team shares by default, and what new members see.',
+            text: 'Start sessions private, shared or always shared with the Team, choose who may share outside it, and decide whether new members see earlier sessions or only what is shared after they join.',
+            points: [
+                'Reviews have their own default audience',
+                'Invite by link or email, or admit people from your directory',
+                'Archive a Team to stop its access while keeping members, Groups and history',
+            ],
+            link: { href: '/features/teams', label: 'How Teams and Groups work' },
+            palette: 'daybreak',
+            disc: '0.6,0.24,1',
+            pic: {
+                r11: 'teams/team-settings',
+                size: [2880, 1880],
+                crop: [1320, 850, 1170, 610],
+                alt: 'Team settings for Platform: new sessions start private, anyone may share outside Platform, and new members see sessions from when they join',
+            },
+            cap: 'Sharing defaults for one Team; nothing already shared changes.',
+        },
+        {
+            id: 'retention',
+            eyebrow: 'RETENTION',
+            title: 'See what retention would delete before it runs.',
+            text: 'Set how long the Home keeps inactive sessions, usage records, automation runs and audit history. Dry-run mode counts what each rule would delete, so you can check the numbers first.',
+            points: [
+                'Rules run on timestamps and activity, without decrypting a transcript',
+                'Changes apply from the next clean-up',
+            ],
+            palette: 'glacier',
+            disc: '0.3,0.6,0.9',
+            pic: {
+                r11: 'self-hosting/hcData-D',
+                size: [1440, 940],
+                density: 1,
+                crop: [650, 170, 590, 360],
+                mcrop: [655, 424, 465, 104],
+                alt: 'Data settings: automatic deletion on, a dry run that ran at 10:42 and deleted nothing, and inactive sessions that would be deleted after 90 days: 1,204 of 5,000 examined',
+            },
+            cap: 'A dry run: 1,204 inactive sessions would go, and nothing has been deleted.',
         },
     ],
 };
@@ -448,7 +580,7 @@ const MORE_ITEMS: ReadonlyArray<MoreItem> = [
     { icon: 'factory', title: 'Software factory', body: 'Issues, alerts and tickets become reviewed pull requests, and people decide what merges.', href: '/features/software-factory' },
     { icon: 'workflow', title: 'Workflows & Bots', body: 'Repeatable multi-agent jobs on demand, on a schedule or on an event, with approval steps.', href: '/features/workflows' },
     { icon: 'chat', title: 'Discussions & Channels', body: 'People, Bots and agents in one room, linked to Slack, Discord, Telegram, GitHub and email.', href: '/features/channels' },
-    { icon: 'review', title: 'Reviews', body: 'Agents, Bots, teammates and engines such as CodeRabbit review a turn, branch or pull request; a double-check step verifies findings, and round two shows what was fixed.', href: '/features/reviews' },
+    { icon: 'lock', title: 'Actions & approvals', body: 'Every action works from the app, the CLI, MCP and automations, under one approval policy.', href: '/features/actions' },
     { icon: 'rocket', title: 'Deployments', body: 'From repository to production with previews, on servers and platforms you choose.', href: '/features/deployments' },
     { icon: 'server', title: 'Servers', body: 'Provision, harden, watch and update your own servers, with every change shown first.', href: '/features/servers' },
     { icon: 'database', title: 'Databases', body: 'Browse, tune and back up databases, with editing and agent access set per Environment.', href: '/features/databases' },
@@ -476,7 +608,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'How does end-to-end encryption work with retention and compliance policies?',
         a: [
             'Fresh Happier servers default to end-to-end encrypted storage only: transcripts and session payloads are encrypted on client devices before upload, and plaintext writes are rejected. The people and machines you give a session to can read it, because that is how they work on it.',
-            'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. A dry run counts what each rule would delete first, and changes apply from the next clean-up. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy; on a plaintext session the server can read the transcript.',
+            'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy; on a plaintext session the server can read the transcript.',
         ],
     },
     {
@@ -512,13 +644,6 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         a: [
             'Yes. The Home’s Activity view lists administration events (policy, settings, sign-in providers and account changes) with who made each one, and never includes secret values. Team credentials and saved secrets keep their own activity, showing who used a value and who revealed it, and Database Workbench records each write.',
             'Audit records follow the Home’s retention rules, which you can preview with a dry run before anything is deleted.',
-        ],
-    },
-    {
-        q: 'How far can agents go in our databases?',
-        a: [
-            'Turn on editing for an Environment and pick the people, Groups or Teams who may change data; everyone else who can open it reads only. Agents are set to None, Read, or Read and write, and every agent write asks first with the exact SQL on the approval card.',
-            'Reads run through a read-only database role, and credentials never reach a transcript. Rows and SQL travel end to end encrypted from the machine to your device, and parameter values are never stored on the server, not even in approval history.',
         ],
     },
     {
@@ -565,8 +690,8 @@ const ENTERPRISE_PAGE_CSS = `
     color: var(--fg-3);
   }
   .ent-foot > span { max-width: 72ch; text-wrap: pretty; }
-  /* #why: the band's label sits as a quiet eyebrow over the six outcomes. */
-  .ed .ent-why__h { margin-bottom: clamp(18px, 2vw, 24px); }
+  /* #workspace: the role cards fill the tab stage at the width the recreations were drawn for. */
+  .ent-role .aui-feed { flex: none; }
   /* #together: the Teams page's shared-session demo, then the four things a teammate can do. */
   .ent-tog { margin-bottom: clamp(28px, 3vw, 44px); }
   .ent-tog-pts + .ent-foot { margin-top: clamp(26px, 2.8vw, 36px); }
@@ -817,11 +942,7 @@ const ENTERPRISE_PAGE_CSS = `
     line-height: 1.45;
     color: var(--fg-3);
   }
-  .ent-controls { margin-top: clamp(36px, 4vw, 56px); }
-  /* A layer's name links to the page that explains it. */
-  .ent-layers__who a { color: inherit; text-decoration: none; }
-  .ent-layers__who a .arrow { color: var(--fg-3); transition: color .2s; }
-  .ent-layers__who a:hover .arrow, .ent-layers__who a:focus-visible .arrow { color: var(--sun-ink); }
+  .ent-protect { margin-top: clamp(36px, 4vw, 56px); }
 
   .ent-cta-box {
     padding: clamp(40px, 5vw, 68px) clamp(24px, 4vw, 56px);
@@ -904,9 +1025,10 @@ export function R11EnterprisePage() {
                                 <span className="soft">Hosted by us or by you.</span>
                             </h1>
                             <p className="ed-hero__lede">
-                                Engineers, designers, marketers and operators work beside their agents on the same
-                                projects. Share sessions and machines, sign in with your identity provider and keep every
-                                conversation end-to-end encrypted.
+                                Engineers, designers, marketers and operators work alongside their agents across code,
+                                design, marketing and deployments. Share sessions and machines with your team, sign in with
+                                your identity provider, broker model keys, and keep conversations end-to-end encrypted, on
+                                Happier Cloud or your own servers.
                             </p>
                             <div className="ed-acts">
                                 <a className="btn btn--solid" href={CLOUD_HREF}>
@@ -922,20 +1044,11 @@ export function R11EnterprisePage() {
                     </div>
                 </header>
 
-                <section className="ed-sec ed-sec--benefits" id="why" aria-labelledby="why-h">
-                    <div className="wrap">
-                        <h2 className="ed-eyebrow ent-why__h" id="why-h" data-quiet="">
-                            Why teams pick Happier
-                        </h2>
-                        <div dangerouslySetInnerHTML={{ __html: extrasListHTML(WHY) }} />
-                    </div>
-                </section>
-
                 <section className="ed-sec" id="workspace" aria-labelledby="workspace-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">ONE WORKSPACE</p>
-                            <h2 id="workspace-h">The whole team, beside the code.</h2>
+                            <h2 id="workspace-h">Coding at the core. The whole team in the loop.</h2>
                             <p className="ed-lede">
                                 Teams stop losing context between chat threads, design links and deploy logs. Keep the tools
                                 you already rely on, and turn off any built-in plugin your team does not use.
@@ -958,7 +1071,7 @@ export function R11EnterprisePage() {
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">LIVE SESSIONS, SHARED</p>
-                            <h2 id="together-h">Together, not over screenshots.</h2>
+                            <h2 id="together-h">Work on it together. Not over screenshots.</h2>
                             <p className="ed-lede">
                                 See what teammates are already building, join a running session at the permission level you
                                 grant, and keep decisions beside the work.
@@ -978,38 +1091,17 @@ export function R11EnterprisePage() {
                     </div>
                 </section>
 
-                <section className="ed-sec" id="compute" aria-labelledby="compute-h">
+                <section className="ed-sec ed-sec--extras" id="pillars" aria-labelledby="pillars-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">COMPUTE WITHOUT LOCK-IN</p>
-                            <h2 id="compute-h">Any agent, on any machine.</h2>
+                            <p className="ed-eyebrow">WHAT YOUR IT TEAM GETS</p>
+                            <h2 id="pillars-h">One governed workspace for every agent, machine, and team.</h2>
                             <p className="ed-lede">
-                                Give every member an isolated sandbox on a team server or in the cloud without handing out a
-                                cloud token, and keep developer laptops in the mix. Pick a computer to see what runs there.
+                                Designed for security-conscious engineering organisations scaling from ten developers to
+                                hundreds, without forcing everyone onto a single vendor cloud.
                             </p>
                         </div>
-                        <div className="ent-topo" data-quiet="" dangerouslySetInnerHTML={{ __html: COMPUTE_MAP_HTML }} />
-                        <div className="ent-ways" data-quiet="">
-                            {WAYS.map((way) => (
-                                <article key={way.id} id={way.id} className="ent-way ed-glass">
-                                    <WayFigure way={way} />
-                                    <h3>{way.title}</h3>
-                                    <p>{way.text}</p>
-                                    <a className="ed-quiet" href={way.href}>
-                                        {way.label} <span className="arrow" aria-hidden="true">→</span>
-                                    </a>
-                                </article>
-                            ))}
-                        </div>
-                        <p className="ent-foot" data-quiet="">
-                            <span>
-                                Claude Code, Codex, OpenCode, Cursor, Antigravity and any ACP agent keep the same session,
-                                transcript and permission model in a cloud sandbox, a VPC server or a laptop.
-                            </span>
-                            <a className="ed-quiet" href="/agents">
-                                See every agent <span className="arrow" aria-hidden="true">→</span>
-                            </a>
-                        </p>
+                        <div dangerouslySetInnerHTML={{ __html: extrasListHTML(CAPABILITIES) }} />
                     </div>
                 </section>
 
@@ -1018,6 +1110,10 @@ export function R11EnterprisePage() {
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">ENCRYPTION &amp; HOSTING</p>
                             <h2 id="hosting-h">End-to-end encrypted, post‑quantum by default.</h2>
+                            <p className="ed-lede">
+                                Every session is encrypted on your devices with post-quantum cryptography, wherever the Home
+                                runs. Home admins manage membership and policy without session keys.
+                            </p>
                         </div>
                         <figure className="ent-keys" data-quiet="">
                             <ol className="ent-keys__path ed-glass" aria-label="Who can read a shared session">
@@ -1051,15 +1147,43 @@ export function R11EnterprisePage() {
                     </div>
                 </section>
 
-                <section className="ed-sec" id="governance" aria-labelledby="governance-h">
+                <section className="ed-sec" id="compute" aria-labelledby="compute-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">GOVERNANCE</p>
-                            <h2 id="governance-h">Every layer has an owner.</h2>
+                            <p className="ed-eyebrow">DEPLOYMENT &amp; COMPUTE</p>
+                            <h2 id="compute-h">Run on shared sandboxes, your own servers or developer laptops.</h2>
                             <p className="ed-lede">
-                                For organisations growing from ten developers to hundreds, without one vendor cloud. The
-                                Home owner decides who gets in and what is kept, Team admins what is shared, your MDM what
-                                each desktop runs, and approvals guard each action.
+                                Give every member an isolated sandbox on a team server or in the cloud without handing out a
+                                cloud token, keep developer laptops in the mix, and host the Home yourself when you need to.
+                                Pick a computer to see what runs there.
+                            </p>
+                        </div>
+                        <div className="ent-topo" data-quiet="" dangerouslySetInnerHTML={{ __html: COMPUTE_MAP_HTML }} />
+                        <div className="ent-ways" data-quiet="">
+                            {WAYS.map((way) => (
+                                <article key={way.id} id={way.id} className="ent-way ed-glass">
+                                    <WayFigure way={way} />
+                                    <h3>{way.title}</h3>
+                                    <p>{way.text}</p>
+                                    <a className="ed-quiet" href={way.href}>
+                                        {way.label} <span className="arrow" aria-hidden="true">→</span>
+                                    </a>
+                                </article>
+                            ))}
+                        </div>
+                    </div>
+                </section>
+
+                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(SHOWCASE, PAGE) }} />
+
+                <section className="ed-sec" id="security" aria-labelledby="security-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <p className="ed-eyebrow">SECURITY &amp; ADMINISTRATION</p>
+                            <h2 id="security-h">Every layer has an owner, and changes are on record.</h2>
+                            <p className="ed-lede">
+                                The Home owner decides who gets in and what is kept, Team admins decide what is shared,
+                                your MDM decides what each desktop may run, and approvals guard each action.
                             </p>
                         </div>
                         <figure className="ent-layers-fig" data-quiet="">
@@ -1068,15 +1192,7 @@ export function R11EnterprisePage() {
                                     <li key={layer.name}>
                                         <p className="ent-layers__who">
                                             <canvas data-dot-icon={layer.icon} data-size={24} aria-hidden="true" />
-                                            <b>
-                                                {layer.href ? (
-                                                    <a href={layer.href}>
-                                                        {layer.name} <span className="arrow" aria-hidden="true">→</span>
-                                                    </a>
-                                                ) : (
-                                                    layer.name
-                                                )}
-                                            </b>
+                                            <b>{layer.name}</b>
                                             <small>{layer.who}</small>
                                         </p>
                                         <ul className="ent-layers__sets">
@@ -1088,27 +1204,23 @@ export function R11EnterprisePage() {
                                 ))}
                             </ul>
                             <figcaption className="ent-layers-foot">
-                                <span>
-                                    Each layer is set by its owner, and every change to Home settings is recorded in
-                                    Activity. A feature turned off for the Home is hidden in every app instead of failing
-                                    mid-run.
-                                </span>
+                                <span>Each layer is set by its owner, and every change to Home settings is recorded in Activity.</span>
                                 <a className="ed-quiet" href="/security">
                                     How the encryption works <span className="arrow" aria-hidden="true">→</span>
                                 </a>
                             </figcaption>
                         </figure>
-                        <div className="ent-controls" dangerouslySetInnerHTML={{ __html: extrasListHTML(CONTROLS) }} />
+                        <div className="ent-protect" dangerouslySetInnerHTML={{ __html: extrasListHTML(PROTECTIONS) }} />
                     </div>
                 </section>
 
-                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(GOV_SPOTS, PAGE) }} />
+                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(SECURITY_SPOTS, PAGE) }} />
 
                 <section className="ed-sec" id="more" aria-labelledby="more-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">EVERYTHING ELSE YOUR TEAMS GET</p>
-                            <h2 id="more-h">From first issue to production.</h2>
+                            <h2 id="more-h">From the first issue to production, in one workspace.</h2>
                             <p className="ed-lede">
                                 The same Teams, approvals and encryption cover the rest of the product, so engineers do not
                                 juggle separate tools for reviews, automation, servers and data.

@@ -12,7 +12,6 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { icon as aIcon } from '../engines/aui.js';
-import { reserveHTML } from '../engines/reserve.js';
 
 const BROWSE_GRID = { r11: 'databases/browse-grid', size: [2880, 1880] };
 const BROWSE_PHONE = { r11: 'databases/browse-phone', size: [780, 1688] };
@@ -45,15 +44,15 @@ const topology = {
   title: 'Private by default, from a local worktree to production servers',
   note: 'Five steps from deployment to nightly verified backups and Restore Drills.',
   disc: '0.32,0.92,1.28',
-  narrow: { w: 360, h: 420 },
+  narrow: { w: 360, h: 520 },
   actors: {
-    you: { fig: 'person:you@happier', size: 54, sizeN: 34, at: [86, 150], atN: [52, 70], label: 'Workbench', labelN: 'You', sub: 'desktop · rail · phone', subN: 'Encrypted' },
-    agent: { fig: 'mark:antigravity', size: 48, sizeN: 32, at: [86, 440], atN: [52, 183], label: 'Coding agents', labelN: 'Agents', sub: 'Claude · Codex · Antigravity', subN: 'Read / Ask' },
-    priv: { fig: 'icon:lock', size: 48, sizeN: 32, at: [340, 295], atN: [180, 128], label: 'Private path', labelN: 'Private', sub: 'Tailscale · Iroh', subN: 'no public port' },
-    app: { fig: 'icon:apps', size: 46, sizeN: 30, at: [610, 110], atN: [308, 70], label: 'Hosted services', labelN: 'Apps', sub: 'DATABASE_URL · DIRECT_URL', subN: 'Secret refs', from: 1 },
-    db: { fig: 'icon:database', size: 50, sizeN: 32, at: [610, 315], atN: [180, 248], label: 'Postgres 17 + PgBouncer', labelN: 'Postgres 17', sub: 'internal-only · volume', subN: 'PgBouncer' },
-    backup: { fig: 'icon:clock', size: 44, sizeN: 30, at: [870, 200], atN: [68, 336], label: 'restic', labelN: 'restic', sub: 'R2 · SFTP · Machine', subN: 'encrypted', from: 4 },
-    drill: { fig: 'icon:check', size: 44, sizeN: 30, at: [870, 425], atN: [292, 336], label: 'Restore Drill', labelN: 'Drill Env', sub: 'isolated Environment', subN: 'verified', from: 4 },
+    you: { fig: 'person:you@happier', size: 54, sizeN: 34, at: [86, 150], atN: [52, 90], label: 'Workbench', labelN: 'You', sub: 'desktop · rail · phone', subN: 'Encrypted' },
+    agent: { fig: 'mark:antigravity', size: 48, sizeN: 32, at: [86, 440], atN: [52, 235], label: 'Coding agents', labelN: 'Agents', sub: 'Claude · Codex · Antigravity', subN: 'Read / Ask' },
+    priv: { fig: 'icon:lock', size: 48, sizeN: 32, at: [340, 295], atN: [180, 165], label: 'Private path', labelN: 'Private', sub: 'Tailscale · Iroh', subN: 'no public port' },
+    app: { fig: 'icon:apps', size: 46, sizeN: 30, at: [610, 110], atN: [308, 90], label: 'Hosted services', labelN: 'Apps', sub: 'DATABASE_URL · DIRECT_URL', subN: 'Secret refs', from: 1 },
+    db: { fig: 'icon:database', size: 50, sizeN: 32, at: [610, 315], atN: [180, 295], label: 'Postgres 17 + PgBouncer', labelN: 'Postgres 17', sub: 'internal-only · volume', subN: 'PgBouncer' },
+    backup: { fig: 'icon:clock', size: 44, sizeN: 30, at: [870, 200], atN: [68, 420], label: 'restic', labelN: 'restic', sub: 'R2 · SFTP · Machine', subN: 'encrypted', from: 4 },
+    drill: { fig: 'icon:check', size: 44, sizeN: 30, at: [870, 425], atN: [292, 420], label: 'Restore Drill', labelN: 'Drill Env', sub: 'isolated Environment', subN: 'verified', from: 4 },
   },
   links: {
     lyp: { a: 'you', b: 'priv', bend: 0.06, bendN: 0 },
@@ -67,7 +66,7 @@ const topology = {
   steps: [
     {
       id: 'deploy-pg',
-      label: 'Deploy',
+      label: 'Deploy Postgres',
       icon: 'database',
       title: 'Deploy Postgres + PgBouncer',
       say: 'Spin up PostgreSQL 17 with persistent volumes, auto-generated 32-byte Saved Secrets, and optional PgBouncer transaction pooling, internal-only by default.',
@@ -87,10 +86,10 @@ const topology = {
     },
     {
       id: 'connect-services',
-      label: 'Connect',
+      label: 'Connect apps',
       icon: 'key',
       title: 'Connect to hosted services',
-      say: 'Connect to an app injects pooled DATABASE_URL and migration-safe DIRECT_URL as Saved Secret references: no plaintext password in Compose.',
+      say: 'Click Connect to an app to inject pooled DATABASE_URL and migration-safe DIRECT_URL via Saved Secret references, zero plaintext credentials in Compose or transcripts.',
       focus: ['you', 'priv', 'app', 'db'],
       flows: [
         { link: 'lyp', dir: 1, kind: 'talk', at: 0.2, label: 'Connect to app' },
@@ -106,10 +105,10 @@ const topology = {
     },
     {
       id: 'internal-net',
-      label: 'Private',
+      label: 'Private network',
       icon: 'lock',
       title: 'Internal networking between servers',
-      say: 'Reach a database on another Linux server over a joined Tailscale network, locked to the private IP, or over Happier’s built-in Iroh forwarding. No public DB port.',
+      say: 'Reach a database on another Linux server over a joined Tailscale private network, locked to the private IP or Happier’s built-in Iroh forwarding, never opening a public DB port.',
       focus: ['priv', 'app', 'db'],
       flows: [
         { link: 'lpa', dir: -1, kind: 'probe', at: 0.3, label: 'private only' },
@@ -125,10 +124,10 @@ const topology = {
     },
     {
       id: 'workbench-guardrails',
-      label: 'Agents',
+      label: 'Workbench & agents',
       icon: 'review',
       title: 'Workbench & agent guardrails',
-      say: 'Open tables and run EXPLAIN ANALYZE. Agents set to Read inspect schemas and Stats and get a typed refusal for writes; with Read and write, SQL changes wait for your approval.',
+      say: 'Open tables, run EXPLAIN ANALYZE, and set deployed databases to Agent Read: Claude Code, Codex or Antigravity inspect schemas and Stats, and any write gets a typed refusal. With Read and write (asks first), SQL changes wait for your approval, exact SQL shown.',
       focus: ['you', 'agent', 'priv', 'db'],
       flows: [
         { link: 'lap', dir: 1, kind: 'talk', at: 0.2, label: 'EXPLAIN ANALYZE' },
@@ -146,7 +145,7 @@ const topology = {
     },
     {
       id: 'nightly-backups',
-      label: 'Backups',
+      label: 'Backups & Drills',
       icon: 'clock',
       title: 'Nightly backups & Restore Drills',
       say: 'Stream encrypted restic backups to R2, SFTP, or another Machine, verify manifests, and run scheduled Restore Drills in an isolated Environment.',
@@ -249,29 +248,6 @@ const dbaView = (env, asker) => {
 };
 const DBA_FIRST = dbaView('prod', 'claude');
 const dbaOpFirst = (id) => DBA_FIRST.ops.find((o) => o.id === id);
-/* Every database × asker the reader can pick. The summary, each operation's reason and its result chip keep the height and
-   width of their longest state (engines/reserve.js), and the access sheet draws all three databases in one grid cell with
-   only the chosen one visible, so choosing a database or an asker never moves the page. */
-const DBA_ALL = Object.keys(DB_ENVS).flatMap((env) => DB_ASKERS.map((a) => dbaView(env, a.id)));
-const DBA_LABELS = [...new Set(DBA_ALL.flatMap((v) => v.ops.map((o) => o.label)))];
-const dbaInert = (html) => html.replaceAll('<button type="button"', '<button type="button" tabindex="-1" aria-disabled="true"');
-const dbaSheetHTML = (env) => {
-  const v = dbaView(env, 'claude');
-  return `<div class="dba__state" data-env-state="${env}"${env === 'prod' ? ' data-on' : ''}>
-      <div class="dba__h">${dotIcon('database', 28)}<span><b>Access to ${esc(v.e.db)}</b><small>${esc(v.e.engine)}</small></span></div>
-      <section class="dba__sec">
-        <h4>Who can edit database rows</h4>
-        ${v.runner ? '<p class="dba__note">Whoever runs this worktree can edit its database. Nobody else can reach it.</p>' : `<div class="ed-seg dba__modes" aria-label="Who can edit">${dbaInert(v.modes)}</div>`}
-        ${v.e.mode === 'chosen' ? `<ul class="ed-rail dba__people">${v.people}</ul>` : ''}
-      </section>
-      <section class="dba__sec">
-        <h4>Agents</h4>
-        <p class="dba__sub">For every agent working in a session you can see, on any machine. An agent never does more than the person it works for.</p>
-        <div class="ed-seg dba__modes" aria-label="Agents">${dbaInert(v.agents)}</div>
-        ${v.e.agents === 'write' ? `<div class="dba__row"><span>Agent changes</span><div class="ed-seg">${dbaInert(v.changes)}</div></div>` : ''}
-      </section>
-    </div>`;
-};
 
 const simHTML = `<div class="dba" data-dba>
   <div class="dba__bar">
@@ -279,14 +255,27 @@ const simHTML = `<div class="dba" data-dba>
     <p class="dba__hint">Your Home checks these rules on every request, for people, agents and Bots alike.</p>
   </div>
   <div class="dba__grid ed-sheet">
-    <div class="dba__sheet ed-glass">${Object.keys(DB_ENVS).map(dbaSheetHTML).join('')}
+    <div class="dba__sheet ed-glass" aria-live="polite">
+      <div class="dba__h">${dotIcon('database', 28)}<span><b>Access to <span data-dba-db>${esc(DBA_FIRST.e.db)}</span></b><small data-dba-engine>${esc(DBA_FIRST.e.engine)}</small></span></div>
+      <section class="dba__sec" data-dba-editsec>
+        <h4>Who can edit database rows</h4>
+        <div class="ed-seg dba__modes" aria-label="Who can edit" data-dba-modes${DBA_FIRST.runner ? ' hidden' : ''}>${DBA_FIRST.modes}</div>
+        <ul class="ed-rail dba__people" data-dba-people${DBA_FIRST.e.mode !== 'chosen' ? ' hidden' : ''}>${DBA_FIRST.people}</ul>
+        <p class="dba__note" data-dba-runner${DBA_FIRST.runner ? '' : ' hidden'}>Whoever runs this worktree can edit its database. Nobody else can reach it.</p>
+      </section>
+      <section class="dba__sec">
+        <h4>Agents</h4>
+        <p class="dba__sub">For every agent working in a session you can see, on any machine. An agent never does more than the person it works for.</p>
+        <div class="ed-seg dba__modes" aria-label="Agents" data-dba-agents>${DBA_FIRST.agents}</div>
+        <div class="dba__row" data-dba-changes${DBA_FIRST.e.agents !== 'write' ? ' hidden' : ''}><span>Agent changes</span><div class="ed-seg" data-dba-changeseg>${DBA_FIRST.changes}</div></div>
+      </section>
     </div>
     <div class="dba__out">
       <p class="dba__k">Who is asking</p>
       <div class="dba__askers" role="radiogroup" aria-label="Who is asking">${DB_ASKERS.map((a, i) => `<button type="button" role="radio" class="dba__asker" data-asker="${a.id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${a.mark ? `<canvas data-mark="${a.mark}" data-size="22" aria-hidden="true"></canvas>` : `<i class="dba__av">${a.label[0]}</i>`}<span><b>${esc(a.label)}</b><small>${esc(a.sub)}</small></span></button>`).join('')}</div>
-      <p class="dba__sum ed-reserve"><span data-dba-sum aria-live="polite">${esc(DBA_FIRST.sum)}</span>${reserveHTML(DBA_ALL.map((v) => esc(v.sum)))}</p>
+      <p class="dba__sum" data-dba-sum aria-live="polite">${esc(DBA_FIRST.sum)}</p>
       <ul class="dba__list">${DB_OPS.map((o) => `
-        <li class="dba__op" data-op="${o.id}">${dotIcon(o.icon, 24)}<div class="dba__txt"><b>${esc(o.title)}</b><p class="ed-reserve"><span data-why>${esc(dbaOpFirst(o.id).why)}</span>${reserveHTML(DBA_ALL.map((v) => esc(v.ops.find((x) => x.id === o.id).why)))}</p></div><span class="${dbaOpFirst(o.id).chip}" data-badge><i aria-hidden="true"></i><span class="ed-reserve"><span data-badge-label>${esc(dbaOpFirst(o.id).label)}</span>${reserveHTML(DBA_LABELS.map(esc))}</span></span></li>`).join('')}
+        <li class="dba__op" data-op="${o.id}">${dotIcon(o.icon, 24)}<div class="dba__txt"><b>${esc(o.title)}</b><p data-why>${esc(dbaOpFirst(o.id).why)}</p></div><span class="${dbaOpFirst(o.id).chip}" data-badge><i aria-hidden="true"></i><span>${esc(dbaOpFirst(o.id).label)}</span></span></li>`).join('')}
       </ul>
     </div>
   </div>
@@ -313,13 +302,23 @@ function mountAccessSim(sec) {
     const v = dbaView(env, asker);
     radio(envBtns, 'env', env);
     radio(askBtns, 'asker', asker);
-    el.querySelectorAll('[data-env-state]').forEach((st) => st.toggleAttribute('data-on', st.dataset.envState === env));
+    el.querySelector('[data-dba-db]').textContent = v.e.db;
+    el.querySelector('[data-dba-engine]').textContent = v.e.engine;
+    el.querySelector('[data-dba-modes]').hidden = v.runner;
+    el.querySelector('[data-dba-runner]').hidden = !v.runner;
+    el.querySelector('[data-dba-modes]').innerHTML = v.modes;
+    el.querySelector('[data-dba-people]').hidden = v.e.mode !== 'chosen';
+    el.querySelector('[data-dba-people]').innerHTML = v.people;
+    el.querySelector('[data-dba-agents]').innerHTML = v.agents;
+    el.querySelector('[data-dba-changes]').hidden = v.e.agents !== 'write';
+    el.querySelector('[data-dba-changeseg]').innerHTML = v.changes;
+    el.querySelectorAll('.dba__sheet button').forEach((b) => { b.tabIndex = -1; b.setAttribute('aria-disabled', 'true'); });
 
     el.querySelectorAll('[data-op]').forEach((row) => {
       const o = v.ops.find((x) => x.id === row.dataset.op);
       const badge = row.querySelector('[data-badge]');
       badge.className = o.chip;
-      badge.querySelector('[data-badge-label]').textContent = o.label;
+      badge.lastElementChild.textContent = o.label;
       row.querySelector('[data-why]').textContent = o.why;
       if (animate) { row.classList.remove('is-flip'); void row.offsetWidth; row.classList.add('is-flip'); }
     });
@@ -454,11 +453,8 @@ const PLUGINS_CODE = {
 const DV_SQL = (agg) => `<span class="c-sun">SELECT</span> date_trunc('week', created_at),
        ${agg}
 <span class="c-sun">FROM</span> orders <span class="c-sun">WHERE</span> created_at &gt; $1`;
-// The slot's note keeps the height of the longer of its two lines (engines/reserve.js), so a narrow window never grows.
-const DV_NOTES = ['Edited by you · not used by Boards or agents yet', 'An edit creates a new Draft revision'];
-const dvNote = (i) => `<small class="ed-reserve"><span>${DV_NOTES[i]}</span>${reserveHTML(DV_NOTES)}</small>`;
-const DV_DRAFT = `<span class="dbv__rev"><b>Rev 4</b><span class="ed-chip">Draft</span></span>${dvNote(0)}`;
-const DV_NONE = `<span class="dbv__rev dbv__rev--none"><b>No draft</b></span>${dvNote(1)}`;
+const DV_DRAFT = '<span class="dbv__rev"><b>Rev 4</b><span class="ed-chip">Draft</span></span><small>Edited by you · not used by Boards or agents yet</small>';
+const DV_NONE = '<span class="dbv__rev dbv__rev--none"><b>No draft</b></span><small>An edit creates a new Draft revision</small>';
 const dataViewsHTML = `<div class="dbv">
   <div class="dbv__text" data-quiet>
     <ul class="ed-spot__pts">
@@ -627,7 +623,7 @@ export default {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees (Where Happier looked names the dotenv files it checked), deployed Environments and linked Neon, Supabase or Railway databases show up on their own. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
+          text: 'Dev databases from your worktrees (with Where Happier looked showing which dotenv files were checked), deployed Environments, and linked Neon, Supabase or Railway databases show up on their own. Open any .sqlite, .db or .sqlite3 file straight from a worktree’s or Session’s Files list in the read-only SQLite viewer, or ask an Agent to open it. Connect other databases privately from Saved Secrets. Find those connections in the Databases rail and share them with a Team when you choose.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {

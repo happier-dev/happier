@@ -2,22 +2,12 @@ import { useSyncExternalStore } from 'react';
 
 import {
     getAnalyticsStatus,
-    type AnalyticsStatus,
     optIn,
     optOut,
     subscribeAnalyticsStatus,
 } from '../analytics/analytics';
 import { rich } from '../i18n/rich';
 import { useSiteData } from '../i18n/siteData';
-
-const NOTICE_BY_STATUS = {
-    active: { message: 'Anonymous, cookieless analytics.', action: 'Turn off' },
-    'opted-out': { message: 'Anonymous analytics off.', action: 'Turn on' },
-    'browser-refused': { message: 'Analytics off — Global Privacy Control is enabled.', action: null },
-    unavailable: { message: 'Anonymous analytics unavailable.', action: null },
-} satisfies Record<Exclude<AnalyticsStatus, 'loading'>, { message: string; action: string | null }>;
-
-const NOTICE_SLOT = 'col-start-1 row-start-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1';
 
 /**
  * The disclosure and the opt-out, in one footer line.
@@ -36,7 +26,7 @@ const NOTICE_SLOT = 'col-start-1 row-start-1 inline-flex flex-wrap items-center 
  */
 export function AnalyticsNotice() {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
-    const status = useSyncExternalStore<AnalyticsStatus>(
+    const status = useSyncExternalStore(
         subscribeAnalyticsStatus,
         getAnalyticsStatus,
         () => 'loading',
@@ -50,38 +40,37 @@ export function AnalyticsNotice() {
         }
     }
 
-    const notice = status === 'loading' ? null : NOTICE_BY_STATUS[status];
-    const details = rich(PAGE_PROSE.analyticsNotice.p0);
+    if (status === 'loading') return null;
+
+    const optedOut = status === 'opted-out';
+    const canToggle = status === 'active' || optedOut;
 
     return (
-        <span className="inline-grid min-w-0">
-            {Object.entries(NOTICE_BY_STATUS).map(([key, state]) => (
-                <span key={key} aria-hidden="true" className={`${NOTICE_SLOT} invisible`}>
-                    <span>{state.message}</span>
-                    <span>{details}</span>
-                    {state.action ? <span>{state.action}</span> : null}
-                </span>
-            ))}
-            {notice ? (
-                <span className={NOTICE_SLOT}>
-                    <span>{notice.message}</span>
-                    <a
-                        href="https://docs.happier.dev/legal/privacy#website-analytics"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline underline-offset-2 transition-opacity hover:opacity-100"
-                        style={{ opacity: 0.75 }}
-                    >{details}</a>
-                    {notice.action ? (
-                        <button
-                            onClick={toggle}
-                            className="underline underline-offset-2 transition-opacity hover:opacity-100"
-                            style={{ opacity: 0.75 }}
-                        >
-                            {notice.action}
-                        </button>
-                    ) : null}
-                </span>
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+                {optedOut
+                    ? 'Anonymous analytics off.'
+                    : status === 'active'
+                      ? 'Anonymous, cookieless analytics.'
+                      : status === 'browser-refused'
+                        ? 'Analytics off — Global Privacy Control is enabled.'
+                        : 'Anonymous analytics unavailable.'}
+            </span>
+            <a
+                href="https://docs.happier.dev/legal/privacy#website-analytics"
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2 transition-opacity hover:opacity-100"
+                style={{ opacity: 0.75 }}
+            >{rich(PAGE_PROSE.analyticsNotice.p0)}</a>
+            {canToggle ? (
+                <button
+                    onClick={toggle}
+                    className="underline underline-offset-2 transition-opacity hover:opacity-100"
+                    style={{ opacity: 0.75 }}
+                >
+                    {optedOut ? 'Turn on' : 'Turn off'}
+                </button>
             ) : null}
         </span>
     );

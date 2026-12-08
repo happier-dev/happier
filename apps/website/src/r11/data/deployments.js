@@ -5,7 +5,6 @@
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { journeyHTML, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
-import { reserveHTML } from '../engines/reserve.js';
 
 const AUTO_QUESTIONS = { r11: 'deployments/auto-questions', size: [1440, 900] };
 const PLATFORM_ENV = { r11: 'deployments/platform-env', size: [2880, 1880] };
@@ -157,19 +156,17 @@ function railpackGradeHTML() {
   const fixes = RG_FIXES.map((f) => `<li class="dpl-rg__fix" data-rg-fix="${f.id}" data-state="open">
       <div class="dpl-rg__fixrow">
         <i class="dpl-rg__dot" aria-hidden="true"></i>
-        <div class="dpl-rg__fixtxt"><b>${esc(f.title)}</b><span class="ed-reserve"><span data-rg-fixdetail>${esc(f.detail)}</span>${reserveHTML([esc(f.detail), esc(f.working)])}</span></div>
+        <div class="dpl-rg__fixtxt"><b>${esc(f.title)}</b><span data-rg-fixdetail>${esc(f.detail)}</span></div>
         <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-review aria-expanded="false" aria-controls="rg-review-${f.id}">Review fix</button>
       </div>
-    </li>`).join('');
-  // A fix's review opens in place of the list, and "Nothing to fix" takes the list's place once both are fixed: all of
-  // them share one grid cell (deployments.css .dpl-rg__fixstack), so reviewing and fixing never change the panel's height.
-  const reviews = RG_FIXES.map((f) => `<div class="dpl-rg__review" id="rg-review-${f.id}" data-rg-reviewfor="${f.id}" hidden>
+      <div class="dpl-rg__review" id="rg-review-${f.id}" hidden>
         <p><b>${esc(f.review)}</b>${esc(f.reviewBody)}</p>
         <div class="dpl-rg__reviewbtns">
           <button type="button" class="dpl-rg__btn" data-rg-confirm>${esc(f.confirm)}</button>
           <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-cancel>Cancel</button>
         </div>
-      </div>`).join('');
+      </div>
+    </li>`).join('');
   const passed = RG_PASSED.map((p) => `<li><i aria-hidden="true">${rgCheck}</i>${esc(p)}</li>`).join('');
   const bands = RG_BANDS.map((b) => `<li data-band="${b}">${b}</li>`).join('');
   const first = RG_ADDRS[0];
@@ -214,11 +211,8 @@ function railpackGradeHTML() {
       </div>
       <section class="dpl-rg__group" aria-labelledby="rg-fix-h">
         <h4 id="rg-fix-h">To fix</h4>
-        <div class="dpl-rg__fixstack" data-rg-fixstack>
-          <ul class="dpl-rg__fixes" data-rg-fixes>${fixes}</ul>
-          ${reviews}
-          <p class="dpl-rg__done" data-rg-done hidden>Nothing to fix. ${RG_MACHINE} passes every check.</p>
-        </div>
+        <ul class="dpl-rg__fixes" data-rg-fixes>${fixes}</ul>
+        <p class="dpl-rg__done" data-rg-done hidden>Nothing to fix. ${RG_MACHINE} passes every check.</p>
       </section>
       <section class="dpl-rg__group" aria-labelledby="rg-pass-h">
         <h4 id="rg-pass-h">Passed <span class="tnum" data-rg-passcount>${RG_PASSED.length}</span></h4>
@@ -311,7 +305,6 @@ function mountRailpackGrade(sec) {
   const gradeLabel = root.querySelector('[data-rg-gradelabel]');
   const gradeCount = root.querySelector('[data-rg-gradecount]');
   const done = root.querySelector('[data-rg-done]');
-  const fixStack = root.querySelector('[data-rg-fixstack]');
   const passedList = root.querySelector('[data-rg-passed]');
   const passCount = root.querySelector('[data-rg-passcount]');
   const resetBtn = root.querySelector('[data-rg-reset]');
@@ -338,17 +331,17 @@ function mountRailpackGrade(sec) {
   fixRows.forEach((row) => {
     const fix = RG_FIXES.find((f) => f.id === row.dataset.rgFix);
     const reviewBtn = row.querySelector('[data-rg-review]');
-    const review = root.querySelector(`[data-rg-reviewfor="${fix.id}"]`);
+    const review = row.querySelector('.dpl-rg__review');
     const detail = row.querySelector('[data-rg-fixdetail]');
-    const close = () => { review.hidden = true; fixStack.dataset.view = ''; reviewBtn.setAttribute('aria-expanded', 'false'); };
+    const close = () => { review.hidden = true; reviewBtn.setAttribute('aria-expanded', 'false'); };
     reviewBtn.addEventListener('click', () => {
-      review.hidden = false;
-      fixStack.dataset.view = 'review';
-      reviewBtn.setAttribute('aria-expanded', 'true');
-      review.querySelector('[data-rg-confirm]').focus({ preventScroll: true });
+      const open = review.hidden;
+      review.hidden = !open;
+      reviewBtn.setAttribute('aria-expanded', String(open));
+      if (open) review.querySelector('[data-rg-confirm]').focus({ preventScroll: true });
     });
-    review.querySelector('[data-rg-cancel]').addEventListener('click', () => { close(); reviewBtn.focus({ preventScroll: true }); });
-    review.querySelector('[data-rg-confirm]').addEventListener('click', async () => {
+    row.querySelector('[data-rg-cancel]').addEventListener('click', () => { close(); reviewBtn.focus({ preventScroll: true }); });
+    row.querySelector('[data-rg-confirm]').addEventListener('click', async () => {
       close();
       row.dataset.state = 'working';
       reviewBtn.disabled = true;
@@ -480,7 +473,7 @@ export default {
         { icon: 'key', href: '#ops-tabs', title: 'Saved Secrets agents never see', text: 'Bind E2EE secrets to build, runtime, or migration phases; agents see references only, never raw values.' },
         { icon: 'database', href: '#ops-tabs', title: 'Self-hosted & managed databases', text: 'Run Postgres/Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL).' },
         { icon: 'server', href: '#ops-tabs', title: 'Verified PostgreSQL restic backups', text: 'Encrypt and verify backups to R2, B2, Wasabi, Hetzner Object Storage, SFTP, or another Machine.' },
-        { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault', text: 'Back up to a dedicated Backblaze B2 Account prefix with a short-lived access key and a restic password kept on your Machine. Confirm the recovery phrase before the first backup. A lapsed subscription keeps backups read-only for 30 days.' },
+        { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault (0.3 development)', text: 'Back up to a dedicated Backblaze B2 Account prefix with a short-lived access key and a restic password kept on your Machine. Confirm the recovery phrase before the first backup. A lapsed subscription keeps backups read-only for 30 days.' },
         { icon: 'pulse', href: '#ops-tabs', title: 'Built-in Production Telemetry', text: 'Capture traces, logs, metrics, exceptions, and App LLM cost on Linux Docker, routed to PRs & Issues.' },
         { icon: 'file', href: '#ops-tabs', title: 'Prepare with an Agent', text: 'Let Claude Code, Codex, or Antigravity open a PR with your Dockerfile, compose.yaml, and healthcheck.' },
         { icon: 'terminal', href: '#under-the-hood', title: 'Scoped CI & Git triggers', text: 'Generate a GitHub Actions step with a single-Environment API token, or trigger deploys on push.' },
@@ -529,7 +522,7 @@ export default {
           flip: true,
           eyebrow: 'Every target',
           title: 'Ship to your own Linux servers, Vercel, Cloudflare, and Railway from one screen',
-          text: 'No proprietary deploy format and no vendor lock-in. Manage Docker Compose stacks, single images, Vercel apps, Cloudflare Workers &amp; Pages and Railway services on one six-tab Environment screen: Overview, History, Variables, Domains, Permissions and Settings. Supported Git targets—including Vercel, Cloudflare, and Railway—can deploy from your Home even while your laptop sleeps, while own-server Compose deploys run on your chosen Machine. Preview URLs, promotion, backups, and rollback follow what each target supports, and every release keeps its own receipt.',
+          text: 'No proprietary deploy format and no vendor lock-in. Manage Docker Compose stacks, single images, Vercel apps, Cloudflare Workers &amp; Pages, and Railway services through the exact same six-tab Environment screen: Overview, History, Variables, Domains, Permissions, and Settings. Supported Git targets—including Vercel, Cloudflare, and Railway—can deploy from your Home even while your laptop sleeps, while own-server Compose deploys run on your chosen Machine. Preview URLs, promotion, backups, and rollback follow what each target supports, and every release keeps its own receipt.',
           points: [
             '<strong>Immutable deployment receipts</strong>: Every release records commit SHA, image digests, actor, and full build/runtime logs in one auditable History.',
             '<strong>Your plan on Review</strong>: Connected Vercel and Cloudflare accounts show your matching account tier on Review alongside dated manifest plan facts.',
@@ -626,7 +619,7 @@ export default {
           icon: 'database',
           label: 'Databases and backups',
           title: 'Databases with backups you can restore',
-          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
+          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL). Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP, or another Machine. In 0.3 development, Happier Backup Vault adds dedicated B2 storage for an entitled Account, with a Machine-local restic password and recovery phrase. PostgreSQL uses a two-phase restore; MySQL and MariaDB restore into a new private database, and volume backups cover other data.',
           pic: {
             ...DATA_BACKUPS,
             crop: [1330, 250, 1410, 1630],

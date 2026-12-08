@@ -290,9 +290,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                             aria-label={stars ? `Happier on GitHub, ${stars} stars` : 'Happier on GitHub'}
                         >
                             {GITHUB_SVG}
-                            <span className="nav__stars" aria-hidden="true">
-                                {stars ? <span className="count">{stars}</span> : null}
-                            </span>
+                            {stars ? <span className="count">{stars}</span> : null}
                         </a>
                     </nav>
 

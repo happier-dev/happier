@@ -132,17 +132,12 @@
 }
 
 .ed--sessions .ssx__plate {
-  /* The three panels share one cell, so the plate keeps the tallest panel's height and switching tabs never moves the page
-     (engines/reserve.js); the hidden ones stay laid out but invisible. */
-  display: grid;
   padding: clamp(14px, 3vw, 40px);
 }
 .ed--sessions .ssx__panel {
   position: relative;
   z-index: 1;
-  grid-area: 1 / 1;
   display: grid;
-  align-content: center;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   gap: clamp(18px, 3vw, 40px);
   align-items: start;
@@ -156,7 +151,7 @@
   box-shadow: var(--gl-win-sh);
 }
 .ed--sessions .ssx__panel[hidden] {
-  visibility: hidden;
+  display: none;
 }
 .ed--sessions .ssx__panel[data-on] {
   animation: sx-in 0.32s var(--ease-out);
@@ -185,9 +180,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
-  /* The transcript card sets the row (its feed has a fixed height); the list fills it, so filtering the list or adding its
-     tag bar never changes the panel. */
-  align-items: stretch;
+  align-items: start;
 }
 
 /* ── Shared atoms ───────────────────────────────────────────────────────────── */
@@ -2036,6 +2029,7 @@
   border-radius: 16px;
   background: var(--gl-card-bg);
   box-shadow: var(--gl-raise);
+  animation: sx-in 0.34s var(--ease-out);
 }
 .ed--sessions .srt__vh {
   display: flex;
@@ -2068,8 +2062,7 @@
   box-shadow: var(--gl-well-edge);
 }
 .ed--sessions .srt__style[hidden] {
-  /* Off outside the chart, but it keeps its place, so the header never rewraps when the tab changes. */
-  visibility: hidden;
+  display: none;
 }
 .ed--sessions .srt__style button {
   padding: 5px 9px;
@@ -2592,10 +2585,7 @@
    session (agent mark, title, tags, time), and a project or session color as a thin stripe at the row's leading edge. */
 .ed--sessions .sx-tlw { display: grid; align-content: start; gap: 12px; min-width: 0; }
 .ed--sessions .sx-tlw__bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--fg-2); }
-.ed--sessions .sx-tlwin .aui-feed { flex: none; height: 350px; -webkit-mask-image: none; mask-image: none; }
-/* Full detail keeps the window's size: like the app's transcript it keeps the newest rows in view, and the earliest calls
-   fade under the header. */
-.ed--sessions .sx-tlw[data-level='2'] .sx-tlwin .aui-feed { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px); mask-image: linear-gradient(to bottom, transparent 0, #000 28px); }
+.ed--sessions .sx-tlwin .aui-feed { -webkit-mask-image: none; mask-image: none; }
 .ed--sessions .sx-tlfull { display: none; margin: 0; padding: 8px 10px; border-radius: 8px; font: 400 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-2); background: var(--aui-fill); }
 .ed--sessions .sx-tlfull .ln-add { color: var(--live); }
 .ed--sessions .sx-tlfull .ln-del { color: var(--attention); }
@@ -2654,13 +2644,6 @@
   .ed--sessions .sbtw__facts { display: none; }
   .ed--sessions .srt__vh b { order: -1; flex: 1 0 100%; }
   .ed--sessions .srt__pin { margin-left: auto; }
-}
-/* Phones: the visual's header is three fixed rows (title; kind; chart style and Pin), whichever tab is showing, so a longer
-   kind never moves the style switch to another row. */
-@media (max-width: 720px) {
-  .ed--sessions .srt__vh { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .ed--sessions .srt__vh b, .ed--sessions .srt__kind { grid-column: 1 / -1; }
-  .ed--sessions .srt__kind, .ed--sessions .srt__style { justify-self: start; }
 }
 
 /* R19 X5 · #rich-transcript on phones: the three visuals, the session that draws them and the facts under it. The line

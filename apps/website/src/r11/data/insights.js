@@ -9,7 +9,6 @@
 // Every demo draws one fictional app (northwind-web, a coffee roaster's shop) so the page reads as one story: the
 // v1.4.2 release went out 14 minutes ago and broke postcodes with a space at checkout.
 import { icon, mark, say, state, tools } from '../engines/aui.js';
-import { reserveHTML } from '../engines/reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -878,7 +877,7 @@ const STORE_HTML = `<div class="aui ins-win ins-st" data-ins-st>
     (s, i) =>
       `<button type="button" role="radio" class="ins-st__opt" aria-checked="${i === 0}" data-store="${s.id}"><span class="ins-st__g">${s.g}</span><span class="ins-st__t"><b>${s.t}</b><small>${s.s}</small></span><span class="ins-st__m">${s.m}</span><span class="ins-st__r" aria-hidden="true"></span></button>`,
   ).join('')}</div>
-  <div class="ed-reserve"><ul class="ins-st__facts" data-st-facts aria-live="polite">${storeFacts(STORES[0])}</ul>${reserveHTML(STORES.map((st) => `<ul class="ins-st__facts">${storeFacts(st)}</ul>`), 'div')}</div>
+  <ul class="ins-st__facts" data-st-facts aria-live="polite">${storeFacts(STORES[0])}</ul>
 </div>`;
 
 function mountStore(sec) {
@@ -1011,7 +1010,7 @@ export default {
         id: 'investigate',
         eyebrow: 'Agents',
         title: 'Ask an agent to investigate a drop',
-        text: 'When a release brings slower routes or lower conversion, you never copy numbers into a chat. An armed regression Workflow—or your own tap—starts a diagnosis Session with the before-and-after windows, release receipt, and <a href="/features/telemetry">Telemetry</a> errors attached so Claude Code, Codex, or Antigravity can inspect the evidence and propose a fix.',
+        text: 'When a release coincides with slower routes or lower conversion, you do not have to copy numbers into a chat window. An armed regression Workflow—or your own tap—starts a diagnosis Session with the before-and-after windows, release receipt, and <a href="/features/telemetry">Telemetry</a> errors attached so Claude Code, Codex, or Antigravity can inspect the evidence and propose a fix.',
         points: [
           'The deploy window, event shifts and commits come attached',
           'Agents read the same numbers you see, through the same Actions',

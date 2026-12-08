@@ -43,8 +43,6 @@ export function armCopy(root = document) {
                     btn.toggleAttribute('data-done', false);
                     if (lbl) lbl.textContent = 'Copy';
                 }, 1800);
-            }, () => {
-                // The clipboard can refuse a write when permission or user activation is missing.
             });
         });
     });

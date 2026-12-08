@@ -9,7 +9,6 @@
 // (expiry, use limit, ask first, network off, revoke, opened-by list), HTML bundles in an opaque sandbox, and the
 // Account's encryption mode (end-to-end encrypted Accounts keep Artifacts end-to-end encrypted).
 import { mark as auiMark } from '../engines/aui.js';
-import { reserveHTML } from '../engines/reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -106,7 +105,7 @@ const SNAP = {
   7: { p1: P1, p2: BEFORE, refunds: true },
 };
 const SNAP_AFTER = { p1: P1, p2: AFTER, refunds: true };
-const REFUNDS = 'A refund reverses the stored total using the original prices.';
+const REFUNDS = 'A refund reverses the stored total; it is never recomputed from today’s prices.';
 const plain = (h) => h.replace(/<[^>]+>/g, '');
 
 const face = (who) =>
@@ -138,23 +137,22 @@ const factsText = (st) =>
   [`Version ${st.v}`, `Edited ${st.edited}`, ...(painted(st) ? ['1 suggestion'] : []), 'Shared with Payments'].join(' · ');
 const p2HTML = (st) =>
   painted(st) ? `<del>${SUGG_DEL}</del> <ins>${SUGG_INS}</ins>, using integer minor units.` : st.snap.p2;
-const noteTail = (s, st) => {
+const noteHTML = (st) => {
+  const s = suggState(st);
+  const head =
+    msg('claude', 'Claude suggests an edit', '12m', 'Round once, on the total, so line items can’t drift a cent apart.') +
+    `<p class="bdd-based">Based on version ${SUGG_BASE}</p>`;
+  const acts = (b) => `<div class="bdd-acts">${b}</div>`;
   if (s === 'open')
-    return `<div class="bdd-acts"><button type="button" class="aui-btn" data-bdd-decline>Decline</button><button type="button" class="aui-btn aui-btn--primary" data-bdd-accept>Accept</button></div>`;
+    return head + acts(`<button type="button" class="aui-btn" data-bdd-decline>Decline</button><button type="button" class="aui-btn aui-btn--primary" data-bdd-accept>Accept</button>`);
   if (s === 'moved')
-    return `<p class="bdd-rcpt is-warn"><span>The document changed after this suggestion. Nothing was applied.<button type="button" class="bdd-link" data-bdd-redo>Ask to redo</button></span></p>`;
+    return head + `<p class="bdd-rcpt is-warn"><span>The document changed after this suggestion. Nothing was applied.<button type="button" class="bdd-link" data-bdd-redo>Ask to redo</button></span></p>`;
   if (s === 'accepted')
-    return `<p class="bdd-rcpt is-ok">${I.check}<span>You accepted the edit · now version ${st.acceptedAt}<button type="button" class="bdd-link" data-bdd-undo>Undo</button></span></p>`;
-  if (s === 'undone') return `<p class="bdd-rcpt"><span>Undone · now version ${st.v}</span></p>`;
-  if (s === 'declined') return `<p class="bdd-rcpt"><span>You declined the suggestion · the document didn’t change</span></p>`;
-  return msg('you', 'You', 'now', 'The document changed since. Could you suggest it again on this version?');
+    return head + `<p class="bdd-rcpt is-ok">${I.check}<span>You accepted the edit · now version ${st.acceptedAt}<button type="button" class="bdd-link" data-bdd-undo>Undo</button></span></p>`;
+  if (s === 'undone') return head + `<p class="bdd-rcpt"><span>Undone · now version ${st.v}</span></p>`;
+  if (s === 'declined') return head + `<p class="bdd-rcpt"><span>You declined the suggestion · the document didn’t change</span></p>`;
+  return head + msg('you', 'You', 'now', 'The document changed after your suggestion. Could you suggest it again on the current version?');
 };
-// Every outcome of the suggestion, drawn invisibly under the live one, so its margin entry keeps one height through
-// Accept, Decline, Undo and Ask to redo (engines/reserve.js).
-const NOTE_TAILS = reserveHTML(['open', 'moved', 'accepted', 'undone', 'declined', 'asked'].map((s) => noteTail(s, { v: 9, acceptedAt: 8 })), 'div');
-const noteHTML = (st) =>
-  msg('claude', 'Claude suggests an edit', '12m', 'Round once, on the total, so line items can’t drift a cent apart.') +
-  `<p class="bdd-based">Based on version ${SUGG_BASE}</p><div class="bdd-tail ed-reserve"><div>${noteTail(suggState(st), st)}</div>${NOTE_TAILS}</div>`;
 const diffHTML = (a, b) => {
   const row = (x, y) =>
     x === y ? (y ? `<p>${plain(y)}</p>` : '') : `<p>${x ? `<del>${plain(x)}</del> ` : ''}${y ? `<ins>${plain(y)}</ins>` : ''}</p>`;
@@ -196,7 +194,7 @@ const DOC_HTML = `<div class="bdd" data-bdd>
         <div class="bdd-pass">
         <aside class="bdd-note" data-bdd-note="sam" aria-label="Conversation on “never round or re-add line items”">
           <p class="bdd-q">${I.quote}<span>never round or re-add line items</span><em data-bdd-changed hidden>Changed</em></p>
-          ${msg('sam', 'Sam', '2h', 'What about refunds? The code re-adds the lines.')}
+          ${msg('sam', 'Sam', '2h', 'What about refunds? They re-add the lines today.')}
           ${msg('claude', 'Claude', '1h', 'The Refunds section covers it: a refund reverses the stored total.')}
           <div class="bdd-replies" data-bdd-replies></div>
           <form class="bdd-reply" data-bdd-reply><input type="text" placeholder="Reply…" aria-label="Reply to Sam" maxlength="240" autocomplete="off"><button type="submit" class="bdd-send" aria-label="Send reply" disabled>${I.send}</button></form>
@@ -205,7 +203,7 @@ const DOC_HTML = `<div class="bdd" data-bdd>
         </div>
         <div class="bdd-pass">
         <aside class="bdd-note is-sugg" data-bdd-note="claude" aria-label="Claude’s suggested edit" data-state="open">${noteHTML(ST0)}</aside>
-        <p class="ed-reserve" data-bdd-p="2" data-bdd-anchor="claude"><span data-bdd-p2>${p2HTML(ST0)}</span>${reserveHTML([p2HTML(ST0), BEFORE, AFTER])}</p>
+        <p data-bdd-p="2" data-bdd-anchor="claude">${p2HTML(ST0)}</p>
         </div>
         <div data-bdd-refunds>
           <h4>Refunds</h4>
@@ -240,7 +238,7 @@ function mountDoc(sec) {
     q('[data-bdd-p="1"]').innerHTML = st.snap.p1;
     const p2 = q('[data-bdd-p="2"]');
     p2.hidden = !st.snap.p2;
-    q('[data-bdd-p2]').innerHTML = p2HTML(st);
+    p2.innerHTML = p2HTML(st);
     q('[data-bdd-refunds]').hidden = !st.snap.refunds;
     q('[data-bdd-changed]').hidden = st.snap.p1 === P1;
   };
@@ -389,8 +387,8 @@ const HOME_KINDS = ['document', 'code', 'pdf', 'image', 'memory'];
 const LIB = [
   { id: 'spec', k: 'document', t: 'Checkout rounding spec', src: 'you', prov: 'Saved by you', when: '1h ago', size: '14 KB', folder: 'Payments' },
   { id: 'runbook', k: 'document', t: 'Payment retries runbook', src: 'shared', prov: 'Shared with you · Support', when: '3h ago', size: '22 KB', folder: 'Runbooks' },
-  { id: 'review', k: 'widget', t: 'Review · server-side rounding', src: 'you', prov: 'Saved by agent session', when: '2 hours ago', size: '41 KB', folder: 'Payments' },
-  { id: 'round', k: 'code', t: 'round.ts', src: 'you', prov: 'From src/cart/round.ts', when: '3 hours ago', size: '2 KB', folder: 'Payments' },
+  { id: 'review', k: 'widget', t: 'Review · server-side rounding', src: 'you', prov: 'Saved by agent session', when: 'Today', size: '41 KB', folder: 'Payments' },
+  { id: 'round', k: 'code', t: 'round.ts', src: 'you', prov: 'From src/cart/round.ts', when: 'Today', size: '2 KB', folder: 'Payments' },
   { id: 'board', k: 'board', t: 'Payments', src: 'shared', prov: 'Shared with you · Payments', when: 'Yesterday', size: '6 KB', folder: 'Payments' },
   { id: 'pdf', k: 'pdf', t: 'Q3 invoices.pdf', src: 'you', prov: 'From finance/q3-invoices.pdf', when: 'Yesterday', size: '1.2 MB', folder: 'Runbooks' },
   { id: 'flow', k: 'image', t: 'checkout-flow.png', src: 'you', prov: 'Saved by agent session', when: '2 days ago', size: '340 KB', folder: null },
@@ -475,7 +473,7 @@ const viewerHTML = (it) => {
   switch (it.k) {
     case 'document':
       return it.id === 'spec'
-        ? `<div class="bab-v bab-v--prose"><h5>Money rounding</h5><p>Every amount the customer sees comes from the server. Clients never round or re-add line items; they only display totals.</p><p>Round half-even once, on the order total, using integer minor units.</p><h5>Refunds</h5><p>${REFUNDS}</p></div>`
+        ? `<div class="bab-v bab-v--prose"><h5>Money rounding</h5><p>Every amount the customer sees comes from the server. Clients never round or re-add line items; they only display totals.</p><p>Round half-even once, on the order total, using integer minor units.</p><h5>Refunds</h5><p>A refund reverses the stored total; it is never recomputed from today’s prices.</p></div>`
         : `<div class="bab-v bab-v--prose"><h5>1. Retry states</h5><p>Checkout shows one of three states while a payment is retried: <b>Pending</b>, <b>Retrying</b> and <b>Settled</b>.</p><h5>2. What to tell the customer</h5><p>Nothing was charged twice. A retry reuses the first attempt’s key.</p></div>`;
     case 'code':
       return `<div class="bab-v bab-v--code"><ol>${CODE_LINES.map((l) => `<li><code>${l}</code></li>`).join('')}<li><code></code></li><li><code><span class="c-k">export const</span> <span class="c-f">sumLines</span> = (xs) =&gt;</code></li><li><code>  <span class="c-f">roundTotal</span>(xs.<span class="c-f">reduce</span>((a, b) =&gt; a + b, 0));</code></li></ol></div>`;
@@ -519,15 +517,12 @@ const libBodyHTML = (st) => {
   return `<ul class="bab-grid">${items.map((it) => cardHTMLLib(it, it.id === st.open)).join('')}</ul>`;
 };
 const LIB_INIT = { kind: 'all', src: 'any', view: 'grid', q: '', open: 'spec' };
-/* The list area keeps the height of the opening grid, every kind (engines/reserve.js), so filtering or searching never
-   resizes the window or moves the page; a longer List or Folders view scrolls inside it, as in the app (artifacts.css). */
-const LIB_RESERVE = reserveHTML([libBodyHTML({ ...LIB_INIT, open: null })], 'div');
 const LIB_HTML = `<div class="bab" data-bab data-open="1">
   <div class="ed-plate bab-stage" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <div class="bab-win bx-glass">
       <div class="bab-head">
         <span class="bab-head__t"><b>Artifacts</b><small>What you and your agents saved, ready to read, reuse and share.</small></span>
-        <span class="bab-head__m">3 recently saved</span>
+        <span class="bab-head__m">3 saved today</span>
         <span class="bx-btn bab-new">New document</span>
       </div>
       <div class="bab-tools">
@@ -545,7 +540,7 @@ const LIB_HTML = `<div class="bab" data-bab data-open="1">
       </div>
       <div class="bab-kinds" role="radiogroup" aria-label="Kind">${LIB_KINDS.map(([k, l]) => `<button type="button" role="radio" class="bab-chip" aria-checked="${k === LIB_INIT.kind}" data-bab-kind="${k}">${l}</button>`).join('')}</div>
       <div class="bab-split">
-        <div class="bab-body ed-reserve"><div class="bab-list-live" data-bab-body>${libBodyHTML(LIB_INIT)}</div>${LIB_RESERVE}</div>
+        <div class="bab-body" data-bab-body>${libBodyHTML(LIB_INIT)}</div>
         <aside class="bab-pane" data-bab-pane aria-label="Opened artifact">${paneHTML(LIB[0])}</aside>
       </div>
     </div>
@@ -803,8 +798,8 @@ export default {
         {
           id: 'agents',
           eyebrow: 'AGENTS',
-          title: 'Agents read, file and suggest; you decide',
-          text: 'Agents use the same Artifact Actions as the app: search, read, save, file into folders, reply to comments and suggest edits. In a text draft, Side Chat revises a passage in place with one-click Undo. A suggestion waits for someone who can edit; an agent never accepts its own change.',
+          title: 'Your agents read, file and suggest, and you stay in charge',
+          text: 'Agents work with Artifacts through the same Actions as the app: search, read, save, file into folders, reply to comments, and suggest edits. While editing a text draft, open Side Chat to revise a passage in place with one-click Undo before you save. A suggestion always waits for someone who can edit; an agent never accepts its own change.',
           points: ['About thirty Artifact Actions, also in the CLI and over MCP', 'Mention an agent in a comment to get an answer or a suggested edit', 'If the document changed meanwhile, nothing is applied'],
           pic: { html: AGENT_TOOLS, ar: 1.05, w: 560 },
           cap: 'An agent answers a comment and suggests an edit. It lands when a person accepts it.',
@@ -815,7 +810,7 @@ export default {
       type: 'custom',
       id: 'public-link',
       label: 'Public previews where clients comment without signing up',
-      html: `<div class="ed-spot ed-spot--flip bpl-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">PUBLIC LINKS</p><h3 id="public-link-h">Public links clients comment on, no sign-up</h3><p>Share a Design, Workflow map or Markdown document as a public link. Clients comment on the work without an account; you reply in Happier or ask an agent to draft a revision, and every change stays yours to make. Links can expire, cap opens, ask for consent and turn off in one click, served from your Home or Happier Cloud.</p><ul class="ed-spot__pts"><li>Works for Designs (frozen snapshots), Workflow maps, and Markdown documents</li><li>Clients comment without signing up; your replies appear on the same link</li><li>Expiry (7 days, 30 days, or never), open limits, consent gates, and one-click revocation</li></ul><a class="ed-quiet" href="/features/design#reviews">See Design client previews <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas><div class="ed-spot__pic">${PUBLIC_LINK_TABS}</div></div><figcaption class="ed-cap"><span>A client comments on a Markdown spec without an account; the owner’s Share sheet is one tap away.</span></figcaption></figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip bpl-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">PUBLIC LINKS</p><h3 id="public-link-h">Public previews where clients comment without signing up</h3><p>Share a Design, Workflow map, or Markdown document as a public link with a browser preview. Clients open it without creating an account and leave comments directly on the work; you see their comments in Happier, reply, or ask an agent to draft a revision while you stay in charge of every change. Set links to expire, cap opens, ask for consent first, or turn them off in one click. Serve links from your own self-hosted Home, or let Happier Cloud host the public preview so your home machine stays private.</p><ul class="ed-spot__pts"><li>Works for Designs (frozen snapshots), Workflow maps, and Markdown documents</li><li>Clients comment without signing up; your replies appear on the same link</li><li>Expiry (7 days, 30 days, or never), open limits, consent gates, and one-click revocation</li></ul><a class="ed-quiet" href="/features/design#reviews">See Design client previews <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas><div class="ed-spot__pic">${PUBLIC_LINK_TABS}</div></div><figcaption class="ed-cap"><span>A client comments on a Markdown spec without an account; the owner’s Share sheet is one tap away.</span></figcaption></figure></div>`,
       mount: mountPublicLink,
     },
     {

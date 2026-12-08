@@ -49,10 +49,7 @@
   .dba__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; }
   .dba__hint { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
   .dba__grid { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: clamp(16px, 2vw, 26px); padding: clamp(16px, 2.2vw, 28px); align-items: start; }
-  .dba__sheet { padding: 20px 22px 22px; display: grid; }
-  /* The three databases' sheets share one grid cell; the sheet keeps the tallest and only the chosen one shows. */
-  .dba__state { grid-area: 1 / 1; display: grid; align-content: start; gap: 18px; min-width: 0; }
-  .dba__state:not([data-on]) { visibility: hidden; }
+  .dba__sheet { padding: 20px 22px 22px; display: grid; gap: 18px; }
   .dba__h { display: flex; align-items: flex-start; gap: 12px; }
   .dba__h canvas { flex: none; width: 28px; height: 28px; margin-top: 2px; }
   .dba__h > span { display: grid; gap: 3px; }
@@ -123,7 +120,7 @@
   .dbm__src small { display: none; }
   .dbm__src .ed-rail > li { min-height: 0; align-items: center; }
   .dbm__tbl > .dbm__tr:not(.dbm__tr--head):not(:nth-child(2), :nth-child(4), :nth-child(7), :nth-child(10)) { display: none; }
-  .dba__state > .dba__sec:first-of-type, .dba__sub, .dba__sheet .dba__row, .dba__txt p, .dba__hint { display: none; }
+  .dba__sheet > .dba__sec:first-of-type, .dba__sub, .dba__sheet .dba__row, .dba__txt p, .dba__hint { display: none; }
   .dba__op { grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; padding: 11px 0 12px; }
   .dba__op > .ed-chip { grid-column: 3; justify-self: end; }
   .dbm__tr { grid-template-columns: minmax(0, 1.1fr) repeat(3, minmax(0, 1fr)); }

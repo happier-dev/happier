@@ -29,7 +29,7 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // with its checkpoint and session menus open (checkpoints, fork-share), notch ntconvo T (its open notch screen, cropped),
 // screen-capture an AN, bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
 // many, walkthrough wt5 R1 (review).
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, event as auiEvent } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup, btn as auiBtn, event as auiEvent, choices as auiChoices } from '../engines/aui.js';
 import R10_AGENTS from '../engines/diagram/agents.data.js';
 import { deviceHTML, screenOf } from '../engines/phone.js';
 import { theme } from '../engines/runtime.ts';
@@ -752,7 +752,7 @@ const subagentsHTML = () => `<div class="sx" data-sx data-mode="sub" data-step="
       </div>
       <button type="button" class="ed-bars__replay" data-sx-replay>${AGAIN}<span>Replay</span></button>
     </div>
-    <div class="sx__rails">${Object.entries(SX_RAIL).map(([mode, steps]) => `<div class="sx__rail" data-for="${mode}">${stepRailHTML({ id: `sx-${mode}`, label: 'The journey, step by step', panel: 'sx-panel', stops: steps.map(([label, icon]) => ({ label, icon })) })}</div>`).join('')}</div>
+    ${Object.entries(SX_RAIL).map(([mode, steps]) => `<div class="sx__rail" data-for="${mode}">${stepRailHTML({ id: `sx-${mode}`, label: 'The journey, step by step', panel: 'sx-panel', stops: steps.map(([label, icon]) => ({ label, icon })) })}</div>`).join('')}
     <div class="ed-plate sx__stage" id="sx-panel" role="tabpanel" aria-labelledby="sx-tab-sub" data-palette="sand" data-disc="0.5,0.22,1.08"><canvas class="art" aria-hidden="true"></canvas>
       <figure class="sx__scene sx__scene--sub" data-sx-scene="sub" aria-label="A Claude Code session running a Codex review and an Antigravity second opinion as subagents on the same machine, one of them steered from the composer's To menu, with both results back in the thread (illustration)">
         <div class="aui aui--split sx__app">
@@ -893,28 +893,45 @@ function mountSubagents(sec) {
 
 /* ── Code Mode for agents (#code-mode): engines/code-mode.js, shared with /features/plugins. ───────────────────────────── */
 
-/* ── Questions up the chain, inside #orchestrate ──────────────────────────────────────────────────────────────────────
-   Two stops of the orchestrate loop that no capture shows yet: the lead answering a worker from the brief, and your reply
-   landing in the worker that asked (the pass-up itself is the real Needs you capture between them). App recreations on the
-   shared .aui primitives, on the loop's Ship Channels v2 fixture. Truth: Orchestrator role
-   (sessions/work/roles/SessionRolesSection.tsx), Put under (sessions/work/putSessionUnderLead.ts), manager answers and
-   pass-up (cli agent/permissions/BasePermissionHandler.ts handleManagerQuestionResponse), question contract (protocol
-   sessions/permissions/questionV1.ts). */
-const QC_LEAD = { mark: 'm:claude', title: 'Ship Channels v2', sub: 'Orchestrator · Claude Code' };
+/* ── Questions up the chain (#question-chain) ───────────────────────────────────────────────────────────────────────────
+   One worker question changing hands: the lead coordinates, answers what it can from the brief, passes a product decision
+   up to you, and your reply lands in the worker that asked. App recreations on the shared .aui primitives (no capture shows
+   this exact chain yet). Truth: Orchestrator role (sessions/work/roles/SessionRolesSection.tsx), Put under
+   (sessions/work/putSessionUnderLead.ts), manager answers and pass-up (cli agent/permissions/BasePermissionHandler.ts
+   handleManagerQuestionResponse), question contract (protocol sessions/permissions/questionV1.ts). A `walk`: nothing moves
+   until the reader picks a stop. */
+const QC_LEAD = { mark: 'm:claude', title: 'Reconnect overhaul', sub: 'Orchestrator · api-server' };
+const QC_WORKER = (pill, sub = 'Worker of Reconnect overhaul') => ({ mark: 'm:codex', title: 'tests-reconnect', sub, pill });
 const qcCard = (h, body, label) => `<div class="aui qc" role="img" aria-label="${esc(label)}">${auiHead({ ...h, more: false })}<div class="aui-body">${body}</div></div>`;
 const QC = {
+  lead: qcCard(
+    QC_LEAD,
+    `${auiGroup({ title: 'Work', rows: [
+      auiRow({ g: 'm:codex', title: 'tests-reconnect', sub: 'Codex · own worktree', meta: 'Working' }),
+      auiRow({ g: 'm:claude', title: 'client-backoff', sub: 'Claude Code · own worktree', meta: 'Working' }),
+      auiRow({ g: 'm:antigravity', title: 'docs-sync', sub: 'Antigravity · own worktree', meta: 'Working' }),
+    ] })}<div class="aui-acts">${auiBtn('Put under…')}</div>`,
+    'The lead session Reconnect overhaul, in the Orchestrator role, with three workers in their own worktrees: tests-reconnect, client-backoff and docs-sync.',
+  ),
   answer: qcCard(
     QC_LEAD,
-    `${auiYou('Should the rate-limit test replay the recorded 429 responses or call Discord?', 'From Discord rate limits')}
-     ${auiSay('Replay the recorded responses in <code>fixtures/discord-429.json</code>. The brief keeps tests offline.')}
+    `${auiYou('Which fixture should the reconnect test use: the recorded socket trace or a live server?', 'From tests-reconnect')}
+     ${auiSay('Use the recorded trace in <code>fixtures/socket-drop.json</code>; the brief keeps tests offline.')}
      ${auiEvent({ text: 'Answered from the brief', detail: 'Nothing reached you.' })}`,
-    'The Discord rate limits worker asks the lead Ship Channels v2 which responses its test should use; the lead answers from the brief and nothing reaches you.',
+    'tests-reconnect asks the lead which fixture to use; the lead answers from the brief and nothing reaches you.',
+  ),
+  passUp: qcCard(
+    QC_WORKER({ tone: 'needs', text: 'Needs you' }, 'Passed up by Reconnect overhaul'),
+    `${auiSay('Retry backoff for dropped sockets: keep exponential with jitter, or switch to a fixed 5-second retry?')}
+     ${auiChoices([{ label: 'Exponential with jitter', on: true }, { label: 'Fixed 5 seconds' }])}
+     <div class="aui-acts">${auiBtn('Send', 'primary')}</div>`,
+    'In Needs you: tests-reconnect asks about retry backoff, passed up by the lead Reconnect overhaul, with two choices and Send.',
   ),
   reply: qcCard(
-    { mark: 'm:codex', title: 'Slack thread replies', sub: 'Worker of Ship Channels v2', pill: { tone: 'work', text: 'Working' } },
-    `${auiYou('Keep channel replies for existing bindings. Only new bindings reply in threads.', 'From you · answered on your phone')}
-     ${auiSay('Got it. Existing bindings keep channel replies and new ones reply in threads. Adding a test for both.')}`,
-    'Your answer lands in the Slack thread replies worker, which keeps working: existing bindings keep channel replies, new ones reply in threads.',
+    QC_WORKER({ tone: 'work', text: 'Working' }),
+    `${auiYou('Exponential with jitter, capped at 30 seconds.', 'From you · answered on your phone')}
+     ${auiSay('Got it. Keeping exponential backoff with jitter and a 30-second cap, and updating the reconnect test.')}`,
+    'Your answer lands in tests-reconnect, which keeps working with exponential backoff and a 30-second cap.',
   ),
 };
 
@@ -1056,16 +1073,38 @@ export default {
       id: 'orchestrate',
       eyebrow: 'ORCHESTRATOR SESSIONS',
       title: 'Approve the plan first. Let subagents build in&nbsp;parallel.',
-      lede: 'Give one session the Orchestrator role and split independent tracks across separate Git worktrees. The lead delegates with workspace writes off by default, answers routine worker questions itself, and passes up only the decisions that belong to you. <a href="/features/sessions#agent-questions">See blocking and async questions →</a>',
+      lede: 'Give one session the Orchestrator role and split independent tracks across separate Git worktrees. The lead reads, delegates with workspace writes off by default, answers routine worker questions itself, and forwards only the decisions that belong to you.',
       gateLabel: 'Wait for me at this step',
       stops: [
         { id: 'plan', label: 'Plan', icon: 'plan', title: 'The lead proposes a plan', text: 'It reads the code and issues, then splits the work into ordered tasks, each with an agent and a worktree. Nothing starts yet.', pic: { r11: 'agents/plan-P1-open', size: DESK, crop: [748, 536, 1114, 690], alt: 'A plan of four tasks for Channels v2: Discord and Slack start now, Telegram after Discord, docs last.' } },
         { id: 'approve', label: 'Approve & start', icon: 'check', gateDefault: true, title: 'You approve and start', text: 'Approve and start, request changes or reject. Hands-off by default: the lead waits here until you decide.' },
-        { id: 'workers', label: 'Workers', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Parallel workers in worktrees', text: 'Each task runs as its own session on Claude Code, Codex or Antigravity, in its own git worktree, never above the lead’s permissions. <b>Put under</b> adds a session you already started.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [740, 820, 1130, 580], alt: 'Four worker sessions under the lead: Slack thread replies, Discord rate limits, Telegram media uploads and Email threading.' } },
-        { id: 'answers', label: 'Lead answers', icon: 'chat', title: 'The lead answers what it can', text: 'When a worker asks something the brief or the code settles, the lead answers it and the worker keeps moving. Nothing reaches you.', html: QC.answer },
-        { id: 'questions', label: 'Needs you', icon: 'bell', title: 'Your decisions pass up to you', text: 'A choice that belongs to you, or one the lead cannot answer, passes up to the next lead or to you. It waits in Needs you: answer in the Work tab, the Inbox or on your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
-        { id: 'reply', label: 'You reply', icon: 'phone', title: 'Your answer goes back to the worker', text: 'Your reply lands in the worker that asked, with its context intact, and it carries on.', html: QC.reply },
-        { id: 'report', label: 'Report', icon: 'file', title: 'A report, then your review', text: 'Each worker hands back checks run, the PR, screenshots, a preview link and any deviation from the plan. When all are done, the lead marks the work ready for your review. <a href="/features/software-factory">Automate the loop in Software Factory →</a>', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
+        { id: 'workers', label: 'Workers in worktrees', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Parallel workers in worktrees', text: 'Each task runs as its own session on Claude Code, Codex or Antigravity, in its own git worktree, never above the lead’s permissions.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [740, 820, 1130, 580], alt: 'Four worker sessions under the lead: Slack thread replies, Discord rate limits, Telegram media uploads and Email threading.' } },
+        { id: 'questions', label: 'Needs you', icon: 'bell', title: 'Questions batched in Needs you', text: 'Worker questions and approvals collect in one place. Answer in the Work tab, the Inbox or from your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
+        { id: 'report', label: 'Worker report', icon: 'file', title: 'A structured worker report', text: 'Each worker hands back evidence: checks run, the PR, screenshots, a preview link and any deviation from the plan.', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
+        { id: 'review', label: 'Ready for review', icon: 'review', title: 'Ready for your review', text: 'The lead wakes once every worker is done and marks the work ready for review, with the next step named.' },
+      ],
+    },
+
+    {
+      type: 'walk',
+      id: 'question-chain',
+      eyebrow: 'QUESTIONS UP THE CHAIN',
+      title: 'One session runs your others and forwards only what needs&nbsp;you.',
+      lede: 'Give a lead the brief, let parallel workers run in separate worktrees, and step in only when a decision travels up the chain. <a href="/features/sessions#agent-questions">See blocking and async questions →</a>',
+      beats: [
+        { time: 'Step 1', station: 'Brief the lead', icon: 'subagents', title: 'One lead coordinates the work',
+          text: 'Assign the Orchestrator role to any coding session so it coordinates the work with workspace writes off by default. It spawns managed worker sessions on your machines or puts an existing session under its tree with <b>Put under</b>, and you can open any worker’s full conversation from the <b>Work</b> panel.',
+          pic: { html: QC.lead, ar: 1.3, w: 680 } },
+        { time: 'Step 2', station: 'Lead answers', icon: 'chat', title: 'The lead answers first',
+          text: 'When a worker asks an implementation question it can settle from the brief or the codebase, an eligible lead in the same Account answers it directly so the worker keeps moving.',
+          pic: { html: QC.answer, ar: 1.3, w: 680 } },
+        { time: 'Step 3', station: 'Pass up', icon: 'bell', title: 'Decisions pass up the chain',
+          text: 'When a choice belongs to you, or when the lead cannot answer or goes offline, the lead passes the same question up to the next eligible lead or to you.',
+          pic: { html: QC.passUp, ar: 1.3, w: 680 } },
+        { time: 'Step 4', station: 'You reply', icon: 'phone', title: 'Your answer goes back to the worker',
+          text: 'Your answer returns directly to the worker that asked it, with its name and context intact. Orchestration, worktrees and question routing run on your own machines, with a self-hosted Home or Happier Cloud.',
+          link: { href: '/features/software-factory', label: 'Automate the loop in Software Factory' },
+          pic: { html: QC.reply, ar: 1.3, w: 680 } },
       ],
     },
 

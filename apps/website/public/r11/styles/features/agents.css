@@ -351,18 +351,11 @@
 
 /* The journey rail: five numbered steps on a dotted line. The current step is sun, the ones behind it are done. */
 .ed--agents .sx__rail { margin: 0 0 16px; }
-/* The three rails share one cell too, so a label that wraps in one mode does not move the stage when you switch. */
-.ed--agents .sx__rails { display: grid; margin: 0 0 16px; }
-.ed--agents .sx__rails > .sx__rail { grid-area: 1 / 1; margin: 0; }
-.ed--agents .sx[data-mode="sub"] .sx__rail:not([data-for="sub"]), .ed--agents .sx[data-mode="wf"] .sx__rail:not([data-for="wf"]), .ed--agents .sx[data-mode="ses"] .sx__rail:not([data-for="ses"]) { visibility: hidden; pointer-events: none; }
+.ed--agents .sx[data-mode="sub"] .sx__rail:not([data-for="sub"]), .ed--agents .sx[data-mode="wf"] .sx__rail:not([data-for="wf"]), .ed--agents .sx[data-mode="ses"] .sx__rail:not([data-for="ses"]) { display: none; }
 
 .ed--agents .sx__stage { position: relative; display: grid; justify-items: center; gap: 22px; padding: clamp(24px, 3.6vw, 56px); }
 .ed--agents .sx__scene { position: relative; z-index: 1; width: 100%; margin: 0; }
-/* The three modes' scenes share one grid cell, so the stage keeps the tallest scene's height when you switch modes; only the
-   current one is visible (and in the accessibility tree). */
-.ed--agents .sx__scene { grid-area: 1 / 1; align-self: center; }
-.ed--agents .sx__facts { grid-area: 2 / 1; }
-.ed--agents .sx[data-mode="sub"] .sx__scene:not(.sx__scene--sub), .ed--agents .sx[data-mode="wf"] .sx__scene:not(.sx__scene--wf), .ed--agents .sx[data-mode="ses"] .sx__scene:not(.sx__scene--ses) { visibility: hidden; pointer-events: none; }
+.ed--agents .sx[data-mode="sub"] .sx__scene:not(.sx__scene--sub), .ed--agents .sx[data-mode="wf"] .sx__scene:not(.sx__scene--wf), .ed--agents .sx[data-mode="ses"] .sx__scene:not(.sx__scene--ses) { display: none; }
 .ed--agents .sx__scene--sub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); align-items: stretch; gap: 14px; max-width: 1040px; }
 .ed--agents .sx__scene--wf { max-width: 760px; }
 .ed--agents .sx__scene--ses { display: grid; grid-template-columns: minmax(0, 1fr) clamp(76px, 7vw, 112px) minmax(0, 1fr); align-items: center; max-width: 1080px; }
@@ -426,8 +419,7 @@
 /* Separate Session: a sibling window, a dotted wire between them, a marked message coming back. */
 .ed--agents .sx__scene--ses { display: grid; grid-template-columns: minmax(0, 1fr) clamp(76px, 7vw, 112px) minmax(0, 1fr); align-items: center; max-width: 1080px; }
 .ed--agents .sx__scene--ses .aui { height: clamp(440px, 36vw, 500px); }
-/* The new Session keeps its place before it starts, so the scene does not grow when it appears. */
-.ed--agents .sx .sx__win--kid[data-at]:not([data-on]) { display: flex; visibility: hidden; }
+.ed--agents .sx__win--kid:not([data-on]) { display: flex; visibility: hidden; }
 .ed--agents .sx__win--kid[data-on] { animation: sx-pop .5s var(--ease-out) both; }
 @keyframes sx-pop { from { opacity: 0; transform: translateX(-14px) scale(.97); } }
 .ed--agents .sx__link { position: relative; display: grid; justify-items: center; gap: 10px; }
@@ -580,9 +572,10 @@
   .sw__feed { height: 284px; }
 }
 
-/* ── #orchestrate's question stops (Lead answers, You reply): app cards on the shared .aui look; on phones they tighten
-   their padding so they fit the loop's phone frame. ──────────────────────────────────────────────────────────────────── */
+/* ── Questions up the chain (#question-chain): the walk's app cards keep the shared .aui look; on phones they tighten their
+   padding so the tallest stop fits the square walk frame at 360px. ──────────────────────────────────────────────────── */
 @media (max-width: 720px) {
   .ed--agents .qc .aui-head { padding: 11px 14px 6px; }
   .ed--agents .qc .aui-body { gap: 12px; padding: 4px 14px 14px; }
+  .ed--agents .qc .aui-row { min-height: 46px; padding-block: 7px; }
 }

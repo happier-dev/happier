@@ -311,7 +311,7 @@ export default {
           flip: true,
           eyebrow: 'Orchestration',
           title: 'Parallel workers that finish and report back',
-          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions go to the lead first, which answers what it can and passes up what belongs to you, with a fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
+          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions route to an eligible lead first; the lead answers what it can and passes up what belongs to you, with offline fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
           points: [
             '<span><b>One summary, not five pings</b>. Each worker wakes the lead when it finishes; Happier holds your Finished notification until the full job settles.</span>',
             '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',

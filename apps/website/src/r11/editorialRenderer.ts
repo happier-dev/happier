@@ -330,27 +330,17 @@ function contrastHTML(s: AnyRec, F: AnyRec) {
 
 /** The feature list: an icon, a title and a sentence per item, each linking on when it has an `href`. Used by every
  *  feature page's extras section and by /enterprise, so the icon size and grid stay one owner. */
-/** The feature list the /features hub and /use-cases share. An item with a `pic` (a fitted() picture) shows it as a thumbnail
- *  instead of its icon, and the whole list becomes a gapped grid of thumbnail cards (`ed-ex--pics`) that never leaves an
- *  empty cell (editorial.css). */
 export function extrasListHTML(list: ReadonlyArray<AnyRec>, { cols = 3 }: { cols?: 2 | 3 } = {}) {
     const size = 38;
-    const pics = list.some((x: AnyRec) => x.pic);
     const items = list
         .map((x: AnyRec) => {
             const href = rewriteHref(x.href || x.link || '');
-            const artEl = x.pic
-                ? `<div class="ed-frame ed-ex__pic" aria-hidden="true"><div class="ed-layer" data-on>${fitted(x.pic)}</div></div>`
-                : x.mark
-                  ? mark(x.mark, size)
-                  : icon(x.icon || 'check', size);
+            const artEl = x.mark ? mark(x.mark, size) : icon(x.icon || 'check', size);
             if (!href) return `<li class="ed-ex__item">${artEl}<h3>${x.title}</h3><p>${x.text}</p></li>`;
-            // An in-page jump points down, as the benefits and gets lists do; a link to another page points on.
-            const go = `<span class="ed-ex__go" aria-hidden="true">${href.startsWith('#') ? '↓' : '→'}</span>`;
-            return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${withArrow(x.title, go)}</h3><p>${x.text}</p></a></li>`;
+            return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${withArrow(x.title, '<span class="ed-ex__go" aria-hidden="true">→</span>')}</h3><p>${x.text}</p></a></li>`;
         })
         .join('');
-    return `<ul class="ed-ex${pics ? ' ed-ex--pics' : cols === 2 ? ' ed-ex--2' : ''}" data-quiet>${items}</ul>`;
+    return `<ul class="ed-ex${cols === 2 ? ' ed-ex--2' : ''}" data-quiet>${items}</ul>`;
 }
 
 function extrasHTML(s: AnyRec, F: AnyRec) {
@@ -518,63 +508,30 @@ function diagramHTML(s: AnyRec, F: AnyRec) {
     </figure></div></section>`;
 }
 
-/** A walkthrough: the step rail, then the current stop's words and its screen, so the reader keeps the words in view while
- *  stepping (client: step-rail.js armWalk). A beat is { station, icon, title, text, pic, time?, link?: { href, label } }.
- *  Feature `walk` sections and every use case's #journey (pages/R11UseCasePage.tsx) render through it.
- *  The screen is as large as its pictures need (walkShape): stops drawn from cards and crops sit beside the words, in the
- *  loop's anatomy; a walk that shows whole app windows puts the words above one full-width screen, so the windows stay
- *  readable. Either way the screen takes its tallest picture's shape, so a card never floats in an empty frame. */
+/** A walkthrough: the step rail over one screen, the current stop's caption under it (client: step-rail.js armWalk). A beat is
+ *  { station, icon, title, text, pic, time?, link?: { href, label } }. Feature `walk` sections and every use case's
+ *  #journey (pages/R11UseCasePage.tsx) render through it. */
 export function walkHTML(s: AnyRec, F: AnyRec) {
     const n = s.beats.length;
-    const id = `${s.id}-walk`;
-    const shape = walkShape(s.beats);
     return `${secOpen(s, F, 'ed-sec--walk')}
-    <div class="ed-walk${shape.wide ? ' ed-walk--wide' : ''}" data-walk style="--n:${n}">
-      ${stepRailHTML({ id, label: 'Steps of the walkthrough', stops: s.beats.map((b: AnyRec) => ({ label: b.station, icon: b.icon })) })}
-      <div class="ed-walk__stage">
-        <div class="ed-walk__caps" data-quiet>${s.beats
-            .map(
-                (b: AnyRec, i: number) =>
-                    `<div class="ed-walk__cap" role="tabpanel" id="${stepTabIds(id, b, i).panel}" aria-labelledby="${stepTabIds(id, b, i).tab}"${i === 0 ? ' data-on' : ''} data-wc="${i}">
+    <div class="ed-walk" data-walk style="--n:${n}">
+      ${stepRailHTML({ id: `${s.id}-walk`, label: 'Steps of the walkthrough', stops: s.beats.map((b: AnyRec) => ({ label: b.station, icon: b.icon })) })}
+      <div class="ed-plate ed-walk__screen" ${plateAttrs(F.palette, '0.5,0.2,1.05')}>${art}
+        ${s.beats.map((b: AnyRec, i: number) => `<div class="ed-layer"${i === 0 ? ' data-on' : ''} data-wl="${i}">${fitted(b.pic)}</div>`).join('')}
+      </div>
+      <div class="ed-walk__caps">${s.beats
+          .map(
+              (b: AnyRec, i: number) =>
+                  `<div class="ed-walk__cap" role="tabpanel" id="${stepTabIds(`${s.id}-walk`, b, i).panel}" aria-labelledby="${stepTabIds(`${s.id}-walk`, b, i).tab}"${i === 0 ? ' data-on' : ''} data-wc="${i}">
           <p class="ed-walk__n">${b.time ? `<time class="tnum">${esc(b.time)}</time>` : ''}${labTag(b.pic)}</p>
           <h3>${b.title}</h3><p class="ed-walk__p">${b.text}</p>${
               b.link ? `<a class="ed-quiet ed-walk__link" href="${esc(b.link.href)}">${esc(b.link.label)} ${ARROW}</a>` : ''
           }</div>`,
-            )
-            .join('')}
-          <div class="ed-walk__nav"><button type="button" data-wstep="-1" aria-label="Previous step"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button><button type="button" data-wstep="1" aria-label="Next step">${ARROW}</button></div>
-        </div>
-        <div class="ed-plate ed-walk__screen" style="--walk-ar:${shape.ar.toFixed(4)}" ${plateAttrs(F.palette, '0.5,0.2,1.05')}>${art}
-          ${s.beats.map((b: AnyRec, i: number) => `<div class="ed-layer"${i === 0 ? ' data-on' : ''} data-wl="${i}">${fitted(b.pic)}</div>`).join('')}
-        </div>
+          )
+          .join('')}
+        <div class="ed-walk__nav"><button type="button" data-wstep="-1" aria-label="Previous step"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button><button type="button" data-wstep="1" aria-label="Next step">${ARROW}</button></div>
       </div>
     </div></div></section>`;
-}
-
-/** The walk's layout and its screen's shape on wide screens. A capture shows at most 1.1x its natural width (editorial.css),
- *  so a walk with a picture wider than the side column (WALK_SIDE_W, minus the layer padding WALK_PAD) takes the full-width
- *  screen (WALK_WIDE_W). The screen is then tall enough for its tallest picture at the width that picture really shows at,
- *  within a band per layout (a portrait picture shrinks a little rather than make the frame tower over the words).
- *  Phones use their own near-square screen (editorial.css). */
-const WALK_SIDE_W = 760;
-const WALK_WIDE_W = 1200;
-const WALK_PAD = 36;
-const WALK_WIDE_NAT = 900;
-function walkShape(beats: AnyRec[]): { wide: boolean; ar: number } {
-    const pics = beats.flatMap((b: AnyRec) => {
-        const p = b.pic;
-        if (!p || p.code || p.pair || p.phone) return [];
-        const w = p.narrow ? { ...p, narrow: undefined } : p;
-        if (typeof w.html === 'string') return [{ ar: w.ar || 1.3, natW: w.w || 560, cap: false }];
-        const sh = shot(w);
-        return [{ ar: sh.ar, natW: sh.natW, cap: true }];
-    });
-    const wide = pics.some((p) => p.cap && p.natW >= WALK_WIDE_NAT);
-    const W = wide ? WALK_WIDE_W : WALK_SIDE_W;
-    const [lo, hi] = wide ? [1.7, 2.4] : [1.2, 1.9];
-    if (!pics.length) return { wide, ar: wide ? 1.74 : 1.6 };
-    const tallest = Math.max(...pics.map((p) => Math.min(W - WALK_PAD * 2, p.natW * 1.1) / p.ar));
-    return { wide, ar: Math.min(hi, Math.max(lo, W / (tallest + WALK_PAD * 2))) };
 }
 
 function ledgerHTML(s: AnyRec, F: AnyRec) {

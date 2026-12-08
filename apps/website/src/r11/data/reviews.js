@@ -87,8 +87,8 @@ const REVIEWERS_B = [
   { id: 'ari', kind: 'people', person: 'ari', name: 'Ari Novak', sub: 'Optional · reviews in Happier', app: true },
   { id: 'coderabbit', kind: 'engines', mark: 'coderabbit', name: 'CodeRabbit', sub: 'Experimental', engine: 'coderabbit', not: { repo: 'Reviews changes, not the whole repository.' } },
   { id: 'deepsec', kind: 'engines', mark: 'deepsec', name: 'DeepSec', sub: 'Security review · experimental', repoSub: 'Repository security audit', engine: 'deepsec' },
-  { id: 'roborev', kind: 'engines', mark: 'roborev', name: 'RoboRev', sub: 'Panel: security-pair', engine: 'roborev' },
-  { id: 'clawpatch', kind: 'engines', mark: 'clawpatch', name: 'Clawpatch', sub: 'Repository Hunt', engine: 'clawpatch', only: 'repo', onlyWhy: 'Whole repository only. Start it from a Hunt.' },
+  { id: 'roborev', kind: 'engines', mark: 'roborev', name: 'RoboRev', sub: 'Panel: security-pair · preview', engine: 'roborev' },
+  { id: 'clawpatch', kind: 'engines', mark: 'clawpatch', name: 'Clawpatch', sub: 'Repository Hunt · preview', engine: 'clawpatch', only: 'repo', onlyWhy: 'Whole repository only. Start it from a Hunt.' },
 ];
 const FILTERS = [['all', 'All'], ['sessions', 'Sessions'], ['bots', 'Bots'], ['people', 'People'], ['engines', 'Engines']];
 
@@ -137,13 +137,6 @@ const rbSay = (S) => {
   if (S.subj !== 'repo' && S.on.has('clawpatch')) say += ' Clawpatch only reviews the whole repository; it waits for a Hunt.';
   return say;
 };
-const RB_SAVED = 'Saved as a workflow: the same roster, steps and options are one press away next time, or on a trigger in Workflows.';
-/* Every line the builder can say, as ghosts (engines/reserve.js): the longest roster per subject, each refusal, the save. */
-const RB_SAYS = [
-  ...Object.keys(SUBJECTS).map((subj) => rbSay({ ...RB_START, subj, on: new Set(REVIEWERS_B.map((r) => r.id)), dc: true })),
-  ...Object.keys(SUBJECTS).flatMap((subj) => REVIEWERS_B.filter((r) => !rbUsable(r, { subj })).map((r) => `${r.name}: ${rbWhy(r, { subj })}`)),
-  RB_SAVED,
-];
 
 const buildHTML = () => `<div class="rv rv-b" data-rb>
     <div class="rv-top" data-quiet>
@@ -152,7 +145,7 @@ const buildHTML = () => `<div class="rv rv-b" data-rb>
     </div>
     <div class="ed-plate rv-stage rv-b__stage" data-palette="indigo" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <figure class="rv-win" aria-label="The Start a review sheet">
-        <div class="rv-win__bar"><b>Start a review</b><small class="ed-reserve"><span data-rb-line>${SUBJECTS.pending.line}</span>${reserveHTML(Object.values(SUBJECTS).map((s) => s.line))}</small></div>
+        <div class="rv-win__bar"><b>Start a review</b><small data-rb-line>${SUBJECTS.pending.line}</small></div>
         <div class="rv-b__body">
           <section class="rv-step" aria-label="Step 1">
             <header><span class="rv-step__n">Step 1</span><b>Who reviews</b><small>Reviews the same changes</small></header>
@@ -182,7 +175,7 @@ const buildHTML = () => `<div class="rv rv-b" data-rb>
         <button type="button" class="rv-btn" data-rb-save aria-pressed="false">Save as workflow</button>
       </aside>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rb-status>${esc(rbSay(RB_START))}</span>${reserveHTML(RB_SAYS.map(esc))}</p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rb-status>${esc(rbSay(RB_START))}</p></div>
   </div>`;
 
 function mountBuild(sec) {
@@ -237,7 +230,7 @@ function mountBuild(sec) {
   q('[data-rb-focus]').addEventListener('input', changed);
   q('[data-rb-save]').addEventListener('click', (e) => {
     const b = e.currentTarget; b.setAttribute('aria-pressed', 'true'); b.setAttribute('data-done', ''); b.textContent = '✓ Saved as a workflow';
-    q('[data-rb-status]').textContent = RB_SAVED;
+    q('[data-rb-status]').textContent = 'Saved as a workflow: the same roster, steps and options are one press away next time, or on a trigger in Workflows.';
   });
   q('[data-rb-copy]').addEventListener('click', (e) => {
     const b = e.currentTarget;
@@ -357,16 +350,6 @@ const rdGlance = (F, sent, answered) => {
   return { calm: fixed > 0 && F.filter((f) => f.sev === 'Blocker' && f.state !== 'fixed').length === 0, text: `${blockers} blockers found · ${fixed ? `${fixed} fixed` : sent ? 'fixes in progress' : answered ? '3 pending' : 'Codex has a question'}` };
 };
 const RD_SAY_START = 'Three agents, a double-check and two teammates reviewed the same change. One blocker is already marked Implement fix.';
-const RD_SAY_FIXED = 'Fixed and linked to its commit. Start round 2 when you want the reviewers to look again; nothing loops on its own.';
-const RD_SAY_EXPLAIN = 'An explanation of the findings, labelled “not a verdict”: you still decide each one.';
-const RD_SAY_VERDICT = 'Your verdict belongs to this round. Required people are asked again on the next one.';
-const rdSayDecided = (f) => `${f.t}: ${DEC_LABEL[f.state]}. You make every call; nothing is decided for you.`;
-const rdSayTask = (f) => `Created a task in PRs & Issues from “${f?.t}”, with a link back to this Review.`;
-const rdSaySubmitted = (l) => `You submitted “${l}” for round 1. Verdicts come from people, never from an agent.`;
-/* The status line's longest lines, as ghosts (engines/reserve.js), so a press never changes the caption's height. */
-const RD_SAYS = [RD_SAY_START, RD_SAY_FIXED, RD_SAY_EXPLAIN, RD_SAY_VERDICT, ...RD_VERDICT.map(([, l]) => rdSaySubmitted(l)),
-  ...RD_FIND.flatMap((f) => [rdSayTask(f), ...Object.keys(DEC_LABEL).map((state) => rdSayDecided({ ...f, state }))]),
-  ...Object.values(PEOPLE).map((p) => `Your reply went to ${p.short}. People and agents share one thread per finding.`)];
 const RD_START = RD_FIND.map((f) => ({ ...f, state: f.d }));
 const rdRow = (f, i) => `<li class="rp-f" data-f="${i}" data-sev="${f.sev}" data-state="${RD_START[i].state}">
     <div class="rp-f__row"><button type="button" class="rp-f__head" aria-expanded="${i === 0}" aria-controls="rd-b${i}"><span class="rp-f__gl" data-rd-gl>${RI[DEC_ICON[RD_START[i].state]]}</span><span class="rp-f__tx"><b>${esc(f.t)}</b><span class="rp-f__meta"><span>${f.sev}</span><code>${esc(f.loc)}</code><span class="rp-by">${rpBy(f.by)}${esc(f.person ? `${PEOPLE[f.person].name} · line comment` : rpWho(f.by))}</span>${f.ver && !f.person ? `<span${f.ver === 'Verified' ? '' : ' data-tone="warn"'}>${f.ver === 'Verified' ? '✓ ' : ''}${esc(f.ver)}</span>` : ''}</span></span></button>
@@ -408,7 +391,7 @@ const decideHTML = () => `<div class="rv rp" data-rd>
         </div>
       </figure>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rd-status>${RD_SAY_START}</span>${reserveHTML(RD_SAYS.map(esc))}</p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rd-status>${RD_SAY_START}</p></div>
   </div>`;
 
 function mountDecide(sec) {
@@ -499,7 +482,7 @@ function mountDecide(sec) {
     say(`Sent ${word} to this session. Each one is verified first, then fixed.`); paintList();
     idx.forEach((i, k) => later(1500 + k * 900, () => {
       F[i].state = 'fixed'; F[i].sha = ['a5c09e2', 'c71d0b4', '9e3f2a1'][k] || 'a5c09e2'; paintRow(i); paintList();
-      if (k === idx.length - 1) say(RD_SAY_FIXED);
+      if (k === idx.length - 1) say('Fixed and linked to its commit. Start round 2 when you want the reviewers to look again; nothing loops on its own.');
     }));
   };
 
@@ -509,7 +492,7 @@ function mountDecide(sec) {
     if (!t.closest('.rp-menu')) closePops();
     const head = t.closest('.rp-f__head'); if (head) { setOpen(+head.closest('[data-f]').dataset.f); return; }
     const d = t.closest('[data-rd-d]');
-    if (d) { const i = +d.closest('[data-f]').dataset.f; F[i].state = d.dataset.rdD; paintRow(i); paintList(); say(rdSayDecided(F[i])); return; }
+    if (d) { const i = +d.closest('[data-f]').dataset.f; F[i].state = d.dataset.rdD; paintRow(i); paintList(); say(`${F[i].t}: ${DEC_LABEL[F[i].state]}. You make every call; nothing is decided for you.`); return; }
     const sg = t.closest('[data-rd-sug]'); if (sg) { ask(sg.closest('[data-f]'), sg.textContent); return; }
     const pill = t.closest('[data-rd-pill]'); if (pill) { filter = pill.dataset.rdPill; paintList(); return; }
     const qa1 = t.closest('[data-rd-qa]'); if (qa1) { qa('[data-rd-qa]').forEach((b) => b.setAttribute('aria-checked', String(b === qa1))); return; }
@@ -520,22 +503,22 @@ function mountDecide(sec) {
     }
     const pop = (btnSel, popSel) => { const b = t.closest(btnSel); if (!b) return false; const p = b.parentElement.querySelector(popSel); const show = p.hidden; closePops(p); p.hidden = !show; b.setAttribute('aria-expanded', String(show)); return true; };
     if (pop('[data-rd-more]', '[data-rd-more-pop]') || pop('[data-rd-dest-btn]', '[data-rd-dest-pop]') || pop('[data-rd-row-more]', '[data-rd-row-pop]')) return;
-    if (t.closest('[data-rd-explain]')) { closePops(); const p = q('[data-rd-explain-p]'); p.hidden = !p.hidden; if (!p.hidden) say(RD_SAY_EXPLAIN); return; }
+    if (t.closest('[data-rd-explain]')) { closePops(); const p = q('[data-rd-explain-p]'); p.hidden = !p.hidden; if (!p.hidden) say('An explanation of the findings, labelled “not a verdict”: you still decide each one.'); return; }
     if (t.closest('[data-rd-link]')) { closePops(); say('Copied a link to this Review. Anyone it is shared with opens the same record.'); return; }
-    if (t.closest('[data-rd-task]')) { closePops(); say(rdSayTask(F[open])); return; }
+    if (t.closest('[data-rd-task]')) { closePops(); say(`Created a task in PRs & Issues from “${F[open]?.t}”, with a link back to this Review.`); return; }
     const ds = t.closest('[data-rd-dest]');
     if (ds) { dest = ds.dataset.rdDest; qa('[data-rd-dest]').forEach((b) => b.setAttribute('aria-checked', String(b === ds))); q('[data-rd-dest-l]').textContent = ds.textContent; closePops(); say(`Fixes will go to ${{ this: 'this session', other: 'another session you pick', draft: 'a new session draft' }[dest]}.`); return; }
     if (t.closest('[data-rd-copy]')) { try { navigator.clipboard?.writeText(chosen().map((f) => `Fix: ${f.t} (${f.loc})`).join('\n')).catch(() => {}); } catch { /* clipboard unavailable */ } say('Copied a fix prompt for the chosen findings: paste it into any tool.'); return; }
     if (t.closest('[data-rp-copy]')) { say('Copied the suggested fix.'); return; }
     if (t.closest('[data-rd-impl]')) { implement(); return; }
     if (t.closest('[data-rd-open]')) { say('The session opens in its own tab, beside this Review.'); return; }
-    if (t.closest('[data-rd-submit-open]')) { const p = q('[data-rd-submit]'); p.hidden = !p.hidden; if (!p.hidden) say(RD_SAY_VERDICT); return; }
+    if (t.closest('[data-rd-submit-open]')) { const p = q('[data-rd-submit]'); p.hidden = !p.hidden; if (!p.hidden) say('Your verdict belongs to this round. Required people are asked again on the next one.'); return; }
     const v = t.closest('[data-rd-v]'); if (v) { qa('[data-rd-v]').forEach((b) => b.setAttribute('aria-checked', String(b === v))); return; }
     if (t.closest('[data-rd-submit-go]')) {
       const l = q('[data-rd-v][aria-checked="true"]').textContent; q('[data-rd-submit]').hidden = true;
       const you = root.querySelector('.rp-step:last-child .rp-parts li:nth-child(2)');
       if (you) { you.innerHTML = `${rpAv('you', 18)}<b>You</b><span>Required</span><span aria-hidden="true">·</span><span data-tone="${l === 'Approve' ? 'ok' : 'warn'}">${l === 'Approve' ? 'Approved' : l === 'Comment' ? 'Commented' : 'Changes requested'}</span>`; }
-      say(rdSaySubmitted(l)); return;
+      say(`You submitted “${l}” for round 1. Verdicts come from people, never from an agent.`); return;
     }
     if (t.closest('[data-rd-reset]')) reset();
   });
@@ -618,9 +601,8 @@ const rrCounts = (S) => {
 };
 const rrFindingsHTML = (S) => { const { gn } = rrCounts(S); return `<div data-rr-findings>${['Blockers', 'Should fix'].map((g) => `<section><h5 class="rp-gt">${g} <small data-rr-gn="${g}">${gn[g] || 0}</small></h5><ul class="rp-sheet">${RR_ROWS.map((r, i) => { if (SEV_GROUP[r.sev] !== g) return ''; const x = rrRow(r, S); return `<li class="rp-f" data-rr-row="${i}"${x.absent ? ' hidden' : ` data-state="${x.dec}"`}><div class="rp-f__row"><div class="rp-f__head"><span class="rp-f__gl" data-rr-gl>${x.absent ? '' : RI[DEC_ICON[x.dec]]}</span><span class="rp-f__tx"><b>${esc(r.t)}</b><span class="rp-f__meta"><span>${r.sev}</span><code>${esc(r.loc)}</code><span class="rp-by">${rpBy(r.by)}${esc(r.person ? `${PEOPLE[r.person].name} · line comment` : rpWho(r.by))}</span><span data-rr-mark${x.m ? ` data-tone="${x.m[1]}"` : ' hidden'}>${x.m ? x.m[0] : ''}</span></span></span></div><div class="rp-f__dec" data-rr-dec${x.tone ? ` data-tone="${x.tone}"` : ''}>${x.absent ? '' : x.html}</div></div></li>`; }).join('')}</ul></section>`).join('')}
 <div class="rp-foot-lines"><p>${RI.history}<span>1 finding was already on main before these changes. <button type="button" class="rp-link" data-rr-before>Show</button></span></p><p data-rr-before-row hidden>${RI.later}<span><b style="font-weight:500;color:var(--fg)">Settings import skips schema validation</b> · Seen before · also in Security sweep, 3 days ago</span></p></div></div>`; };
-const rrFindingsGhost = (S) => rrFindingsHTML(S).replace('<p data-rr-before-row hidden>', '<p>').replace(/ data-rr-(?!row)[a-z-]+(="[^"]*")?/g, '');
+const rrFindingsGhost = (S) => rrFindingsHTML(S).replace(/ data-rr-(?!row)[a-z-]+(="[^"]*")?/g, '');
 const RR_NOTICE0 = rrNotice(RR_START);
-const RR_SUBMIT = `<div class="rp-sheet rp-submit rr-submit" data-rr-submit hidden><p class="rp-submit__t">Submit your review · round 2</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-rr-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rr-submit-go>Submit review</button></div></div>`;
 const roundsHTML = () => `<div class="rv rp" data-rr>
     <div class="rv-top" data-quiet><p class="rv-hint">Switch rounds in the steps, then open Activity to see every step on one record.</p></div>
     <div class="ed-plate rv-stage" data-rr-stage data-palette="indigo" data-disc="0.5,0.18,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -628,10 +610,11 @@ const roundsHTML = () => `<div class="rv rp" data-rr>
         ${rpTitlebar([['chat', 'Fix settings modal remount', false], ['list', 'Review · Fix settings modal remount', true]])}
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><code data-rr-sha>4f2a91c</code><i>·</i><span data-rr-sub>Round 1 · 3 steps</span></p></div>
-            <div class="rp-h__acts rr-acts"><button type="button" class="rp-primary" data-rr-submit-open hidden>Submit review</button>${RR_SUBMIT}</div></header>
+            <div class="rp-h__acts"><button type="button" class="rp-primary" data-rr-submit-open hidden>Submit review</button></div></header>
           <p class="rp-glance" data-rr-glance><i></i><span class="ed-reserve"><span data-rr-glance-t>${RR_GLANCE[1]}</span>${reserveHTML(Object.values(RR_GLANCE))}</span></p>
           <div class="ed-reserve"><p class="rp-notice" data-rr-notice${RR_NOTICE0.warn ? ' data-warn' : ''}>${RR_NOTICE0.html}</p>${reserveHTML(RR_STEP_STATES.slice(0, 3).map((st) => { const nt = rrNotice(st); return `<p class="rp-notice"${nt.warn ? ' data-warn' : ''}>${nt.html.replace(' data-rr-retry', '')}</p>`; }), 'div')}</div>
           <div class="ed-reserve rr-steps">${rrStepsSheet(true, rrSteps(1, RR_START).map(rpStep).join(''))}${reserveHTML(RR_STEP_STATES.map((st) => rrStepsSheet(false, rrSteps(st.round, st).map(rpStep).join(''))), 'div')}</div>
+          <div class="rp-sheet rp-submit" data-rr-submit hidden><p class="rp-submit__t">Submit your review · round 2</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-rr-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rr-submit-go>Submit review</button></div></div>
           <div class="rp-tabs" role="tablist" aria-label="Review sections"><button type="button" role="tab" class="rp-tab" aria-selected="true" data-rr-tab="findings">Findings <small data-rr-n>${rrCounts(RR_START).shown}</small></button><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Runs <small>8</small></span><button type="button" role="tab" class="rp-tab" aria-selected="false" data-rr-tab="activity">Activity</button></div>
           <div class="rr-body ed-reserve">${rrFindingsHTML(RR_START)}
           <ol class="rp-log" data-rr-log hidden aria-label="Activity"></ol>${reserveHTML([rrFindingsGhost({ ...RR_START, round: 1 }), rrFindingsGhost({ ...RR_START, round: 2 })], 'div')}</div>
@@ -687,7 +670,7 @@ function mountRounds(sec) {
   root.addEventListener('click', (e) => {
     const t = e.target;
     const r = t.closest('[data-rr-round]'); if (r) { touched = true; setRound(+r.dataset.rrRound); return; }
-    const tab = t.closest('[data-rr-tab]'); if (tab) { touched = true; S.tab = tab.dataset.rrTab; render(false); if (S.tab === 'activity') { const lg = q('[data-rr-log]'); lg.scrollTop = lg.scrollHeight; say(RR_SAY.activity); } return; }
+    const tab = t.closest('[data-rr-tab]'); if (tab) { touched = true; S.tab = tab.dataset.rrTab; render(false); if (S.tab === 'activity') say(RR_SAY.activity); return; }
     if (t.closest('[data-rr-retry]')) { touched = true; S.retried = true; render(false); say(RR_SAY.retry); return; }
     if (t.closest('[data-rr-before]')) { const p = q('[data-rr-before-row]'); p.hidden = !p.hidden; return; }
     if (t.closest('[data-rr-submit-open]')) { touched = true; const p = q('[data-rr-submit]'); p.hidden = !p.hidden; return; }
@@ -780,7 +763,7 @@ const tourHTML = () => `<div class="rv rv-t" data-rt data-view="tour">
             </section>
           </div>
         </div>
-        <div class="rv-t__nav"><span class="rv-t__dots" aria-hidden="true">${TOUR.map((s, i) => `<i data-rt-dot="${i}"${i === 0 ? ' data-on' : ''}></i>`).join('')}</span><button type="button" class="rv-btn rv-btn--ghost" data-rt-go="-1" disabled>Previous</button><button type="button" class="rv-btn" data-rt-go="1">Next</button></div>
+        <div class="rv-t__nav"><span class="rv-t__dots" aria-hidden="true">${TOUR.map((s, i) => `<i data-rt-dot="${i}"${i === 0 ? ' data-on' : ''}></i>`).join('')}</span><button type="button" class="rv-btn rv-btn--ghost" data-rt-go="-1">Previous</button><button type="button" class="rv-btn" data-rt-go="1">Next</button></div>
       </figure>
     </div>
     <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rt-status>${esc(RT_SAY.stop(0))}</span>${reserveHTML([RT_SAY.files, ...TOUR.map((_, i) => RT_SAY.stop(i))].map(esc))}</p><p class="rv-note">Every file stays one click away; the walkthrough only changes the reading order.</p></div>
@@ -849,7 +832,7 @@ function mountTour(sec) {
   // First view: open on Files A–Z, then let the walkthrough take over at Stop A.
   const intro = () => { stop(); if (reduced()) { go(0); return; } files(); timer = setTimeout(() => go(0), 1900); };
   q('[data-rt-replay]').addEventListener('click', intro);
-  paintAll(root);
+  paintAll(root); go(0);
   new IntersectionObserver(([e]) => { if (e.isIntersecting && !played) { played = true; intro(); } }, { threshold: 0.35 }).observe(sec);
 }
 
@@ -871,11 +854,6 @@ const STOPS = [
 ];
 const SCORES = [{ m: 'claude', n: 'Claude Code', s: 4, why: 'Clear fix, one test gap' }, { m: 'codex', n: 'Codex', s: 3, why: 'Store subscription unconfirmed' }, { m: 'coderabbit', n: 'CodeRabbit', s: 4, why: 'Style notes only' }];
 
-const rkSayStop = (i) => `Stop ${i + 1} of ${STOPS.length}: ${STOPS[i].t.toLowerCase()}.`;
-const RK_SAY_ALL = 'All 5 stops reviewed. Your marks sync to every device signed in to your Account.';
-const RK_SAY_SCORES = 'Each reviewer scores the change; the round shows the lowest. Choose lowest or median in Settings. It is a signal, not a merge check.';
-/* The caption's lines as ghosts (engines/reserve.js): every stop, the marks and the scores line keep one height. */
-const RK_SAYS = [...STOPS.map((_, i) => rkSayStop(i)), RK_SAY_ALL, RK_SAY_SCORES, `Stop ${STOPS.length} is no longer marked reviewed.`, `${STOPS.length - 1} of ${STOPS.length} reviewed. Your mark syncs to your other devices.`];
 const walkHTML = () => `<div class="rv rv-k" data-rk>
     <div class="rv-top" data-quiet><p class="rv-hint">Mark each stop reviewed, or jump to any stop in Contents.</p><button type="button" class="ed-bars__replay" data-rk-reset>${AGAIN}<span>Reset</span></button></div>
     <div class="ed-plate rv-stage" data-palette="indigo" data-disc="0.58,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -897,7 +875,7 @@ const walkHTML = () => `<div class="rv rv-k" data-rk>
         <div class="rv-k__nav"><button type="button" class="rv-btn rv-btn--ghost" data-rk-go="-1">Previous</button><button type="button" class="rv-btn" data-rk-mark aria-pressed="false">Mark reviewed</button><button type="button" class="rv-btn rv-btn--ghost" data-rk-go="1">Next</button></div>
       </figure>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rk-status>${esc(rkSayStop(0))}</span>${reserveHTML(RK_SAYS.map(esc))}</p><p class="rv-note">Reviewed marks sync to your Account and stay through line shifts.</p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rk-status>Stop 1 of 5: why the modal remounted.</p><p class="rv-note">Reviewed marks sync to your Account and stay through line shifts.</p></div>
   </div>`;
 
 function mountWalk(sec) {
@@ -914,22 +892,22 @@ function mountWalk(sec) {
     q('.rv-k__bar i').style.setProperty('--p', `${(done.size / STOPS.length) * 100}%`);
     if (focus) qa('[data-rk-stop]')[cur].focus();
   };
-  qa('[data-rk-stop]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(+b.dataset.rkStop); q('[data-rk-status]').textContent = rkSayStop(cur); }));
-  qa('[data-rk-go]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(cur + +b.dataset.rkGo); q('[data-rk-status]').textContent = rkSayStop(cur); }));
+  qa('[data-rk-stop]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(+b.dataset.rkStop); q('[data-rk-status]').textContent = `Stop ${cur + 1} of ${STOPS.length}: ${STOPS[cur].t.toLowerCase()}.`; }));
+  qa('[data-rk-go]').forEach((b) => b.addEventListener('click', () => { clearTimeout(timer); go(cur + +b.dataset.rkGo); q('[data-rk-status]').textContent = `Stop ${cur + 1} of ${STOPS.length}: ${STOPS[cur].t.toLowerCase()}.`; }));
   q('[data-rk-mark]').addEventListener('click', () => {
     clearTimeout(timer);
     if (done.has(cur)) { done.delete(cur); go(cur); q('[data-rk-status]').textContent = `Stop ${cur + 1} is no longer marked reviewed.`; return; }
     done.add(cur); go(cur);
-    if (done.size === STOPS.length) { q('[data-rk-status]').textContent = RK_SAY_ALL; return; }
+    if (done.size === STOPS.length) { q('[data-rk-status]').textContent = 'All 5 stops reviewed. Your marks sync to every device signed in to your Account.'; return; }
     q('[data-rk-status]').textContent = `${done.size} of ${STOPS.length} reviewed. Your mark syncs to your other devices.`;
     const nextOpen = [...Array(STOPS.length).keys()].map((k) => (cur + 1 + k) % STOPS.length).find((k) => !done.has(k));
     timer = setTimeout(() => go(nextOpen), reduced() ? 0 : 520);
   });
   q('[data-rk-all]').addEventListener('click', (e) => {
     const p = q('#rk-scores'); p.hidden = !p.hidden; e.currentTarget.setAttribute('aria-expanded', String(!p.hidden)); e.currentTarget.textContent = p.hidden ? 'Show all' : 'Hide';
-    if (!p.hidden) q('[data-rk-status]').textContent = RK_SAY_SCORES;
+    if (!p.hidden) q('[data-rk-status]').textContent = 'Each reviewer scores the change; the round shows the lowest. Choose lowest or median in Settings. It is a signal, not a merge check.';
   });
-  q('[data-rk-reset]').addEventListener('click', () => { clearTimeout(timer); done.clear(); go(0); q('[data-rk-status]').textContent = rkSayStop(0); });
+  q('[data-rk-reset]').addEventListener('click', () => { clearTimeout(timer); done.clear(); go(0); q('[data-rk-status]').textContent = 'Stop 1 of 5: why the modal remounted.'; });
   go(0);
   paintAll(root);
 }

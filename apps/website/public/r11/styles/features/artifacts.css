@@ -845,9 +845,6 @@ html.light .ed--artifacts {
   min-width: 0;
   padding: 16px 18px 20px;
 }
-/* The live list sits over an invisible copy of the opening grid (artifacts.js LIB_RESERVE), which alone sizes the area
-   (contain: size), so the window keeps one height and a longer view scrolls inside it. */
-.ed--artifacts .bab-list-live { min-width: 0; contain: size; overflow-y: auto; scrollbar-width: thin; }
 .ed--artifacts .bab-pane {
   display: grid;
   align-content: start;
@@ -1148,15 +1145,13 @@ html.light .ed--artifacts {
   .ed--artifacts .bab-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .ed--artifacts .bab-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
   .ed--artifacts .bab-row__m { display: none; }
-  /* On a phone an opened artifact is its own page; Back returns to the list. The page covers the list inside the same
-     window, so opening and going back keep the window's height. */
-  .ed--artifacts .bab-win { position: relative; }
+  /* On a phone an opened artifact is its own page; Back returns to the list. */
   .ed--artifacts .bab-pane { display: none; border-top: 0; background: none; padding: 14px; }
-  .ed--artifacts .bab[data-page='1'] .bab-pane { display: grid; position: absolute; inset: 0; overflow-y: auto; }
+  .ed--artifacts .bab[data-page='1'] .bab-pane { display: grid; }
   .ed--artifacts .bab[data-page='1'] .bab-body,
   .ed--artifacts .bab[data-page='1'] .bab-tools,
   .ed--artifacts .bab[data-page='1'] .bab-kinds,
-  .ed--artifacts .bab[data-page='1'] .bab-head { visibility: hidden; }
+  .ed--artifacts .bab[data-page='1'] .bab-head { display: none; }
   .ed--artifacts .bab-back { display: inline-flex; }
   .ed--artifacts .bab-pane__head { flex-wrap: wrap; }
   .ed--artifacts .bab-back { flex-basis: 100%; margin-bottom: 4px; }
@@ -1366,7 +1361,7 @@ html.light .ed--artifacts {
 .ed--artifacts .bal-act b { font-weight: 500; color: var(--fg); }
 .ed--artifacts .bal-act .bda-mini { margin-left: auto; }
 .ed--artifacts .bal-foot small { flex: 1 1 200px; font-size: 12px; }
-.ed--artifacts .bal :is(.bal-act, .bal-foot) .bda-mini,
+.ed--artifacts .bal .bda-mini,
 .ed--artifacts .bas .bda-mini { pointer-events: none; }
 @media (max-width: 720px) {
   .ed--artifacts .bal { min-width: 0; max-width: 100%; }

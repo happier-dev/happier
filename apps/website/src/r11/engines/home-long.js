@@ -1,4 +1,4 @@
-// The long home (the default): the room, the feature map, six chapters with the example day and its following line, the
+// The long home (the default): the room, the feature map, seven chapters with the example day and its following line, the
 // Bots, the same app on every screen, everything else, and the closing argument. It is the hub of the feature pages: every
 // chapter header, ledger row, card and map entry leads to its page (features-index.js names them, page-data.js says which).
 // Rendered before home.js wires the parts it owns. /?short=1 shows the short home instead (home-short.js).
@@ -184,8 +184,7 @@ const AFTER = {
 
 // ── The thread's stops ──────────────────────────────────────────────────────────────────────────────────────────────
 const wantNote = () => '';
-// A stop's side note: [icon, text, href?, link text?].
-const stopNote = (s) => (s.note ? `<p class="stop__note">${icon(s.note[0], 28)}<span>${esc(s.note[1])}${s.note[2] ? ` ${go(s.note[2], s.note[3])}` : ''}</span></p>` : '');
+const stopNote = (s) => (s.note ? `<p class="stop__note">${icon(s.note[0], 28)}<span>${esc(s.note[1])}</span></p>` : '');
 const stopHead = (s) => `<div class="stop__head" data-quiet><p class="stamp"><i class="node" data-node></i><time>${s.time}</time></p><h3 class="stop__h">${s.face ? `<img class="face" data-face="${s.face}" src="${REAL}bots/${s.face}-${theme()}-256.png" alt="">` : ''}${esc(s.h)}</h3><p class="stop__p">${esc(s.p)}</p></div>`;
 const pdisc = (s) => (s.align === 'end' ? '0.12,0.12,0.42' : s.align === 'start' ? '0.88,0.12,0.42' : '0.5,0.14,0.6');
 function stopHTML(s) {

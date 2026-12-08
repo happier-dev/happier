@@ -150,16 +150,7 @@
 .ed--deployments .dpl-rg__fixtxt { display: grid; gap: 2px; min-width: 0; }
 .ed--deployments .dpl-rg__fixtxt b { font-size: 14px; font-weight: 500; color: var(--fg); }
 .ed--deployments .dpl-rg__fixtxt span { font-size: 12.5px; line-height: 1.4; color: var(--fg-3); }
-/* The fix list, each fix's review and "Nothing to fix" share one cell (deployments.js), which keeps the tallest. A fixed row
-   keeps its place at the end of the list, unseen, and Start over keeps its place in the foot, so fixing and starting over
-   never move the page either. */
-.ed--deployments .dpl-rg__fixstack { display: grid; }
-.ed--deployments .dpl-rg__fixstack > * { grid-area: 1 / 1; align-self: start; }
-.ed--deployments .dpl-rg__fixstack > [hidden] { display: block; visibility: hidden; }
-.ed--deployments .dpl-rg__fixstack[data-view='review'] > .dpl-rg__fixes { visibility: hidden; }
-.ed--deployments .dpl-rg__fix[hidden] { display: block; order: 1; visibility: hidden; }
-.ed--deployments .dpl-rg__foot > [data-rg-reset][hidden] { display: inline-flex; visibility: hidden; }
-.ed--deployments .dpl-rg__review { padding: 12px 14px; border-radius: 12px; background: var(--bg-1); border: 1px solid var(--line-2); }
+.ed--deployments .dpl-rg__review { margin: 0 12px 12px; padding: 12px 14px; border-radius: 10px; background: var(--bg-1); border: 1px solid var(--line-2); }
 .ed--deployments .dpl-rg__review p { margin: 0 0 10px; display: grid; gap: 3px; font-size: 13px; line-height: 1.45; color: var(--fg-3); }
 .ed--deployments .dpl-rg__review p b { font-size: 14px; font-weight: 500; color: var(--fg); }
 .ed--deployments .dpl-rg__reviewbtns { display: flex; flex-wrap: wrap; gap: 8px; }

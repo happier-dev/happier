@@ -5,7 +5,7 @@ import { fieldOptions, skyOptions } from '../engines/calm.js';
 import { createSky } from '../engines/moods.js';
 import { attachDots } from '../engines/dotfield.js';
 import { SCENES } from '../engines/art.js';
-import { STORE_KINDS, storeKindAnchor } from '../storeKinds';
+import { STORE_KINDS } from '../storeKinds';
 import { createStoreData } from '../storeData.js';
 import { ALPHA_MODE } from '../engines/alpha-shim.js';
 
@@ -376,7 +376,7 @@ function paintKinds() {
   const counts = Object.fromEntries(KINDS.map((k) => [k.id, countOf(k.id)]));
   kindsEl.insertAdjacentHTML('beforeend',
     `<button class="kind" type="button" data-kind="all" aria-pressed="true">All <span class="n">${fmtN(DATA.total)}</span></button>` +
-    KINDS.map((k) => `<button class="kind" type="button" id="${storeKindAnchor(k.id)}" data-kind="${k.id}" aria-pressed="false">${esc(k.label)}${counts[k.id] ? ` <span class="n">${fmtN(counts[k.id])}</span>` : ''}</button>`).join(''));
+    KINDS.map((k) => `<button class="kind" type="button" data-kind="${k.id}" aria-pressed="false">${esc(k.label)}${counts[k.id] ? ` <span class="n">${fmtN(counts[k.id])}</span>` : ''}</button>`).join(''));
   moveIndicator(false);
   addEventListener('resize', () => moveIndicator(false));
   document.fonts?.ready.then(() => moveIndicator(false));
@@ -699,8 +699,7 @@ async function route() {
   if (!DATA) return;
   const hash = location.hash;
   const h = hash.slice(1);
-  const kind = KINDS.find((item) => storeKindAnchor(item.id) === h);
-  if (kind) { closeSheet(); showStore(); setKind(kind.id, { scroll: true }); return; }
+  if (h.startsWith('kind-') && KIND[h.slice(5)]) { closeSheet(); showStore(); setKind(h.slice(5), { scroll: true }); return; }
   const page = h.startsWith('page-');
   if (page || h.startsWith('item-')) {
     const it = await storeData.detail(page ? 'item-' + h.slice(5) : h).catch(() => null);
@@ -833,7 +832,7 @@ function pageHTML(it) {
     ['Updated', fmtDate(it.updatedAt) || na],
   ];
   const links = [['Website', safeUrl(it.links?.website)], ['Repository', safeUrl(it.links?.repository)], ['Docs', safeUrl(it.links?.docs)]].filter((l) => l[1]);
-  return `<nav class="lp__crumb" aria-label="Breadcrumb"><a href="#store">Store</a><span aria-hidden="true">/</span><a href="#${storeKindAnchor(it.kind)}">${esc(k.label)}</a><span aria-hidden="true">/</span><span aria-current="page">${esc(it.title)}</span></nav>
+  return `<nav class="lp__crumb" aria-label="Breadcrumb"><a href="#store">Store</a><span aria-hidden="true">/</span><a href="#kind-${it.kind}">${esc(k.label)}</a><span aria-hidden="true">/</span><span aria-current="page">${esc(it.title)}</span></nav>
     <header class="lp__hero">
       ${step(prev, 'prev')}
       <div class="lp__main">

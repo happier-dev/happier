@@ -187,7 +187,6 @@ code, kbd, .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0
   font-size: 14px; font-weight: 400; color: var(--fg-2); transition: color .2s, background-color .2s; }
 .nav__link:hover { color: var(--fg); }
 .nav__link[aria-current="page"] { color: var(--fg); }
-.nav__stars { display: inline-flex; flex: none; inline-size: 31px; }
 .nav__link .count { font: 400 12px/1 var(--sans); font-variant-numeric: tabular-nums; color: var(--fg-3); }
 .nav__theme { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; color: var(--fg-2); margin-left: 2px; }
 .nav__theme:hover { color: var(--fg); background: var(--fill); }

@@ -120,8 +120,7 @@
   gap: clamp(20px, 3vw, 36px);
 }
 .ed--profiles .pp-try__scroll {
-  /* A fixed window: a shorter layout leaves the page's own background below it instead of resizing the demo. */
-  height: min(78vh, 780px);
+  max-height: min(78vh, 780px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -215,24 +214,17 @@
 .ed--profiles .pp-gal__tabs {
   margin-bottom: 24px;
 }
-/* Every family sits in one cell, so the gallery keeps the height of its tallest family and switching never moves the page
-   (engines/reserve.js). A shorter family spreads the spare height over its rows: each chart stays centred on its paper. */
-.ed--profiles .pp-gal__stage {
-  display: grid;
-}
 .ed--profiles .pp-gal__panel {
-  grid-area: 1 / 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: start;
   gap: 20px;
-  visibility: hidden;
 }
-.ed--profiles .pp-gal__panel[data-on] {
-  visibility: visible;
+.ed--profiles .pp-gal__panel[hidden] {
+  display: none;
 }
 .ed--profiles .pp-gal__item {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
   gap: 12px;
   margin: 0;
   min-width: 0;
@@ -241,8 +233,6 @@
   grid-column: 1 / -1;
 }
 .ed--profiles .pp-gal__shot {
-  display: grid;
-  align-content: center;
   padding: clamp(14px, 2vw, 22px);
   border-radius: 14px;
   background: var(--pp-paper);
@@ -380,7 +370,7 @@
     padding: 10px;
   }
   .ed--profiles .pp-try__scroll {
-    height: min(72vh, 640px);
+    max-height: min(72vh, 640px);
   }
   .ed--profiles .pp-bar__url {
     flex-basis: auto;
@@ -415,7 +405,7 @@
    separate list of five badges and the README's opening paragraph return on wider screens. */
 @media (max-width: 720px) {
   .ed--profiles .pp-try__side .aui-group:nth-last-child(1 of .aui-group) { display: none; }
-  .ed--profiles .pp-try__scroll { height: 400px; }
+  .ed--profiles .pp-try__scroll { max-height: 400px; }
   .ed--profiles .pp-emb__side > .pp-try__h:first-child, .ed--profiles .pp-emb__badges, .ed--profiles .pp-readme__badges + .pp-readme__p { display: none; }
 }
 

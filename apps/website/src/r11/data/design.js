@@ -9,7 +9,6 @@
 // Every demo draws one fictional project (Northwind, a coffee roaster's site) so the page reads as one piece of work.
 import { icon, mark, you, say, tools } from '../engines/aui.js';
 import { storeKindHref } from '../storeKinds.ts';
-import { reserveHTML } from '../engines/reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -821,7 +820,7 @@ const MIX_HTML = `<div class="dz-mix" data-dz-mix data-done="false">
         <ol class="dz-vars">${VARIANTS.map(thumb).join('')}</ol>
         <div class="dz-mix__out">
           <div class="dz-mix__res">
-            <p class="dz-mix__rl">${I.mix}<b>Mixed</b><span class="ed-reserve"><span data-dz-mix-say>${esc(mixSay(MIX0.hero, MIX0.plans))}</span>${reserveHTML(VARIANTS.flatMap((_, h) => VARIANTS.map((__, p) => esc(mixSay(h, p)))))}</span></p>
+            <p class="dz-mix__rl">${I.mix}<b>Mixed</b><span data-dz-mix-say>${esc(mixSay(MIX0.hero, MIX0.plans))}</span></p>
             <div class="dz-frame dz-frame--desk dz-mix__frame"><div class="dz-frame__box" data-dz-mix-page>${nwPage({ hero: VARIANTS[MIX0.hero].hero, plans: VARIANTS[MIX0.plans].plans })}</div></div>
           </div>
           <div class="dz-mix__go">
@@ -1111,36 +1110,35 @@ const IMPORT_HTML = `<div class="aui dz-win dz-imp">
 const HL_FROM = 'Fresh coffee, on your schedule';
 const HL_TO = 'Coffee on your schedule';
 const SC_SAY = {
+  idle: 'Select a layer and tell me what to change.',
   applied: `Changed the headline to “${HL_TO}”. It is still the same layer and style.`,
   undone: 'Undone. The headline is back as it was.',
 };
-// It opens on the finished edit (the headline selected, the change applied, Undo ready), so the idea reads before any
-// click; Undo and Apply replay it.
 const sideCanvasPage = () =>
   nwPage({ vp: 'desk' }).replace(
-    `<h4>${HL_FROM}`,
-    `<h4 class="dzs__hl" data-dzs-hl>${HL_TO}`,
+    '<h4>',
+    '<h4 class="dzs__hl" role="button" tabindex="0" aria-label="Select the headline" data-dzs-hl>',
   );
-const SIDE_CANVAS_HTML = `<div class="dzs" data-dzs data-state="applied" data-sel>
+const SIDE_CANVAS_HTML = `<div class="dzs" data-dzs data-state="idle">
   <div class="aui dz-win dzs__win">
     <div class="dz-bar" aria-hidden="true">
       <span class="dz-bar__id">${I.hashf}<b>Spring pricing</b><small>northwind-web</small></span>
-      <span class="dz-rev">${I.history}<span>Revision <b class="tnum" data-dzs-rev>15</b></span></span>
+      <span class="dz-rev">${I.history}<span>Revision <b class="tnum" data-dzs-rev>14</b></span></span>
     </div>
     <div class="dzs__body">
       <div class="dz-canvas dzs__canvas"><div class="dz-board">${frame({ vp: 'desk', label: 'Pricing · Desktop', size: '1440', page: sideCanvasPage() })}</div></div>
       <aside class="dzs__chat" aria-label="Side Chat pinned to Spring pricing">
         <p class="dzs__sh">${mark('claude', 14)}<span><b>Side Chat</b><small>Pinned to Spring pricing</small></span></p>
-        <p class="dzs__ctx">Selected · Headline</p>
+        <p class="dzs__ctx ed-reserve"><span data-dzs-ctx>No layer selected</span><span class="ed-ghost" aria-hidden="true">Selected · Headline</span></p>
         <div class="dzs__feed" aria-live="polite">
-          <p class="dzs__you">Shorten to four words</p>
-          <p class="dzs__say ed-reserve"><span data-dzs-say>${SC_SAY.applied}</span>${Object.values(SC_SAY)
+          <p class="dzs__you" data-dzs-you>Shorten to four words</p>
+          <p class="dzs__say ed-reserve"><span data-dzs-say>${SC_SAY.idle}</span>${Object.values(SC_SAY)
             .map((t) => `<span class="ed-ghost" aria-hidden="true">${t}</span>`)
             .join('')}</p>
         </div>
         <div class="dzs__acts">
-          <button type="button" class="dz-btn dz-btn--solid" data-dzs-send disabled>${I.check}Apply</button>
-          <button type="button" class="dz-btn" data-dzs-undo>${I.history}Undo</button>
+          <button type="button" class="dz-btn dz-btn--solid" data-dzs-send>${I.check}Apply</button>
+          <button type="button" class="dz-btn" data-dzs-undo disabled>${I.history}Undo</button>
         </div>
       </aside>
     </div>
@@ -1151,20 +1149,39 @@ function mountSideCanvas(sec) {
   const root = sec.querySelector('[data-dzs]');
   if (!root) return;
   const hl = root.querySelector('[data-dzs-hl]');
+  const ctx = root.querySelector('[data-dzs-ctx]');
   const sayEl = root.querySelector('[data-dzs-say]');
   const rev = root.querySelector('[data-dzs-rev]');
   const send = root.querySelector('[data-dzs-send]');
   const undo = root.querySelector('[data-dzs-undo]');
-  const set = (applied) => {
-    root.dataset.state = applied ? 'applied' : 'undone';
-    if (hl) hl.textContent = applied ? HL_TO : HL_FROM;
-    if (rev) rev.textContent = applied ? '15' : '14';
-    if (sayEl) sayEl.textContent = applied ? SC_SAY.applied : SC_SAY.undone;
-    if (send) send.disabled = applied;
-    if (undo) undo.disabled = !applied;
+  const select = () => {
+    root.toggleAttribute('data-sel', true);
+    if (ctx) ctx.textContent = 'Selected · Headline';
   };
-  send?.addEventListener('click', () => set(true));
-  undo?.addEventListener('click', () => set(false));
+  hl?.addEventListener('click', select);
+  hl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      select();
+    }
+  });
+  send?.addEventListener('click', () => {
+    select();
+    root.dataset.state = 'applied';
+    if (hl) hl.textContent = HL_TO;
+    if (rev) rev.textContent = '15';
+    if (sayEl) sayEl.textContent = SC_SAY.applied;
+    send.disabled = true;
+    if (undo) undo.disabled = false;
+  });
+  undo?.addEventListener('click', () => {
+    root.dataset.state = 'undone';
+    if (hl) hl.textContent = HL_FROM;
+    if (rev) rev.textContent = '14';
+    if (sayEl) sayEl.textContent = SC_SAY.undone;
+    undo.disabled = true;
+    if (send) send.disabled = false;
+  });
 }
 
 /* ── R21 · Images, icons and campaign fill: one field and one icon fill two social sizes ───────────────────────────────
@@ -1275,34 +1292,25 @@ function mountReviews(sec) {
 /* ── R21 · Share and import: a creator's Store listing and the editable copy it opens ─────────────────────────────────
    Product truth: packages/plugins/design/src/actions/designActions.ts#storeAdopt (an exact version, lineage kept) and
    apps/ui/sources/components/sharing/documents/SignedInDesignStudio.tsx#duplicate. One idea: Use in Happier turns a
-   published template into your own editable copy. The listing is someone else's work (a docs starter by @mira), not
-   Northwind, so importing another person's design is what the reader sees. */
-const docsPage = (hl = 'Ship your docs in an afternoon') =>
-  `<div class="dd"><div class="dd-nav"><b class="dd-logo"><i></i>Kestrel</b><span>Docs</span><span>Guides</span><span>API</span><em>Search</em></div>
-    <div class="dd-body">
-      <div class="dd-side"><small>Getting started</small><span class="is-on">Introduction</span><span>Install</span><span>Quickstart</span><small>Guides</small><span>Theming</span><span>Deploy</span></div>
-      <div class="dd-main"><small>Getting started</small><h4>${hl}</h4><p>Write pages in Markdown, keep them next to your code, and publish on every merge.</p><code>kestrel init my-docs</code>
-        <div class="dd-cards"><div><b>Quickstart</b><p>Your first page in five minutes.</p></div><div><b>Theming</b><p>Your colours, type and logo.</p></div></div>
-      </div>
-    </div></div>`;
+   published template into your own editable copy. */
 const SHARE_HTML = `<div class="dzp" data-dzp data-state="preview">
   <div class="aui dzp__card">
-    <div class="dzp__thumb" aria-hidden="true"><div class="dz-frame__box">${docsPage()}</div></div>
+    <div class="dzp__thumb" aria-hidden="true"><div class="dz-frame__box">${nwPage({ vp: 'desk' })}</div></div>
     <div class="dzp__meta">
-      <p class="dzp__t"><b>Docs starter</b><small>Design template · by @mira</small></p>
-      <p class="dzp__tags"><span class="dzp__lic">CC BY 4.0</span><span>4 frames · Desktop and phone</span></p>
+      <p class="dzp__t"><b>Pricing table</b><small>Design template · by @mira</small></p>
+      <p class="dzp__tags"><span class="dzp__lic">CC BY 4.0</span><span>3 frames · Desktop and phone</span></p>
     </div>
     <button type="button" class="dz-btn dz-btn--solid dzp__use" data-dzp-use>Use in Happier</button>
   </div>
   <div class="aui dz-win dzp__copy">
     <div class="dz-bar">
-      <span class="dz-bar__id ed-reserve">${I.hashf}<span data-dzp-id><b>Docs starter</b><small>Preview · read-only</small></span><span class="ed-ghost" aria-hidden="true"><b>Docs starter</b><small>In your Works · editable copy</small></span></span>
+      <span class="dz-bar__id ed-reserve">${I.hashf}<span data-dzp-id><b>Pricing table</b><small>Preview · read-only</small></span><span class="ed-ghost" aria-hidden="true"><b>Pricing table</b><small>In your Works · editable copy</small></span></span>
     </div>
     <div class="dz-canvas dzp__canvas"><div class="dz-board">${frame({
       vp: 'desk',
-      label: 'Introduction · Desktop',
+      label: 'Pricing · Desktop',
       size: '1440',
-      page: docsPage().replace('<h4>', '<h4 class="dzp__hl" data-dzp-hl aria-label="Headline">'),
+      page: nwPage({ vp: 'desk' }).replace('<h4>', '<h4 class="dzp__hl" data-dzp-hl aria-label="Headline">'),
     })}</div></div>
     <p class="dzp__note ed-reserve" aria-live="polite"><span data-dzp-note>Open a listing to inspect it before you copy it.</span><span class="ed-ghost" aria-hidden="true">Your copy. Click the headline to rename it.</span></p>
   </div>
@@ -1319,7 +1327,7 @@ function mountShare(sec) {
     root.dataset.state = 'copy';
     use.disabled = true;
     use.innerHTML = `${I.check}In your Works`;
-    if (id) id.innerHTML = '<b>Docs starter</b><small>In your Works · editable copy</small>';
+    if (id) id.innerHTML = '<b>Pricing table</b><small>In your Works · editable copy</small>';
     if (note) note.textContent = 'Your copy. Click the headline to rename it.';
     if (hl) {
       hl.contentEditable = 'true';
@@ -1380,7 +1388,7 @@ export default {
       type: 'custom',
       id: 'side-chat-canvas',
       label: 'Edit a Design in a side chat',
-      html: `<div class="ed-spot ed-spot--flip dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SIDE CHAT IN STUDIO</p><h3 id="side-chat-canvas-h">Select a layer and ask the agent beside the canvas</h3><p>The agent reads your active frame and selection, applies the change on the canvas while you watch, and gives you one-click Undo.</p><ul class="ed-spot__pts"><li><b>Edit with an agent</b> opens a Side Chat pinned to the design</li><li>It knows the frame and layer you selected, so you never describe which one</li><li>Each change is a new revision you can undo</li></ul>${CTA('/features/sessions#side-chat', 'See how Side Chat works across Happier')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SIDE_CANVAS_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SIDE CHAT IN STUDIO</p><h3 id="side-chat-canvas-h">Select a layer and ask the agent beside the canvas</h3><p>The agent reads your active frame and selection, applies the change on the canvas while you watch, and gives you one-click Undo.</p><ul class="ed-spot__pts"><li>Click <b>Edit with an agent</b> on any editable design to open a Side Chat pinned to that Work. Select a headline, card, or section, ask for a revision, and watch the layer update directly in the open frame.</li><li>Because the canvas publishes your active page, frame, viewport, and selection, you do not have to copy markup or describe which element you mean. Every edit is bound to the current revision and can be undone in Studio.</li></ul>${CTA('/features/sessions#side-chat', 'See how Side Chat works across Happier')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SIDE_CANVAS_HTML}</div></figure></div>`,
       mount: mountSideCanvas,
     },
     {
@@ -1426,14 +1434,14 @@ export default {
       type: 'custom',
       id: 'reviews',
       label: 'Team reviews and proposals',
-      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">REVIEWS</p><h3 id="reviews-h">Reviews with your team and your clients</h3><p>Teammates pin comments and decide on the change an agent proposes. Clients pin comments on a frozen public link, without an account.</p><ul class="ed-spot__pts"><li>Share with Teams, groups and friends at their own level</li><li>On a shared design, agents propose and people decide</li><li>Share a signed-in, read-only view people can duplicate into their own Works</li><li>Reply on the same link, or ask an agent to draft the fix</li><li>Update the published snapshot in place when the next version is ready; unfinished drafts stay private</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${REVIEWS_FIG}</div></figure></div>`,
+      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">REVIEWS</p><h3 id="reviews-h">Team reviews, pinned comments, and frozen share links</h3><p>Share a live design with teammates to pin comments and review agent-proposed before-and-after diffs. For clients outside your workspace, publish a frozen public link: they inspect desktop and phone views and pin comments directly on the design without creating an account. You see their comments in Happier, reply on the same link, or ask an agent to draft a fix while unfinished drafts stay private.</p><ul class="ed-spot__pts"><li>Share with Teams, groups and friends at their own level</li><li>On a shared design, agents propose and people decide</li><li>Share a signed-in, read-only view people can duplicate into their own Works</li><li>Clients pin comments on a frozen public link without signing up; your replies appear on the same link</li><li>Update the published snapshot in place so clients reload the same URL when the next version is ready</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${REVIEWS_FIG}</div></figure></div>`,
       mount: mountReviews,
     },
     {
       type: 'custom',
       id: 'community-sharing',
       label: 'Publish and import designs',
-      html: `<div class="ed-spot ed-spot--flip dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SHARE &amp; IMPORT DESIGNS</p><h3 id="community-sharing-h">Publish reusable designs and import others into your workspace</h3><p>Share a design by direct link, publish it to the Store, or feature it on your public profile so anyone can import an editable copy.</p><ul class="ed-spot__pts"><li><b>Direct links:</b> anyone with a read-only link can inspect it in Studio and choose <b>Duplicate to my Works</b></li><li><b>Store and public profiles:</b> publish a licensed template or design system, pin it on your <code>@handle</code> profile, and visitors import an editable copy in one step</li><li>Run the Store and public links on your own Home, or publish through Happier Cloud</li></ul>${CTA(storeKindHref('designTemplate'), 'Explore design templates in the Store')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SHARE_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SHARE &amp; IMPORT DESIGNS</p><h3 id="community-sharing-h">Publish reusable designs and import others into your workspace</h3><p>Share a design by direct link, publish it to the Store, or feature it on your public profile so anyone can import an editable copy.</p><ul class="ed-spot__pts"><li><b>Direct links:</b> Send a read-only link to a Design Work or design system; any recipient can inspect it in Studio and choose <b>Duplicate to my Works</b> to start an independent editable copy.</li><li><b>Store &amp; public profiles:</b> Publish a licensed design template or design system to the Store and pin your published work on your public <code>@handle</code> profile. Visitors browse your work, open a listing, and import an editable copy into their own Happier workspace in one step.</li><li>Run the Store and public links on your own self-hosted Home, or publish through Happier Cloud so links and listings stay reachable without managing public hosting.</li></ul>${CTA(storeKindHref('designTemplate'), 'Explore design templates in the Store')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SHARE_HTML}</div></figure></div>`,
       mount: mountShare,
     },
     {

@@ -396,15 +396,11 @@
 .ed--workflows .wfr__tabs button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
 .ed--workflows .wfr__tabs canvas { display: block; flex: none; width: 16px; height: 16px; }
 .ed .wfr__hint { margin: 0; font-size: 13.5px; color: var(--fg-3); }
-/* The three kinds share one cell and each is one row of cards that scrolls sideways, so the stage keeps one height and
-   switching kinds never moves the page (engines/reserve.js). Cards in a row share its height, their footers aligned. */
-.ed--workflows .wfr__stage { position: relative; display: grid; padding: clamp(18px, 3vw, 44px); }
-.ed--workflows .wfr__panel { position: relative; z-index: 1; grid-area: 1 / 1; align-self: center; display: block; min-width: 0; }
-.ed--workflows .wfr__panel[hidden] { visibility: hidden; }
-.ed--workflows .wfr__grid { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 36px) / 4.25); align-items: stretch; gap: 12px; margin: 0 -6px; padding: 2px 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: 6px; scrollbar-width: thin; }
-.ed--workflows .wfr__grid > .wfr__card { grid-template-rows: auto auto minmax(0, 1fr) auto; scroll-snap-align: start; }
-.ed--workflows .wfr__grid > .wfr__card > .wfr__cf { align-self: end; }
-.ed--workflows .wfr__detail:not([open]) .wfr__poster { max-height: 96px; object-fit: cover; object-position: top; }
+.ed--workflows .wfr__stage { position: relative; padding: clamp(18px, 3vw, 44px); }
+.ed--workflows .wfr__panel { position: relative; z-index: 1; }
+.ed--workflows .wfr__panel[hidden] { display: none; }
+.ed--workflows .wfr__panel[data-on] { animation: wfi-in .34s var(--ease-out) both; }
+.ed--workflows .wfr__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 12px; }
 .ed--workflows .wfr__card { display: grid; grid-template-rows: auto 1fr auto; gap: 14px; min-width: 0; padding: 16px 16px 12px; border-radius: 16px; background: radial-gradient(120% 60% at 50% 0, var(--sheen), transparent 62%), var(--card-fill);
   border: 1px solid var(--line); border-top-color: var(--card-edge-top); border-bottom-color: var(--card-edge-bottom); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow-card); }
 :root[data-theme="dark"] .ed--workflows .wfr__card { background: radial-gradient(120% 60% at 50% 0, rgba(255, 255, 255, .05), transparent 62%), color-mix(in srgb, #141416 82%, transparent); }
@@ -445,7 +441,7 @@
 .ed--workflows .wfr__cli { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; margin: 18px 0 0; font-size: 13px; color: var(--fg-2); }
 .ed--workflows .wfr__cli code { max-width: 100%; overflow-x: auto; padding: 8px 12px; border-radius: 10px; font: 400 12.5px/1.4 var(--mono); color: var(--fg); white-space: nowrap; background: var(--gl-win-bg); box-shadow: var(--gl-win-sh); }
 .ed--workflows .wfr__cli code i { font-style: normal; color: var(--sun-ink); }
-@media (max-width: 1160px) { .ed--workflows .wfr__grid { grid-auto-columns: calc((100% - 12px) / 2.25); } }
+@media (max-width: 1160px) { .ed--workflows .wfr__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
   .ed--workflows .wfr__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
   .ed--workflows .wfr__tabs button { height: auto; min-height: 40px; white-space: normal; line-height: 1.2; text-align: center; }
@@ -458,6 +454,7 @@
   .ed--workflows .wfr__card { scroll-snap-align: start; }
   .ed--workflows .wfr__cli code { white-space: normal; overflow-wrap: anywhere; }
 }
+@media (prefers-reduced-motion: reduce) { .ed--workflows .wfr__panel[data-on] { animation: none; }  }
 
 /* ── Approvals in a Workflow (#approvals, R15): one release Run on the shared step rail (editorial.css "Step rail"), then
    one panel for the current stop: its sentence and, where a person decides, the real controls on an .aui sheet. Panels
