@@ -349,7 +349,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   };
   // true, false, or undefined when an unparsed module could supply it. A file whose text never
   // spells the name and has no star re-export cannot export it, so most barrel members are never parsed.
-  const exportsName = (file, name, seen = new Set()) => {
+  const findExportName = (file, name, seen) => {
     if (seen.has(file)) return false;
     seen.add(file);
     if (!EXPORT_PARSED.test(file)) return undefined;
@@ -360,11 +360,23 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     let result = own.unknown ? undefined : false;
     if (name === 'default') return result;
     for (const star of own.stars) {
-      const inner = exportsName(star, name, seen);
+      const inner = findExportName(star, name, seen);
       if (inner === true) return true;
       if (inner === undefined) result = undefined;
     }
     return result;
+  };
+  // The committed tree is immutable for this view. Only memoize complete
+  // traversals, since a nested lookup may have skipped a barrel on a cycle.
+  const lookedUpExports = new Map();
+  const exportsName = (file, name) => {
+    let names = lookedUpExports.get(file);
+    if (!names) {
+      names = new Map();
+      lookedUpExports.set(file, names);
+    }
+    if (!names.has(name)) names.set(name, findExportName(file, name, new Set()));
+    return names.get(name);
   };
   const hasWorkspaceTypeSource = specifier => {
     const name = packageName(specifier);
@@ -564,40 +576,36 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     const producers = imports.filter(({ target }) => target.kind === 'file' && (changed.has(target.path) || checkUncommitted && dirtyText(target.path) !== undefined));
     const liveTables = new Map();
     if (!producers.length) return;
-    const candidates = new Map();
+    const options = { allowJs: true, noResolve: true, noLib: true, types: [] };
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = name => name === source.fileName ? source : undefined;
+    let checker;
     const visit = node => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        checker ??= ts.createProgram([source.fileName], options, host).getTypeChecker();
         const name = node.expression.text;
-        for (const { target, specifier } of producers) {
-          if (changed.has(target.path) && exportsName(target.path, name) === true) {
-            candidates.set(node.expression, { specifier, path: target.path, dirty: false });
-            break;
-          }
-          if (!checkUncommitted) continue;
-          const text = dirtyText(target.path);
-          if (!text?.includes(name)) continue;
-          if (!liveTables.has(target.path)) liveTables.set(target.path, exportTable(target.path, text));
-          if (liveTables.get(target.path).names.has(name) && exportsName(target.path, name) === false) {
-            candidates.set(node.expression, { specifier, path: target.path, dirty: true });
-            break;
+        if (!checker.getSymbolAtLocation(node.expression)) {
+          for (const { target, specifier } of producers) {
+            if (changed.has(target.path) && exportsName(target.path, name) === true) {
+              found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
+                `missing binding: ${label(`${source.fileName} calls ${name} from ${specifier}`)}`);
+              break;
+            }
+            if (!checkUncommitted) continue;
+            const text = dirtyText(target.path);
+            if (!text?.includes(name)) continue;
+            if (!liveTables.has(target.path)) liveTables.set(target.path, exportTable(target.path, text));
+            if (liveTables.get(target.path).names.has(name) && exportsName(target.path, name) === false) {
+              found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
+                `uncommitted producer export: ${label(`${source.fileName} calls ${name} from ${target.path}`)}`);
+              break;
+            }
           }
         }
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
-    if (!candidates.size) return;
-    const options = { allowJs: true, noResolve: true, noLib: true, types: [] };
-    const host = ts.createCompilerHost(options);
-    host.getSourceFile = name => name === source.fileName ? source : undefined;
-    const checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
-    for (const [identifier, { specifier, path, dirty }] of candidates) {
-      if (checker.getSymbolAtLocation(identifier)) continue;
-      const name = identifier.text;
-      found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
-        dirty ? `uncommitted producer export: ${label(`${source.fileName} calls ${name} from ${path}`)}`
-          : `missing binding: ${label(`${source.fileName} calls ${name} from ${specifier}`)}`);
-    }
   };
   // Findings keyed per missing name, so an inherited break never masks a new one in the same import.
   const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, reverse } = {}) => {

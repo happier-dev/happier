@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommitGate } from './commitGate.mjs';
+import { createRevisionViewReader } from './commitProducerClosure.mjs';
 
 async function fixture(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-local-imports-'));
@@ -173,4 +174,59 @@ test('the commit gate checks erased imports against workspace source exports', a
   await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/artifact';\nexport type Startup = RoleEngine;\n");
   await write(deployments, "export type { Generated } from '@happier-dev/protocol/generated';\n");
   assert.equal((await runCommitGate({ repo, base, tree: commit(cli, deployments) })).verdict, 'pass');
+});
+
+test('revision export lookups reuse the complete result of recurring names across star barrels', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const root = dir + '/root.ts';
+  const branch = dir + '/branch.ts';
+  const leaf = dir + '/leaf.ts';
+  await write(root, "export * from './branch.js';\nexport * from './leaf.js';\n");
+  await write(branch, "export * from './root.js';\nexport * from 'unknown-exports';\n");
+  await write(leaf, 'export const present = 1;\n');
+  const tree = commit('apps/ui');
+  const tracked = new Set();
+  const readRevision = createRevisionViewReader(repo, { trackedOnly: true, observe: { files: tracked } });
+  const view = readRevision(tree);
+
+  assert.equal(view.exportsName(root, 'present'), true);
+  assert.equal(view.exportsName(branch, 'present'), true, 'the nested lookup used a different cycle boundary');
+  assert.equal(view.exportsName(root, 'unknown'), undefined);
+  const clean = view.exportsName(leaf, 'absent');
+  assert.equal(clean, false);
+  assert.ok(tracked.has(leaf));
+
+  tracked.clear();
+  assert.equal(view.exportsName(root, 'present'), true);
+  assert.equal(view.exportsName(root, 'unknown'), undefined);
+  assert.equal(view.exportsName(leaf, 'absent'), false);
+  assert.equal(tracked.size, 0, 'completed queries must not revisit immutable producer source');
+
+  await write(leaf, 'export const replacement = 2;\n');
+  const moved = readRevision(commit(leaf));
+  assert.equal(moved.exportsName(leaf, 'present'), false);
+  assert.ok(tracked.has(leaf), 'a changed tree must resolve the name from its own blob');
+  assert.equal(view.exportsName(leaf, 'present'), true);
+});
+
+test('a shadowed or locally declared call does not search the producer barrel', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const source = dir + '/consumer.ts';
+  const barrel = dir + '/producer.ts';
+  const leaf = dir + '/export.ts';
+  await write(source, [
+    "import * as producer from './producer.js';",
+    'const local = () => producer;',
+    'export function read(shadowed: () => void) { shadowed(); return local(); }',
+  ].join('\n'));
+  await write(barrel, "export * from './export.js';\n");
+  await write(leaf, 'export const local = () => 1, shadowed = () => 2;\n');
+  const tree = commit('apps/ui');
+  const files = new Set();
+  const view = createRevisionViewReader(repo, { trackedOnly: true, observe: { files } })(tree);
+
+  assert.deepEqual([...view.findings([source], { localOnly: true, changed: new Set([barrel]) })], []);
+  assert.equal(files.has(leaf), false);
 });
