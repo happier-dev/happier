@@ -1,8 +1,10 @@
+import { mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { RequestOptions } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getHappierTempDirOwnerPath, getHappierTempRoot } from '@happier-dev/cli-common/tempDirOwnership';
 import { PluginPublishInspectResultSchema, PluginPublishPrepareResultSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginPublicationBotTemplate } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginPublishActionInput, PluginPublishResult } from '@happier-dev/protocol/actions/actionSpecs';
@@ -224,6 +226,41 @@ describe('generic plugin publication', () => {
     const document: unknown = JSON.parse(bodies[0] ?? '{}');
     expect(document).toMatchObject({ name: '@fixture/plugin', versions: { '1.1.0': { name: '@fixture/plugin', version: '1.1.0' } } });
     expect(JSON.stringify(result).includes('publication-boundary-fixture')).toBe(false);
+  });
+
+  it('preserves the acknowledged upload when publication candidate cleanup fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-publication-cleanup-'));
+    roots.push(root);
+    for (const name of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(name, root);
+    try {
+      const input = await fixture();
+      const options = { happyHomeDir: input.happyHomeDir };
+      const prepared = await preparePluginPublication({ ...input, publication }, options);
+      if (prepared.status !== 'prepared') throw new Error('Fixture archive was not prepared');
+      const seen: RequestOptions[] = [];
+      const tempRoot = getHappierTempRoot(root);
+      const result = await publishPluginPublication({
+        ...input, publication, access: 'public', mode: 'direct', expectedArchiveIntegrity: prepared.archiveIntegrity,
+      }, {
+        ...options,
+        npmHttp: { lookup, request: npmHttpRequestBoundary({
+          seen,
+          responses: [respond => {
+            const candidates = readdirSync(tempRoot, { withFileTypes: true })
+              .filter(entry => entry.isDirectory() && entry.name.startsWith('plugin-publication-'));
+            if (candidates.length !== 1) throw new Error('Expected one publication candidate');
+            const ownerPath = getHappierTempDirOwnerPath(join(tempRoot, candidates[0]!.name));
+            unlinkSync(ownerPath);
+            mkdirSync(ownerPath);
+            respond(npmHttpResponse({ ok: true }));
+          }],
+        }) },
+      });
+      expect(seen.map(request => request.method)).toEqual(['PUT']);
+      expect(result).toMatchObject({ status: 'published', integrity: prepared.npmIntegrity });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('recovers a lost upload reply with one explicit version read and no upload replay', async () => {

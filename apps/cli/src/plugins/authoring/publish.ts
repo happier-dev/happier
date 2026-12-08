@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -22,7 +21,7 @@ import { createNpmRegistryProfileService } from '../distribution/npm/profiles/se
 import { checkNpmPublication, npmPackageUrl, publishNpmPackage, readNpmPackageVersionHistory } from '../distribution/npm/publish';
 import { evaluatePluginAuthorSource, resolvePluginAuthoringSource } from './sourceModule';
 import { createPluginGithubActionDependencies, inspectPluginPublicationGithub, publishPluginGithub } from './publishGithub';
-import { withPublicationProject } from './publicationProject';
+import { withPluginPublicationTempDirectory, withPublicationProject } from './publicationProject';
 
 export type PluginPublicationOptions = Readonly<{
   happyHomeDir?: string;
@@ -127,8 +126,7 @@ type PublicationCandidate = Readonly<{
 
 async function withCandidate<T>(input: PluginPublishPrepareActionInput, options: PluginPublicationOptions,
   use: (candidate: PublicationCandidate) => Promise<T>): Promise<T | Extract<PluginPublishPrepareResult, { status: 'failed' }>> {
-  const directory = await createHappierTempDir({ purpose: 'plugin-publication' });
-  try {
+  return withPluginPublicationTempDirectory('plugin-publication', async directory => {
     options.signal?.throwIfAborted();
     const packed = await withPublicationProject(input, projectRoot => packLocalPlugin({ locator: projectRoot,
       outPath: join(directory, 'candidate.tgz'), publication: input.publication ?? {}, signal: options.signal }));
@@ -164,10 +162,8 @@ async function withCandidate<T>(input: PluginPublishPrepareActionInput, options:
       tests: packed.publicationChecks?.tests ?? { status: 'not_configured' },
       ...(packed.publicationChecks ? { stages: { validation: packed.publicationChecks.validation.status, build: packed.publicationChecks.build.status } } : {}),
       ...(packed.publicationChecks?.sdkVersion ? { sdkVersion: packed.publicationChecks.sdkVersion } : {}) };
-    return await use({ preparation, manifest, archive });
-  } finally {
-    await removeHappierTempDirAsync(directory);
-  }
+    return use({ preparation, manifest, archive });
+  });
 }
 
 export async function preparePluginPublication(input: PluginPublishPrepareActionInput, options: PluginPublicationOptions = {}): Promise<PluginPublishPrepareResult> {
