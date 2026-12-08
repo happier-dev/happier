@@ -2427,9 +2427,11 @@ references for each running Metro that can still serve them. Retirement reclaims
 a bundle on a later publication once Metro readers, the current map, and source
 asset records and preparations have released it. Startup admission requires the
 inventories and consumed files. Finite exports prepare them in the captured project before
-Expo collects assets. Executable translation assets use the app's ordinary script
-evaluation policy; a custom deployment CSP that prohibits evaluation requires
-separate deployment validation.
+Expo collects assets. Web translations are same-origin ES modules loaded through
+native dynamic import, preserving callable formatters without string evaluation
+or script Blobs. Native retains its existing compiled-asset adapter. Both
+projections share the locale producer and retention owner; unselected locale
+bodies remain outside the web entry bundle.
 For stable native profiling, disable Fast Refresh in the React Native Dev Menu.
 That pauses update application; explicit reloads remain separate.
 

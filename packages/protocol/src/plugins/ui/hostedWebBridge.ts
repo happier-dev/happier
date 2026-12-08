@@ -54,13 +54,15 @@ export const PluginHostedWebBridgeBootstrapConfigV1Schema = z.strictObject({
   identity: PluginUiHostApiWireIdentityV1Schema,
   frameOrigin: BridgeOriginSchema,
   hostOrigin: z.string().check(z.refine((value) => {
+    // The web document's immediate parent is the sandboxed URL wrapper.
+    if (value === 'null') return true;
     try {
       const url = new URL(value);
       return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value;
     } catch {
       return false;
     }
-  }, 'Expected an exact HTTP(S) host origin.')),
+  }, 'Expected an opaque or exact HTTP(S) host origin.')),
 });
 export type PluginHostedWebBridgeBootstrapConfigV1 = z.infer<typeof PluginHostedWebBridgeBootstrapConfigV1Schema>;
 

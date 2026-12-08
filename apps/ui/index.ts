@@ -1,5 +1,5 @@
-import './sources/boot/installDemoStorageAtEntry';
 import './sources/boot/configureZodLocale';
+import './sources/boot/installDemoStorageAtEntry';
 import '@expo/metro-runtime';
 import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSignalThrowIfAborted';
 import { installUtf8TextDecoder } from './sources/boot/installUtf8TextDecoder';

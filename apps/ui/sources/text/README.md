@@ -124,9 +124,11 @@ individual text consumers. An explicit `preloadTranslations(language)` loads an 
 language, such as a Voice greeting language, without changing the active UI language.
 
 All readers share `localeBundlesSync.ts`: English fallback is synchronous and other host/plugin
-locale payloads load on demand at those readiness owners. Native and web use the shared
-`localeBundleAssets.ts` reader for executable assets produced by `prepareLocaleAssets.mjs`;
-Node tooling retains the source-module loader. Native and web graphs contain asset references
+locale payloads load on demand at those readiness owners. `prepareLocaleAssets.mjs` produces
+content-addressed CommonJS assets for the native `localeBundleAssets.ts` reader and ES module
+assets for the web loader's ordinary same-origin dynamic import. Authored formatter functions
+remain callable without web string evaluation or script Blobs. Node tooling retains the
+source-module loader. Native and web graphs contain asset references
 instead of every unselected locale's JavaScript. Lookup stays synchronous after preload, and
 no adapter imports the all-locale plugin payload at runtime.
 

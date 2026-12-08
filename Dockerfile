@@ -173,6 +173,7 @@ RUN pnpm --filter @happier-dev/app run postinstall:real
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
+RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
 
 FROM nginxinc/nginx-unprivileged:alpine AS webapp
@@ -184,18 +185,17 @@ COPY docker/webapp-runtime.sh /opt/happier/webapp-runtime.sh
 COPY docker/webapp-entrypoint.sh /docker-entrypoint.d/40-happier-runtime.sh
 RUN chmod +x /docker-entrypoint.d/40-happier-runtime.sh
 COPY --from=webapp-builder /repo/apps/ui/dist /usr/share/nginx/html
+COPY --from=webapp-builder /repo/webapp-csp.conf /etc/nginx/conf.d/happier-csp.conf
 # sub_filter injects the runtime config into HTML; precompressed HTML would bypass it.
 RUN find /usr/share/nginx/html -name '*.html.gz' -delete
 RUN rm /etc/nginx/conf.d/default.conf
-RUN echo 'map $request_uri $happier_frame_ancestors { \
-    ~^/embed/ ""; \
-    default "frame-ancestors '\''none'\''"; \
-} \
+RUN echo 'types { application/javascript bundle; } \
 server { \
     listen 8080; \
     gzip_static on; \
     gzip_vary on; \
-    add_header Content-Security-Policy $happier_frame_ancestors always; \
+    add_header Content-Security-Policy "$happier_webapp_csp" always; \
+    add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
     sub_filter "<head>" '\''<head><script src="/happier-runtime-config.js"></script>'\''; \
     location = /happier-runtime-config.js { \
         alias /tmp/happier-runtime-config.js; \
@@ -207,17 +207,33 @@ server { \
         return 200 "ok\n"; \
     } \
     \
+    location = /mcp-app-sandbox.html { \
+        root /usr/share/nginx/html; \
+        add_header Cache-Control "no-store"; \
+        add_header Content-Security-Policy "$happier_webapp_csp" always; \
+        add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
+        sub_filter "<head>" "<head>"; \
+        error_page 404 = @sandbox_not_found; \
+        try_files $uri =404; \
+    } \
+    \
+    location @sandbox_not_found { \
+        return 404; \
+    } \
+    \
     location /_expo/ { \
         root   /usr/share/nginx/html; \
         add_header Cache-Control "public, max-age=31536000, immutable"; \
-        add_header Content-Security-Policy $happier_frame_ancestors always; \
+        add_header Content-Security-Policy "$happier_webapp_csp" always; \
+        add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
         try_files $uri =404; \
     } \
     \
     location /assets/ { \
         root   /usr/share/nginx/html; \
         add_header Cache-Control "public, max-age=31536000, immutable"; \
-        add_header Content-Security-Policy $happier_frame_ancestors always; \
+        add_header Content-Security-Policy "$happier_webapp_csp" always; \
+        add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
         try_files $uri =404; \
     } \
     \
@@ -230,7 +246,8 @@ server { \
         root   /usr/share/nginx/html; \
         index  index.html index.htm; \
         add_header Cache-Control "no-store"; \
-        add_header Content-Security-Policy $happier_frame_ancestors always; \
+        add_header Content-Security-Policy "$happier_webapp_csp" always; \
+        add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
         try_files $uri $uri.html $uri/index.html $uri/index.htm $uri/ /index.html /index.htm =404; \
     } \
     \

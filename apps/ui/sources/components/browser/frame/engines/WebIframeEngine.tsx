@@ -2,10 +2,8 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import * as React from 'react';
 import { useEmbeddedBrowserKeyboard, normalizeKeyboardEvent, readKeyboardContextFromEventTarget } from '@/keyboard';
 import { parseBrowserGuestKeyboardEvent } from '@/sync/domains/browser/adapters/guestKeyboard';
-import { createPortal } from 'react-dom';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { ARTIFACT_HTML_SHELL_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 
 import { browserFrameStyles } from '../styles';
 import { BrowserFrameUnavailable } from '../BrowserFrameUnavailable';
@@ -128,27 +126,8 @@ type WebIframeEngineProps = Readonly<{
     webMessageBridge?: BrowserWebFrameMessageBridgeConfig;
 }> & WebIframeSource;
 
-// The shell contains only trusted markup; authored HTML is assigned to its
-// opaque guest's srcdoc, never executed in the shell. Its frame-src policy
-// prevents the opaque guest's own navigation before a request can leave; a
-// policy inside the guest or an iframe csp attribute cannot do that.
-const navigationShellDocument = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_SHELL_CSP_V1.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"><meta name="color-scheme" content="light dark"><style>html,body,body>div{height:100%;margin:0;overflow:hidden}</style></head><body></body></html>`;
-
 export function WebIframeEngine(props: WebIframeEngineProps): React.ReactElement {
-    return props.html !== undefined && props.revokeOnUnexpectedNavigation
-        ? <NavigationContainedIframe key={props.navigationKey} {...props} />
-        : <WebIframeGuest {...props} />;
-}
-
-function NavigationContainedIframe(props: WebIframeEngineProps): React.ReactElement {
-    const [shellDocument, setShellDocument] = React.useState<Document | null>(null);
-    return <View testID={`${props.testID}-shell-container`} style={browserFrameStyles.root}>
-        <iframe title={props.title} data-testid={`${props.testID}-navigation-shell`}
-            srcDoc={navigationShellDocument} referrerPolicy="no-referrer" style={hostedDocumentIframeStyle}
-            onError={props.onError}
-            onLoad={event => setShellDocument(event.currentTarget.contentDocument)} />
-        {shellDocument?.body ? createPortal(<WebIframeGuest {...props} />, shellDocument.body) : null}
-    </View>;
+    return <WebIframeGuest {...props} />;
 }
 
 function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
@@ -174,12 +153,14 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     onNavigationStateChangeRef.current = props.onNavigationStateChange;
     // The page the relay preview is on now, as its own document last reported it.
     const frameUrlRef = React.useRef<string | null>(null);
-    const [navigationSource, setNavigationSource] = React.useState(() => ({ navigationKey, forUrl: props.url, url: props.url }));
+    const [navigationSource, setNavigationSource] = React.useState(() => ({ navigationKey, forUrl: props.url, url: props.url,
+        html: props.html, documentRevision: 0 }));
     // A reload (the host's fresh navigation key) reloads the page the preview is on, not the one it was
     // opened at. The new identity still arrives in the navigation URL, so the base is chosen before the
     // frame sees any source change.
     if (navigationKey !== undefined && navigationSource.navigationKey !== navigationKey) {
-        setNavigationSource({ navigationKey, forUrl: props.url, url: frameUrlRef.current ?? props.url });
+        setNavigationSource({ ...navigationSource, navigationKey, forUrl: props.url, url: frameUrlRef.current ?? props.url,
+            html: props.html, documentRevision: navigationSource.documentRevision + 1 });
     } else if (navigationSource.forUrl !== props.url) {
         // A page's location report updates the owning view and durable tab. Echoing that observed
         // address into src would navigate it again and lose its history/state. Only a new command
@@ -187,6 +168,10 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         const observed = props.url && frameUrlRef.current
             && withoutPreviewAdmission(props.url) === withoutPreviewAdmission(frameUrlRef.current);
         setNavigationSource({ ...navigationSource, forUrl: props.url, url: observed ? navigationSource.url : props.url });
+    } else if (navigationSource.html !== props.html) {
+        // A new HTML document needs a fresh wrapper, just as changing srcdoc
+        // previously replaced the guest and its document-bound transport.
+        setNavigationSource({ ...navigationSource, html: props.html, documentRevision: navigationSource.documentRevision + 1 });
     }
     const navigationUrl = navigationSource.url;
     const diagnosticsRef = React.useRef(props.diagnostics);
@@ -203,6 +188,41 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const bridgeTargetOrigin = props.webMessageBridge?.targetOrigin;
     const bridgeAllowsWildcardTargetOrigin = props.webMessageBridge?.allowWildcardTargetOrigin === true;
     const bridgeAttachHostMessages = props.webMessageBridge?.attachHostMessages;
+    const hostedDocument = props.html !== undefined;
+    const hostedSandbox = props.sandbox.split(/\s+/).filter(token => token !== 'allow-same-origin').join(' ');
+    const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
+    const sandboxUrl = React.useMemo(() => {
+        if (!hostOrigin) return undefined;
+        const url = new URL('/mcp-app-sandbox.html', window.location.href);
+        url.hash = new URLSearchParams({ hostOrigin }).toString();
+        return url.href;
+    }, [hostOrigin]);
+    const hostedLoadRef = React.useRef<() => void>(() => undefined);
+
+    // This real URL has its own response policy. The opaque wrapper receives
+    // opened HTML only in the browser and relays the guest's Document port.
+    React.useLayoutEffect(() => {
+        if (!hostedDocument || typeof window === 'undefined') return;
+        const receive = (event: MessageEvent) => {
+            if (event.source !== iframeRef.current?.contentWindow || event.origin !== 'null') return;
+            const data: unknown = event.data;
+            if (!data || typeof data !== 'object' || !('method' in data)) return;
+            if (data.method === 'ui/notifications/sandbox-proxy-ready') {
+                if (bridgeDocumentRetiredRef.current) return;
+                iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0',
+                    method: 'ui/notifications/sandbox-resource-ready',
+                    params: { mode: 'hosted-html', html: props.html, sandbox: hostedSandbox, title: props.title },
+                }, '*');
+            } else if (data.method === 'ui/notifications/sandbox-document-loaded') {
+                hostedLoadRef.current();
+            } else if (data.method === 'ui/notifications/sandbox-document-retired') {
+                bridgeDocumentRetiredRef.current = true;
+                props.onUnexpectedNavigation?.();
+            }
+        };
+        window.addEventListener('message', receive);
+        return () => window.removeEventListener('message', receive);
+    }, [hostedDocument, hostedSandbox, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
     const collectorScript = React.useMemo(() => {
         const diagnostics = props.diagnostics;
         const targetOrigin = normalizePostMessageOrigin(diagnostics?.webPostMessageTargetOrigin);
@@ -741,7 +761,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         let active = true;
         let documentPort: MessagePort | null = null;
         let transientActivationConsumed = false;
-        const messageWindow = iframeRef.current?.ownerDocument?.defaultView ?? window;
+        const messageWindow = window;
 
         const createMessageReceipt = (): BrowserFrameMessageReceipt => {
             const iframe = iframeRef.current;
@@ -790,14 +810,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         bridgeSendRef.current = send;
 
         const dispatch = (receivedEvent: MessageEvent, origin: string, expectedSource: WindowProxy): void => {
-            let data: unknown = receivedEvent.data;
-            if (messageWindow !== window && receivedEvent.isTrusted) {
-                // The browser cloned into the shell realm, but the strict host
-                // consumer belongs to the app realm. Rehome native deliveries
-                // without coercing non-JSON values or touching their authority.
-                try { data = window.structuredClone(data); }
-                catch { return; }
-            }
+            const data: unknown = receivedEvent.data;
             const event = { data, origin, source: expectedSource } as MessageEvent;
             const receipt = createMessageReceipt();
             const bridge = webMessageBridgeRef.current;
@@ -812,6 +825,12 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         const listener = (event: MessageEvent) => {
             const expectedSource = iframeRef.current?.contentWindow ?? null;
             if (!active || bridgeDocumentRetiredRef.current || !expectedSource || event.source !== expectedSource) return;
+            if (hostedDocument) {
+                if (event.origin !== 'null') return;
+                const data: unknown = event.data;
+                if (data && typeof data === 'object' && 'method' in data && typeof data.method === 'string'
+                    && data.method.startsWith('ui/notifications/sandbox-')) return;
+            }
             if (bridgeExactDocumentChannel) {
                 if (documentPort) return;
                 const transferredPort = event.ports?.[0];
@@ -826,9 +845,8 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             dispatch(event, event.origin, expectedSource);
         };
 
-        // A contained guest addresses its trusted transport shell as parent.
-        // Subscribe there directly, preserving the browser's real source and
-        // origin instead of relaying messages through another authority.
+        // The wrapper checks the inner source, then transfers its Document
+        // channel. Later bridge traffic goes directly over that admitted port.
         messageWindow.addEventListener('message', listener);
         return () => {
             active = false;
@@ -845,6 +863,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         navigationKey,
         navigationUrl,
         props.html,
+        hostedDocument,
     ]);
 
     const cooperativeNavigationRef = React.useRef(cooperativeNavigation);
@@ -879,6 +898,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         setLoadedDocumentRevision((revision) => revision + 1);
         props.onLoad?.();
     }, [props.onLoad, props.onUnexpectedNavigation, props.revokeOnUnexpectedNavigation, cooperativeNavigation]);
+    hostedLoadRef.current = handleLoad;
 
     if (previewRefusal) {
         return <BrowserFrameUnavailable testID={props.testID} reasonCode={previewRefusal.reasonCode} port={previewRefusal.port} recovery={props.recovery} />;
@@ -889,14 +909,14 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             {React.createElement('iframe', {
                 'data-browser-navigation-key': navigationKey,
                 'data-testid': props.testID,
-                key: navigationKey,
+                key: hostedDocument ? `${navigationKey ?? ''}:${navigationSource.documentRevision}` : navigationKey,
                 onError: props.onError,
-                onLoad: handleLoad,
+                onLoad: hostedDocument ? undefined : handleLoad,
                 ref: iframeRef,
                 referrerPolicy: props.referrerPolicy ?? 'no-referrer',
-                ...(props.csp ? { csp: props.csp } : {}),
-                sandbox: props.sandbox,
-                ...(props.html === undefined ? { src: cooperativeNavigation?.url ?? navigationUrl } : { srcDoc: props.html }),
+                ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
+                sandbox: hostedDocument ? hostedSandbox : props.sandbox,
+                src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,
                 style: props.html === undefined ? (theme.dark ? pageIframeStyleDark : pageIframeStyleLight) : hostedDocumentIframeStyle,
                 title: props.title,
             })}

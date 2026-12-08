@@ -712,7 +712,15 @@ export function createPluginReactNativeBundleCache(
             if (!entry) return null;
             if (programs.has(key)) return programs.get(key) as TProgram;
             const program = compile(entry.bytes);
-            if (entries.get(key) === entry) programs.set(key, program);
+            if (entries.get(key) === entry) {
+                programs.set(key, program);
+                if (program instanceof Promise) {
+                    // A browser module import can fail; an explicit later load may compile again.
+                    void program.catch(() => {
+                        if (programs.get(key) === program) programs.delete(key);
+                    });
+                }
+            }
             return program;
         },
         readPersistentArtifact: async (identity) => {

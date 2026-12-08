@@ -42,6 +42,7 @@ public/happier-atmosphere-worker.js
 sources/components/atmosphere/backdropWorkletCore.generated.js
 sources/components/atmosphere/glyph/glyphTypeface.generated.js
 sources/text/localeAssets.generated.js
+sources/text/localeAssets.generated.web.js
 sources/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets.js
 sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js
 sources/sync/domains/plugins/availability/source-assets.json

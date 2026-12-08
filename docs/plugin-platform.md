@@ -13398,6 +13398,14 @@ development source contracts, not evidence of publication or live visual parity.
 
 Caller-authored HTML in 0.3 development uses only `ArtifactHtmlBundleV1`,
 including the Session Board's `hostedHtml` source and its entrypoint editor.
+On web, the existing `/mcp-app-sandbox.html` is the one frame host. Its real
+same-host URL receives its own CSP response; `sandbox` omits `allow-same-origin`.
+The app sends opened HTML directly by `postMessage`, with exact source and origin
+checks at both hops; no server receives decrypted guest content. The wrapper
+forwards the guest's transferred document port to the app. A bridged web document's
+immediate parent origin is therefore `null`: its existing bootstrap transport
+fact names that opaque peer, and only the initial port offer uses target `*`.
+Native and remote URL transports retain their existing exact-origin facts.
 The protocol's `artifactHtmlDocumentV1` owner resolves declared local resources
 and builds the document and admitted-policy CSP for both hosted surfaces and
 Artifact readers. The app wrappers provide mount bootstrap facts; they do not

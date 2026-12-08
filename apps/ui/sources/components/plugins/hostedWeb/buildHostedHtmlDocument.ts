@@ -1,4 +1,5 @@
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
+import { Platform } from 'react-native';
 import {
     UiSurfaceCapabilityRequestV1Schema,
     type UiSurfaceNetworkOriginV1,
@@ -16,6 +17,15 @@ type HostedHtmlDocumentIsolation = Readonly<{
 }>;
 
 let cachedGuestBootstrapScript: string | null = null;
+
+function resolveBootstrapConfig(config: PluginHostedWebBridgeBootstrapConfigV1 | undefined) {
+    if (config === undefined) return undefined;
+    // WebIframeEngine hosts by-value HTML beneath its opaque URL wrapper.
+    // The top-level desktop URL may use Tauri's custom scheme; it is not this peer.
+    return PluginHostedWebBridgeBootstrapConfigV1Schema.parse(
+        Platform.OS === 'web' ? { ...config, hostOrigin: 'null' } : config,
+    );
+}
 
 function renderHostedHtmlDocument(
     bundle: PluginHostedHtmlSourceV1,
@@ -43,7 +53,7 @@ export function tryBuildHostedHtmlDocumentSync(
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1,
     isolation?: HostedHtmlDocumentIsolation,
 ): string | null {
-    const parsedBootstrap = bootstrapConfig === undefined ? undefined : PluginHostedWebBridgeBootstrapConfigV1Schema.parse(bootstrapConfig);
+    const parsedBootstrap = resolveBootstrapConfig(bootstrapConfig);
     if (parsedBootstrap !== undefined && cachedGuestBootstrapScript === null) return null;
     return renderHostedHtmlDocument(
         bundle,
@@ -59,7 +69,7 @@ export async function buildHostedHtmlDocument(
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1,
     isolation?: HostedHtmlDocumentIsolation,
 ): Promise<string> {
-    const parsedBootstrap = bootstrapConfig === undefined ? undefined : PluginHostedWebBridgeBootstrapConfigV1Schema.parse(bootstrapConfig);
+    const parsedBootstrap = resolveBootstrapConfig(bootstrapConfig);
     const guestBootstrapScript = parsedBootstrap === undefined ? undefined
         : (cachedGuestBootstrapScript ??= (await import('./guestBootstrap.generated')).HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT);
     return renderHostedHtmlDocument(bundle, parsedBootstrap, guestBootstrapScript, isolation);

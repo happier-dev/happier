@@ -73,10 +73,14 @@ credential. It checks the browser-supplied immediate parent origin against
 exposes that API. A refused origin receives `origin_not_allowed`; no Session read,
 subscription or mutation follows. There is one origin store, the token grant.
 
-The server UI owner (`enableServeUi.ts`) sends
-`Content-Security-Policy: frame-ancestors 'none'` for non-embed HTML, including SPA
-fallback responses. Only the exact `/embed/` path prefix is exempt. The webapp
-nginx deployment applies the same separation. `/embed/preview` must remain framable
+The server UI owner (`enableServeUi.ts`) enforces `object-src 'none'`,
+`base-uri 'self'`, `form-action 'self'` and `frame-ancestors 'none'` for app HTML,
+including SPA fallback responses. The exact `/embed/` path prefix remains framable.
+The built-in `/mcp-app-sandbox.html` has its own response policy so the app can
+embed it with an opaque sandbox origin. The webapp nginx deployment projects
+these same policies. The full strict app policy is Report-Only while runtime
+JSON Schema compilation is being replaced; strict script enforcement is pending.
+`/embed/preview` must remain framable
 for the same-origin Settings preview. Its guest takes `configure` from exactly one
 sender: its same-origin parent frame on web, or the app's WebView engine (injected host
 messages) when native Settings loads the route from this Home's web app. Once listening

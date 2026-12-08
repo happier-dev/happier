@@ -349,15 +349,24 @@ it.each(['superseded', 'account-retired'] as const)('releases all cold preparati
 
 it('attributes a byte refusal only to its target while a healthy peer commits', async () => {
     const state = fixture();
+    const admittedArtifacts: string[] = [];
+    const backend = state.input.loaderBackend;
+    // Observe the installed executable boundary without replacing verification or evaluation.
+    // The loader is the only script Blob producer, so rejected bytes must never reach it.
+    const loaderBackend = { ...backend, loadInstalledBundle: async (input: Parameters<NonNullable<typeof backend.loadInstalledBundle>>[0]) => {
+        admittedArtifacts.push(input.identity.pluginId);
+        return backend.loadInstalledBundle!(input);
+    } };
     assetIo.read.mockImplementation(async id => id === 2 ? new TextEncoder().encode('corrupt') : executableBytes(id));
     try {
-        expect(await reconcileProjectedPluginUiClientExecutables(state.input)).toMatchObject([
+        expect(await reconcileProjectedPluginUiClientExecutables({ ...state.input, loaderBackend })).toMatchObject([
             { activation: { pluginId: 'acme.concurrent-1' }, result: { ok: true } },
             { activation: { pluginId: 'acme.concurrent-2' }, result: {
                 ok: false, code: 'artifact_source_integrity_invalid', layer: 'artifact', phase: 'preparation', retryable: false,
             } },
         ]);
         expect(state.loaded).toEqual(['acme.concurrent-1']);
+        expect(admittedArtifacts).toEqual(['acme.concurrent-1']);
     } finally {
         state.retire();
         await state.composition.unload();

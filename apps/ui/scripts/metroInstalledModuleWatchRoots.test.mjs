@@ -316,7 +316,7 @@ for (const source of ['checkout generation', 'pinned revision tree']) test(`a ca
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
-test('non-watching Metro bundles a locale published after its initial crawl', async () => {
+test('non-watching Metro bundles the current locale map after its initial crawl and cached transform', async () => {
   const fixture = realpathSync(mkdtempSync(path.join(tmpdir(), 'metro-locale-late-')));
   const configPath = path.join(uiRoot, 'metro.config.js');
   const previousCi = process.env.CI;
@@ -328,16 +328,17 @@ test('non-watching Metro bundles a locale published after its initial crawl', as
     const text = path.join(ui, 'sources/text');
     mkdirSync(locales, { recursive: true });
     mkdirSync(text, { recursive: true });
-    const before = path.join(locales, `${'a'.repeat(64)}.locale.bundle`);
-    const after = path.join(locales, `${'b'.repeat(64)}.locale.bundle`);
+    const before = path.join(locales, `${'a'.repeat(64)}.web.locale.bundle`);
+    const after = path.join(locales, `${'b'.repeat(64)}.web.locale.bundle`);
+    const intermediate = path.join(locales, `${'c'.repeat(64)}.web.locale.bundle`);
     writeFileSync(before, 'module.exports = { greeting: "before" };');
-    const map = path.join(text, 'localeAssets.generated.js');
+    const map = path.join(text, 'localeAssets.generated.web.js');
     const mapSource = asset => `module.exports = require(${JSON.stringify(path.relative(text, asset).replaceAll('\\', '/'))});`;
     writeFileSync(map, mapSource(before));
     const control = path.join(ui, 'control.js');
-    writeFileSync(control, `module.exports = require(${JSON.stringify(`./.expo/hstack/locales/${path.basename(before)}`)});`);
+    writeFileSync(control, 'module.exports = require("./sources/text/localeAssets.generated.web.js");');
     const entry = path.join(ui, 'entry.js');
-    writeFileSync(entry, 'module.exports = require("./sources/text/localeAssets.generated.js");');
+    writeFileSync(entry, 'module.exports = require("./sources/text/localeAssets.generated.web.js");');
     const registry = path.join(ui, 'registry.js');
     writeFileSync(registry, 'exports.registerAsset = asset => asset;');
     delete require.cache[require.resolve(configPath)];
@@ -345,7 +346,7 @@ test('non-watching Metro bundles a locale published after its initial crawl', as
     config.projectRoot = ui;
     config.watchFolders = [ui, path.dirname(require.resolve('metro-runtime/package.json'))];
     config.resolver.useWatchman = false;
-    config.cacheStores = [];
+    config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(fixture, 'transforms') })];
     config.fileMapCacheDirectory = path.join(fixture, 'filemap');
     mkdirSync(config.fileMapCacheDirectory);
     config.maxWorkers = 1;
@@ -357,10 +358,16 @@ test('non-watching Metro bundles a locale published after its initial crawl', as
     config.server.enhanceMiddleware(server.processRequest, server);
     const build = entryFile => server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
       entryFile, platform: 'web', dev: false, minify: false, lazy: false });
-    await build(control);
-    // Another real source preparer can publish while CI Metro has no watcher.
+    const initial = await build(control);
+    assert.match(initial.code, new RegExp(path.basename(before).replaceAll('.', '\\.')));
+    // Two real publications retire the cached map's generation under the
+    // existing current + previous reader contract while CI has no watcher.
+    const { publishLocaleMap } = await import('./prepareLocaleAssets.mjs');
+    writeFileSync(intermediate, 'module.exports = { greeting: "intermediate" };');
+    await publishLocaleMap({ uiPackageDir: ui, outputPath: map, contents: mapSource(intermediate) });
     writeFileSync(after, 'module.exports = { greeting: "after" };');
-    writeFileSync(map, mapSource(after));
+    await publishLocaleMap({ uiPackageDir: ui, outputPath: map, contents: mapSource(after) });
+    assert.equal(existsSync(before), false, 'the owner retires the older cached generation');
     const graph = await server.getBundler().getBundler().getDependencyGraph();
     assert.equal(graph.doesFileExist(after), false, 'the CI crawl does not contain the new bundle');
     const result = await build(entry);

@@ -204,16 +204,19 @@ const mapAssetPaths = (mapPath, map) =>
         .map(match => resolve(dirname(mapPath), JSON.parse(match[1])));
 
 /** Publish the map and retire bundles under the same lock readers join. */
-export async function publishLocaleMap({ uiPackageDir, directory = localeStorePath(uiPackageDir), outputPath, contents }) {
+export async function publishLocaleMap({ uiPackageDir, directory = localeStorePath(uiPackageDir), outputPath, contents,
+    maps = [{ outputPath, contents }] }) {
     await withLocaleStore(directory, async () => {
-        const previous = await readFile(outputPath, 'utf8').catch(error => {
-            if (error.code !== 'ENOENT') throw error;
-            return '';
-        });
+        const previous = await Promise.all(maps.map(async ({ outputPath }) => ({ outputPath,
+            contents: await readFile(outputPath, 'utf8').catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+                return '';
+            }),
+        })));
         const owners = await liveLocaleOwners(directory);
-        if (previous !== contents) {
-            const outgoing = mapAssetPaths(outputPath, previous);
-            const incoming = mapAssetPaths(outputPath, contents);
+        if (previous.some((map, i) => map.contents !== maps[i].contents)) {
+            const outgoing = previous.flatMap(map => mapAssetPaths(map.outputPath, map.contents));
+            const incoming = maps.flatMap(map => mapAssetPaths(map.outputPath, map.contents));
             if (outgoing.length > 0) {
                 for (const { marker, owner } of owners) {
                     if (!owner.readsMap) continue;
@@ -221,11 +224,13 @@ export async function publishLocaleMap({ uiPackageDir, directory = localeStorePa
                     await writeChanged(marker, JSON.stringify(owner));
                 }
             }
-            await writeChanged(outputPath, contents);
+            for (const { outputPath, contents } of maps) await writeChanged(outputPath, contents);
         }
         try {
             const retained = await referencedBundleNames(uiPackageDir, directory);
-            for (const name of namesIn(directory, mapAssetPaths(outputPath, contents))) retained.add(name);
+            for (const { outputPath, contents } of maps) {
+                for (const name of namesIn(directory, mapAssetPaths(outputPath, contents))) retained.add(name);
+            }
             for (const { owner } of owners) {
                 for (const path of owner.paths) retained.add(basename(path));
             }
@@ -253,6 +258,7 @@ async function compileLocaleAssets({ uiPackageDir,
     outputPath = resolve(uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.locales),
     publicationPath = outputPath,
     preparation,
+    projection,
 }) {
     const { build } = await import('esbuild');
     const repoRoot = resolve(uiPackageDir, '../..');
@@ -261,39 +267,51 @@ async function compileLocaleAssets({ uiPackageDir,
     const sourceOptions = await sourcePluginUiBuildOptions({ repoRoot });
     const inputPaths = new Set([fileURLToPath(import.meta.url), fileURLToPath(new URL('./sourceUiAssetPaths.mjs', import.meta.url)),
         fileURLToPath(new URL('./localeAssetPaths.cjs', import.meta.url)), languagePath]);
-    const assets = [];
+    const assets = { native: [], web: [] };
     const assetPaths = [];
     for (const language of SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en')) {
         const host = language === 'zh-Hans' ? 'zhHans' : language === 'zh-Hant' ? 'zhHant' : language;
-        const result = await build({
-            stdin: { contents: `import { ${host} } from './translations/${language}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${language}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
-                loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text') },
-            absWorkingDir: uiPackageDir, bundle: true, platform: 'browser', format: 'cjs',
-            target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
-            plugins: [{ name: 'authored-workspace-source', setup(builder) {
-                builder.onResolve({ filter: /^@happier-dev\// }, args => {
-                    const path = sourceOptions.resolveSourceImport(args.path);
-                    return path ? { path } : undefined;
-                });
-            } }],
-        });
-        for (const input of Object.keys(result.metafile.inputs)) {
-            if (input !== '<stdin>') inputPaths.add(resolve(uiPackageDir, input));
+        for (const platform of projection ? [projection] : ['native', 'web']) {
+            // The web asset has its own dependency closure, including Zod. Configure
+            // that copy before authored translation imports can validate schemas.
+            const bootstrap = platform === 'web'
+                ? `import ${JSON.stringify(fileURLToPath(new URL('../sources/boot/configureZodLocale.ts', import.meta.url)))};\n` : '';
+            const result = await build({
+                stdin: { contents: `${bootstrap}import { ${host} } from './translations/${language}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${language}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
+                    loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text') },
+                absWorkingDir: uiPackageDir, bundle: true, platform: 'browser', format: platform === 'web' ? 'esm' : 'cjs',
+                target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
+                plugins: [{ name: 'authored-workspace-source', setup(builder) {
+                    builder.onResolve({ filter: /^@happier-dev\// }, args => {
+                        const path = sourceOptions.resolveSourceImport(args.path);
+                        return path ? { path } : undefined;
+                    });
+                } }],
+            });
+            for (const input of Object.keys(result.metafile.inputs)) {
+                if (input !== '<stdin>') inputPaths.add(resolve(uiPackageDir, input));
+            }
+            const source = result.outputFiles[0].text;
+            const digest = createHash('sha256').update(source).digest('hex');
+            const assetPath = join(outputDirectory, `${digest}${platform === 'web' ? '.web' : ''}.locale.bundle`);
+            await preparation.retain(assetPath, source);
+            assetPaths.push(assetPath);
+            let specifier = relative(dirname(publicationPath), assetPath).replaceAll('\\', '/');
+            if (!specifier.startsWith('.')) specifier = `./${specifier}`;
+            assets[platform].push(`    ${JSON.stringify(language)}: require(${JSON.stringify(specifier)}),`);
         }
-        const source = result.outputFiles[0].text;
-        const digest = createHash('sha256').update(source).digest('hex');
-        const assetPath = join(outputDirectory, `${digest}.locale.bundle`);
-        await preparation.retain(assetPath, source);
-        assetPaths.push(assetPath);
-        let specifier = relative(dirname(publicationPath), assetPath).replaceAll('\\', '/');
-        if (!specifier.startsWith('.')) specifier = `./${specifier}`;
-        assets.push(`    ${JSON.stringify(language)}: require(${JSON.stringify(specifier)}),`);
     }
-    const contents = `// Generated by prepareLocaleAssets.mjs.\nexport const LOCALE_ASSETS = {\n${assets.join('\n')}\n};\n`;
+    // Platform siblings keep development and production graphs on their own
+    // projection without relying on production-only dead code elimination.
+    const webOutputPath = projection === 'web' ? outputPath : outputPath.replace(/\.js$/u, '.web.js');
+    const maps = (projection ? [projection] : ['native', 'web']).map(platform => ({
+        outputPath: platform === 'web' ? webOutputPath : outputPath,
+        contents: `// Generated by prepareLocaleAssets.mjs.\nexport const LOCALE_ASSETS = {\n${assets[platform].join('\n')}\n};\n`,
+    }));
     if (outputPath === publicationPath) {
-        await publishLocaleMap({ uiPackageDir, directory: outputDirectory, outputPath, contents });
+        await publishLocaleMap({ uiPackageDir, directory: outputDirectory, ...maps[0], maps });
     } else {
-        await writeChanged(outputPath, contents);
+        for (const { outputPath: path, contents } of maps) await writeChanged(path, contents);
     }
-    return { outputPath, assetPaths, inputPaths: [...inputPaths] };
+    return { outputPath, webOutputPath, assetPaths, inputPaths: [...inputPaths] };
 }

@@ -194,7 +194,8 @@ function isValidBridgeOrigin(value: unknown): value is string {
     return value === 'null' || (typeof value === 'string' && isExactPluginHostedWebBridgeOriginV1(value));
 }
 
-function isExactHttpHostOrigin(value: unknown): value is string {
+function isBootstrapHostOrigin(value: unknown): value is string {
+    if (value === 'null') return true;
     if (typeof value !== 'string') return false;
     try {
         const url = new URL(value);
@@ -207,7 +208,7 @@ function isExactHttpHostOrigin(value: unknown): value is string {
 function parseBootstrapConfig(raw: unknown): HostedWebBootstrapConfig | null {
     if (!isPlainObject(raw) || !hasOnlyKeys(raw, BOOTSTRAP_CONFIG_KEYS)) return null;
     const identity = parseWireIdentity(raw.identity);
-    if (!identity || !isValidBridgeOrigin(raw.frameOrigin) || !isExactHttpHostOrigin(raw.hostOrigin)) return null;
+    if (!identity || !isValidBridgeOrigin(raw.frameOrigin) || !isBootstrapHostOrigin(raw.hostOrigin)) return null;
     return { identity, frameOrigin: raw.frameOrigin, hostOrigin: raw.hostOrigin };
 }
 
@@ -556,7 +557,7 @@ function createHostedWebBootstrapController(
             documentPort.postMessage(envelope);
             return;
         }
-        parent?.postMessage(envelope, config.hostOrigin);
+        parent?.postMessage(envelope, config.hostOrigin === 'null' ? '*' : config.hostOrigin);
     };
     const deliver = (wire: PluginUiHostApiWireEnvelopeV1, requestSequence?: number): void => {
         const expected = identity;
@@ -1075,7 +1076,9 @@ function createHostedWebBootstrapController(
         documentPort.onmessage = (portEvent) => handleHostData(readMessageData(portEvent));
         documentPort.start();
         removeListener();
-        parent?.postMessage(readyEnvelope, config.hostOrigin, [channel.port2]);
+        // An opaque parent has no addressable targetOrigin. The fixed parent
+        // WindowProxy receives the port; later traffic uses that port alone.
+        parent?.postMessage(readyEnvelope, config.hostOrigin === 'null' ? '*' : config.hostOrigin, [channel.port2]);
     } else {
         sendEnvelope(readyEnvelope);
     }

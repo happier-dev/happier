@@ -7,6 +7,7 @@ import { readRequestHomeFlag } from '@/app/home/settings/requestHomeEnv';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { createReadStream, existsSync } from "node:fs";
 import { isServerApiPathname } from "./serverApiPath";
+import { buildWebAppContentSecurityPolicy, WEB_APP_SANDBOX_PATH } from "@happier-dev/protocol/webAppCsp";
 
 type AnyFastifyInstance = FastifyInstance<any, any, any, any, any>;
 type UiEncoding = 'br' | 'gzip';
@@ -45,12 +46,11 @@ function isSensitivePublicEntryPathname(pathname: string): boolean {
         || /^\/auth\/password\/reset\/[^/]+\/?$/.test(pathname);
 }
 
-function setUiFramingHeaders(reply: FastifyReply, request: FastifyRequest): void {
+function setUiFramingHeaders(reply: FastifyReply, request: FastifyRequest, html: string, documentPathname?: string): void {
     const pathname = new URL(request.url, 'http://localhost').pathname;
-    // Match the browser's embed-context boundary, not a decoded or mount-relative path.
-    if (!pathname.startsWith('/embed/')) {
-        reply.header('content-security-policy', "frame-ancestors 'none'");
-    }
+    const policy = buildWebAppContentSecurityPolicy({ html, pathname, documentPathname });
+    reply.header('content-security-policy', policy.enforced);
+    if (policy.reportOnly) reply.header('content-security-policy-report-only', policy.reportOnly);
 }
 
 async function statFile(path: string) {
@@ -82,7 +82,7 @@ function setUiFileHeaders(reply: any, ext: string): void {
     if (ext === '.html') {
         reply.header('content-type', 'text/html; charset=utf-8');
         reply.header('cache-control', 'no-cache');
-    } else if (ext === '.js') {
+    } else if (ext === '.js' || ext === '.bundle') {
         reply.header('content-type', 'text/javascript; charset=utf-8');
         reply.header('cache-control', 'public, max-age=31536000, immutable');
     } else if (ext === '.css') {
@@ -167,8 +167,9 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         const sidecar = await selectPrecompressedSidecar(candidate, request);
 
         setUiFileHeaders(reply, ext);
-        if (ext === '.html') {
-            setUiFramingHeaders(reply, request);
+        const html = ext === '.html' ? await readFile(candidate) : undefined;
+        if (html) {
+            setUiFramingHeaders(reply, request, html.toString('utf8'), `/${relPath}`);
         }
         reply.header('vary', 'Accept-Encoding');
         if (sidecar) {
@@ -177,8 +178,8 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
             return reply.send(createReadStream(sidecar.path));
         }
 
-        reply.header('content-length', String(originalInfo.size));
-        return reply.send(createReadStream(candidate));
+        reply.header('content-length', String(html?.byteLength ?? originalInfo.size));
+        return reply.send(html ?? createReadStream(candidate));
     }
 
     async function sendIndexHtml(reply: any, request: FastifyRequest, pathname = '/') {
@@ -220,7 +221,7 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         }
         reply.header('content-type', 'text/html; charset=utf-8');
         reply.header('cache-control', 'no-cache');
-        setUiFramingHeaders(reply, request);
+        setUiFramingHeaders(reply, request, html);
         if (isSensitivePublicEntryPathname(pathname)) {
             reply.header('referrer-policy', 'no-referrer');
         }
@@ -234,6 +235,9 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         }
         return reply.send({ deploymentId: ui.deploymentId });
     });
+
+    // The guest host is origin-relative even when the app is mounted at /ui.
+    app.get(WEB_APP_SANDBOX_PATH, async (request, reply) => await sendUiFile(WEB_APP_SANDBOX_PATH.slice(1), request, reply));
 
     if (ui.mountRoot) {
         app.get('/', async (request, reply) => await sendIndexHtml(reply, request));
@@ -300,6 +304,7 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
                 const raw = (request.params as { '*': string | undefined })['*'] || '';
                 const decoded = decodeURIComponent(raw);
                 const rel = decoded.replace(/^\/+/, '');
+                if (`/${rel}` === WEB_APP_SANDBOX_PATH) return await sendUiFile(rel, request, reply);
 
                 const candidate = resolve(root, rel || 'index.html');
                 if (!isWithinRoot(root, candidate)) {

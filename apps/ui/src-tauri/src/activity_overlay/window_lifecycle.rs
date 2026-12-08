@@ -367,11 +367,11 @@ pub(crate) fn ensure_overlay_window<R: Runtime>(
         return Ok(window);
     }
 
-    let builder = WebviewWindowBuilder::new(
+    let builder = crate::web_resource_response::configure(WebviewWindowBuilder::new(
         app,
         OVERLAY_WINDOW_LABEL,
         WebviewUrl::App(OVERLAY_WINDOW_ROUTE.into()),
-    )
+    ))
     .title("Happier Activity Overlay")
     .decorations(false)
     .resizable(false)

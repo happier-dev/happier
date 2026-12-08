@@ -41,7 +41,7 @@ function mount(body: string, network: 'none' | 'open', networkOrigins?: string[]
     mountBundle(artifactHtmlBundleFromBodyV1(body), {
         requestedCapabilities: networkOrigins ? { networkOrigins } : { network },
         ...(generatedSdk ? {
-            bootstrapConfig: { identity, hostOrigin: location.origin, frameOrigin: 'null' },
+            bootstrapConfig: { identity, hostOrigin: 'null', frameOrigin: 'null' },
             guestBootstrapScript: HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT,
         } : {}),
     });

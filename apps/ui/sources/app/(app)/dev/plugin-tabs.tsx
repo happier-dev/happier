@@ -5,10 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PluginUiHostApi, RenderContext, ResourceContent, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
-import { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
-import { readBundledPluginUiAppArtifactAssetBytes } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';
-import { evaluatePluginUiCommonJsBundle } from '@/components/plugins/reactNative/commonJsEvaluator';
-import type { PluginReactNativeSurfaceModule } from '@/components/plugins/reactNative/PluginReactNativeSurface';
+import { useBundledPluginSurfaceModule } from '@/components/dev/pluginUi/bundledPluginSurfaceFixture';
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import {
@@ -264,28 +261,7 @@ function FixtureSurface(props: Readonly<{ tab: 'channels' | 'triage'; state: Fix
     const paneHeader = usePaneHeaderSlotBinding();
     const pluginId = props.tab === 'channels' ? 'happier.channels' : 'happier.triage';
     const artifactId = props.tab === 'channels' ? 'channels-app-native' : 'triage-session-entries-native';
-    const artifact = BUNDLED_PLUGIN_UI_APP_ARTIFACTS.find((entry) => entry.pluginId === pluginId && entry.artifactId === artifactId && entry.tier === 'reactNative');
-    const [loaded, setLoaded] = React.useState<Readonly<{
-        artifact: typeof artifact;
-        module: PluginReactNativeSurfaceModule;
-    }> | null>(null);
-    React.useEffect(() => {
-        let active = true;
-        if (!artifact) return;
-        const entry = artifact.files.find((file) => file.relativePath.endsWith('/entry.cjs.bundle'));
-        if (!entry) return;
-        void (async () => {
-            const bytes = await readBundledPluginUiAppArtifactAssetBytes(entry.asset);
-            if (!bytes || !active) return;
-            const renderSurface = evaluatePluginUiCommonJsBundle({
-                bytes,
-                identity: { pluginId: artifact.pluginId, artifactId: artifact.artifactId, digest: artifact.digest },
-                requestedExport: 'renderSurface',
-            }) as PluginReactNativeSurfaceModule['renderSurface'];
-            if (active) setLoaded({ artifact, module: { renderSurface } });
-        })().catch(() => { if (active) setLoaded(null); });
-        return () => { active = false; };
-    }, [artifact]);
+    const module = useBundledPluginSurfaceModule(pluginId, artifactId);
     const context = React.useMemo(() => createPluginSurfaceContext({
         mount: {
             kind: 'destination',
@@ -323,14 +299,14 @@ function FixtureSurface(props: Readonly<{ tab: 'channels' | 'triage'; state: Fix
             hostApi: createFixtureHostApi(context, props.state),
             signal: new AbortController().signal,
         }) satisfies RenderContext;
-        const entry = loaded?.artifact === artifact ? loaded?.module.renderSurface(renderContext) : null;
+        const entry = module?.renderSurface(renderContext);
         return entry
             ? React.cloneElement(entry as React.ReactElement<Record<string, unknown>>, {
                 presentationHost,
                 ...(props.tab === 'triage' ? { dataClient: createTriageDataClient(props.state) } : {}),
             })
             : null;
-    }, [artifact, context, loaded, presentationHost, props.state, props.tab]);
+    }, [context, module, presentationHost, props.state, props.tab]);
 }
 
 export default function PluginTabsFixtureScreen() {

@@ -34,13 +34,17 @@ test('locale preparation reuses identical content and defers publication until a
     await prepareLocaleAssets({ uiPackageDir });
     await put(translation, "export const fr = { greeting: 'coucou' };");
     const beforeCandidate = await readFile(b.outputPath, 'utf8');
+    const beforeWebCandidate = await readFile(b.webOutputPath, 'utf8');
     const candidate = join(root, 'candidate.js');
-    await prepareLocaleAssets({ uiPackageDir, outputPath: candidate, publicationPath: b.outputPath });
+    const prepared = await prepareLocaleAssets({ uiPackageDir, outputPath: candidate, publicationPath: b.outputPath });
     assert.equal(await readFile(b.outputPath, 'utf8'), beforeCandidate, 'preparation does not publish before admission');
+    assert.equal(await readFile(b.webOutputPath, 'utf8'), beforeWebCandidate, 'web preparation shares admission');
     const recordPath = join(root, 'prepared.json');
-    await put(recordPath, JSON.stringify({ publications: [{ candidatePath: candidate, outputPath: b.outputPath }] }));
+    await put(recordPath, JSON.stringify({ publications: [{ candidatePath: candidate, outputPath: b.outputPath },
+        { candidatePath: prepared.webOutputPath, outputPath: b.webOutputPath }] }));
     await publishSourceUiAssets({ recordPath });
     assert.equal(await readFile(b.outputPath, 'utf8'), await readFile(candidate, 'utf8'));
+    assert.equal(await readFile(b.webOutputPath, 'utf8'), await readFile(prepared.webOutputPath, 'utf8'));
     const publishedBytes = await readFile(b.outputPath, 'utf8');
     const publishedAt = await stat(recordPath);
     await rm(candidate);
@@ -243,25 +247,26 @@ test('locale publication bounds serving Metro maps to two generations (owner dec
     const candidatePath = fixture.path('candidate.js');
     const second = await prepareLocaleAssets({ uiPackageDir, outputPath: candidatePath, publicationPath: first.outputPath });
     await put(recordPath, JSON.stringify({ assetPaths: second.assetPaths,
-        publications: [{ candidatePath, outputPath: first.outputPath }] }));
+        publications: [{ candidatePath, outputPath: first.outputPath },
+            { candidatePath: second.webOutputPath, outputPath: first.webOutputPath }] }));
     await publishSourceUiAssets({ recordPath });
     const readerB = serve();
     const mapB = await readerB.read(() => readFile(first.outputPath, 'utf8'));
     assert.ok(mapB.includes(basename(second.assetPaths[0])));
 
     const third = await publish('trois');
-    const name = generation => basename(generation.assetPaths[0]);
-    assert.deepEqual(await bundles(), [name(second), name(third)].sort());
+    const names = generation => generation.assetPaths.map(path => basename(path));
+    assert.deepEqual(await bundles(), [...names(second), ...names(third)].sort());
     await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
 
     await readerA.end();
     await rm(recordPath);
     await publish('trois');
-    assert.deepEqual(await bundles(), [name(second), name(third)].sort());
+    assert.deepEqual(await bundles(), [...names(second), ...names(third)].sort());
 
     await readerB.end();
     await publish('trois');
-    assert.deepEqual(await bundles(), [name(third)]);
+    assert.deepEqual(await bundles(), names(third).sort());
 });
 
 test('six publications under a live Metro reader retire all but the current and previous locale generations', async t => {
@@ -296,7 +301,7 @@ test('a dead Metro reader releases its marker and older locale bundles', async t
     assert.equal((await readdir(markers)).length, 1);
     const current = await publish('deux');
     assert.deepEqual(await readdir(markers), []);
-    assert.deepEqual(await bundles(), current.assetPaths.map(path => basename(path)));
+    assert.deepEqual(await bundles(), current.assetPaths.map(path => basename(path)).sort());
     await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
 });
 

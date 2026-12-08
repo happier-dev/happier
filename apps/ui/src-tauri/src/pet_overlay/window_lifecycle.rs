@@ -207,7 +207,7 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     }
 
     let spec = build_pet_overlay_window_spec(always_on_top);
-    let builder = WebviewWindowBuilder::new(app, spec.label, WebviewUrl::App(spec.route.into()))
+    let builder = crate::web_resource_response::configure(WebviewWindowBuilder::new(app, spec.label, WebviewUrl::App(spec.route.into())))
         .title(spec.title)
         .decorations(spec.decorations)
         .resizable(spec.resizable)

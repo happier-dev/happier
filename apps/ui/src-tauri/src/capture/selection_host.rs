@@ -61,7 +61,7 @@ pub(super) fn show(app: &AppHandle, operation_ref: u64, inventory: &Inventory) -
             let label = label(operation_ref, display.display_id);
             if app.get_webview_window(&label).is_some() { continue; }
             let route = format!("/desktop/capture-selection?displayId={}", display.display_id);
-            let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
+            let window = crate::web_resource_response::configure(WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into())))
                 .title("Happier Capture").visible(false).focused(false).accept_first_mouse(true)
                 .transparent(true).decorations(false).resizable(false).shadow(false)
                 .skip_taskbar(true).always_on_top(true).build().map_err(|_| CaptureError::NativeFailure)?;

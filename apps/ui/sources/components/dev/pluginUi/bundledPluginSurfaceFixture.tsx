@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type {
   PluginUiHostApi,
@@ -13,7 +14,10 @@ import { PLUGIN_UI_HOST_API_VERSION_V1, type PluginUiActionControlPresentationV1
 
 import { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
 import { readBundledPluginUiAppArtifactAssetBytes } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';
-import { evaluatePluginUiCommonJsBundle } from '@/components/plugins/reactNative/commonJsEvaluator';
+import { materializeVerifiedPluginArtifactSource } from '@/sync/domains/plugins/availability/artifactLease';
+import { createBundledPluginUiAppExactArtifactSourceFromInventory } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
+import { createPluginReactNativeBundleCache, type PluginReactNativeBundleCacheIdentity } from '@/components/plugins/reactNative/bundleCache';
+import { loadPluginReactNativeBundleModule } from '@/components/plugins/reactNative/loader';
 import type { PluginReactNativeSurfaceModule } from '@/components/plugins/reactNative/PluginReactNativeSurface';
 import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
 import {
@@ -218,23 +222,27 @@ export function useBundledPluginSurfaceModule(
   }> | null>(null);
   React.useEffect(() => {
     let active = true;
-    const entry = artifact?.files.find((file) =>
-      file.relativePath.endsWith('/entry.cjs.bundle'),
-    );
-    if (!artifact || !entry) return;
+    const graph = artifact?.artifactGraph;
+    if (!artifact || !graph) return;
     void (async () => {
-      const bytes = await readBundledPluginUiAppArtifactAssetBytes(entry.asset);
-      if (!bytes || !active) return;
-      const renderSurface = evaluatePluginUiCommonJsBundle({
-        bytes,
-        identity: {
-          pluginId: artifact.pluginId,
-          artifactId: artifact.artifactId,
-          digest: artifact.digest,
-        },
-        requestedExport: 'renderSurface',
-      }) as PluginReactNativeSurfaceModule['renderSurface'];
-      if (active) setLoaded({ artifact, module: { renderSurface } });
+      const platform = Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'web';
+      const identity = { pluginId: artifact.pluginId, artifactId: artifact.artifactId,
+        contributionId: artifact.artifactId, artifactDigest: artifact.digest, platform } satisfies PluginReactNativeBundleCacheIdentity;
+      const source = createBundledPluginUiAppExactArtifactSourceFromInventory({ inventory: [artifact],
+        readBundledAssetBytes: readBundledPluginUiAppArtifactAssetBytes });
+      const verified = await materializeVerifiedPluginArtifactSource({
+        artifact: { ...identity, digest: artifact.digest, tier: 'reactNative', releaseVersion: artifact.releaseVersion,
+          hostUiApiRange: graph.hostUiApiRange },
+        graph, sources: [source], isCurrent: () => active,
+      });
+      if (verified.kind !== 'available' || !active) return;
+      const files = verified.files.map(({ file, bytes }) => ({ ...file, bytes }));
+      const entry = files.find(file => file.relativePath === graph.entry);
+      if (!entry) return;
+      const cache = createPluginReactNativeBundleCache();
+      cache.putInstalledArtifact({ identity, bytes: entry.bytes, format: 'plainJs', entryRelativePath: graph.entry, files });
+      const result = await loadPluginReactNativeBundleModule({ cache, identity, hostPlatform: platform });
+      if (active && result.ok) setLoaded({ artifact, module: result.module });
     })().catch(() => {
       if (active) setLoaded(null);
     });

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,7 @@ async function writeChanged(path, contents) {
     });
     if (current === contents) return;
     await mkdir(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temporary, contents);
     await rename(temporary, path);
 }
@@ -41,15 +42,20 @@ async function writeSourceUiAssetsRecord(path, record) {
 export async function publishSourceUiAssets({ recordPath, outputPath = recordPath }) {
     const prepared = readSourceUiAssetsRecord(recordPath);
     if (!prepared) throw new Error(`Missing prepared UI assets: ${recordPath}`);
+    const localeMaps = [];
     for (const { candidatePath, outputPath: publicationPath } of prepared.publications) {
         const contents = await readFile(candidatePath, 'utf8');
-        if (publicationPath.endsWith(normalize(SOURCE_UI_ASSET_OUTPUT_PATHS.locales))) {
-            const { publishLocaleMap } = await import('./prepareLocaleAssets.mjs');
-            await publishLocaleMap({ uiPackageDir: resolve(dirname(publicationPath), '../..'),
-                outputPath: publicationPath, contents });
+        if ([SOURCE_UI_ASSET_OUTPUT_PATHS.locales, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb]
+            .some(path => publicationPath.endsWith(normalize(path)))) {
+            localeMaps.push({ outputPath: publicationPath, contents });
         } else {
             await writeChanged(publicationPath, contents);
         }
+    }
+    if (localeMaps.length > 0) {
+        const { publishLocaleMap } = await import('./prepareLocaleAssets.mjs');
+        await publishLocaleMap({ uiPackageDir: resolve(dirname(localeMaps[0].outputPath), '../..'),
+            ...localeMaps[0], maps: localeMaps });
     }
     // A published record has no pending candidates. Keep the record shape
     // readable after in-place publication without retaining compiler scratch.
@@ -113,7 +119,10 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
     const specs = [
-        { generate: prepareLocaleAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.locales, candidate: 'locales.js' },
+        { generate: options => prepareLocaleAssets({ ...options, projection: 'native' }),
+            source: SOURCE_UI_ASSET_OUTPUT_PATHS.locales, candidate: 'locales.js' },
+        { generate: options => prepareLocaleAssets({ ...options, projection: 'web' }),
+            source: SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb, candidate: 'locales.web.js' },
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
         ...await readSourceWorkerSpecs(),
     ];
@@ -138,7 +147,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         let result;
         let reused = false;
         const exists = path => access(path).then(() => true, () => false);
-        const locale = source === SOURCE_UI_ASSET_OUTPUT_PATHS.locales;
+        const locale = source === SOURCE_UI_ASSET_OUTPUT_PATHS.locales || source === SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb;
         // A finite export recaptures its project each time; its retained candidate
         // is the same verified output when the publication is not there yet.
         const reusable = previous && previous.fingerprint === previousIdentity

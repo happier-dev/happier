@@ -98,6 +98,18 @@ function createMemoryPersistentArtifactStore() {
 }
 
 describe('React Native bundle cache', () => {
+    it('recompiles on an explicit load after asynchronous program compilation fails', async () => {
+        const cache = createPluginReactNativeBundleCache();
+        cache.putInstalledArtifact({ identity, bytes: new TextEncoder().encode('exports.activate = () => true;'), format: 'plainJs' });
+        let attempts = 0;
+        const compile = async () => {
+            if (++attempts === 1) throw new Error('module import unavailable');
+            return { ready: true };
+        };
+        await expect(cache.readInstalledProgram(identity, compile)).rejects.toThrow('module import unavailable');
+        await expect(cache.readInstalledProgram(identity, compile)).resolves.toEqual({ ready: true });
+    });
+
     it('does not finish a write from an Account lifetime retired during ingress hashing', async () => {
         const persistent = createMemoryPersistentArtifactStore();
         const cache = createPluginReactNativeBundleCache({ persistentStore: persistent.store });

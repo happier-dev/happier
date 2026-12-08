@@ -120,7 +120,9 @@ test('source preparation retains last-green assets while refreshing healthy plug
   await prepare();
   const preparedOutputs = resolveUiWorkspaceStartupOutputs({ uiPackageDir, env });
   assert.ok(preparedOutputs.includes(join(uiPackageDir, 'sources/text/localeAssets.generated.js')),
-    'source startup must require the locale inventory consumed by web');
+    'source startup must require the native locale inventory');
+  assert.ok(preparedOutputs.includes(join(uiPackageDir, 'sources/text/localeAssets.generated.web.js')),
+    'source startup must require the web locale inventory');
   assert.ok(preparedOutputs.some(path => path.endsWith('.locale.bundle')),
     'source startup must require its compiled locale bytes');
   assert.ok(preparedOutputs.includes(join(uiPackageDir, 'sources/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets.js')),

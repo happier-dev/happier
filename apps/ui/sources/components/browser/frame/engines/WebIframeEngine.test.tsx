@@ -93,6 +93,27 @@ function diagnosticBatch(overrides: Record<string, unknown> = {}): Record<string
 }
 
 describe('WebIframeEngine diagnostics wiring', () => {
+    it('isolates authored documents in an opaque URL frame with browser-only HTML delivery', async () => {
+        const host = installTestWindow();
+        Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });
+        const proxy = { postMessage: vi.fn() };
+        const html = '<p>private authored content</p>';
+        const screen = await renderScreen(<WebIframeEngine title="Artifact" html={html}
+            sandbox="allow-scripts" testID="isolated-artifact" revokeOnUnexpectedNavigation />,
+        { createNodeMock: node => node.type === 'iframe' ? { contentWindow: proxy } : null });
+        try {
+            const frame = screen.findByType('iframe');
+            expect(frame.props.srcDoc).toBeUndefined();
+            expect(new URL(frame.props.src).pathname).toBe('/mcp-app-sandbox.html');
+            expect(frame.props.sandbox.split(/\s+/)).not.toContain('allow-same-origin');
+            await act(async () => dispatchMessage(host, { origin: 'null', source: proxy as unknown as WindowProxy,
+                data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }));
+            expect(proxy.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+                method: 'ui/notifications/sandbox-resource-ready',
+                params: expect.objectContaining({ html, mode: 'hosted-html' }),
+            }), '*');
+        } finally { await screen.unmount(); }
+    });
     it('admits a diagnostics-only relay collector from its exact-source ready handshake', async () => {
         const host = installTestWindow();
         const frame = { postMessage: vi.fn() };

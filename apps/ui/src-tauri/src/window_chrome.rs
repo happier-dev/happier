@@ -995,6 +995,7 @@ pub(crate) fn apply_window_creation_chrome<'a, R: Runtime, M: Manager<R>>(
     label: &str,
     full_chrome: bool,
 ) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    let builder = crate::web_resource_response::configure(builder);
     let policy = resolve_window_chrome_policy(app, chrome_policy_label(label, full_chrome));
     let builder = builder.decorations(policy.use_window_decorations);
     #[cfg(target_os = "macos")]

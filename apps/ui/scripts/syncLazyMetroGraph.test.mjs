@@ -163,13 +163,22 @@ test('base translation import synchronously loads only its initial locale bundle
 for (const platform of ['ios', 'web']) test(`${platform} development translation assets keep unselected locales outside the single Metro graph`, async () => {
     const fixture = mkdtempSync(path.join(tmpdir(), 'happier-locale-dev-assets-'));
     let server;
+    let preparation;
     try {
-        const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
-        const { assetPaths } = await prepareLocaleAssets({ uiPackageDir: uiRoot });
+        const { prepareLocaleAssets, openLocalePreparation } = await import('./prepareLocaleAssets.mjs');
+        preparation = await openLocalePreparation(path.join(uiRoot, '.expo/hstack/locales'));
+        // Consume this graph's admitted prepared maps, as a finite source
+        // capture does. Other publishers may advance the shared live map.
+        const { assetPaths } = await prepareLocaleAssets({ uiPackageDir: uiRoot, preparation,
+            outputPath: path.join(fixture, 'localeAssets.generated.js'),
+            publicationPath: path.join(fixture, 'published.js') });
         writeFileSync(path.join(fixture, 'index.js'), `import * as text from ${JSON.stringify(path.join(uiRoot, 'sources/text/i18n.ts'))};\nglobalThis.localeText = text;`);
         delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
         const config = require(path.join(uiRoot, 'metro.config.js'));
         config.watchFolders = [...config.watchFolders, fixture];
+        const resolveRequest = config.resolver.resolveRequest;
+        config.resolver.resolveRequest = (context, name, target) => resolveRequest(context,
+            name === './localeAssets.generated' ? path.join(fixture, 'localeAssets.generated') : name, target);
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(fixture, 'transforms') })];
         config.fileMapCacheDirectory = path.join(fixture, 'filemap');
@@ -186,6 +195,9 @@ for (const platform of ['ios', 'web']) test(`${platform} development translation
         };
         const Server = require('metro/private/Server').default;
         server = new Server(config, { watch: false });
+        // A real Expo server installs this through enhanceMiddleware. The
+        // headless graph harness must consume published locale maps the same way.
+        require(path.join(uiRoot, 'scripts/metroDependencyConsumption.cjs')).protectMetroDependencyConsumption(server, uiRoot);
         await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
             entryFile: path.join(fixture, 'index.js'), platform, dev: true, minify: false, lazy: false,
         });
@@ -194,16 +206,22 @@ for (const platform of ['ios', 'web']) test(`${platform} development translation
         const after = { modules: modulePaths.length, transformedBytes };
         assert.deepEqual(unselected, [], 'single-graph development must deliver only English fallback until a locale is requested');
         assert.ok(modulePaths.some(file => file.endsWith('/text/translations/en.ts')), 'English fallback remains synchronous');
-        assert.equal(modulePaths.filter(file => file.endsWith('.locale.bundle')).length, assetPaths.length,
+        const platformAssets = assetPaths.filter(file => file.endsWith('.web.locale.bundle') === (platform === 'web'));
+        assert.equal(modulePaths.filter(file => file.endsWith('.locale.bundle')).length, platformAssets.length,
             'all supported non-English locales remain packaged assets');
+        assert.ok(modulePaths.filter(file => file.endsWith('.locale.bundle'))
+            .every(file => file.endsWith('.web.locale.bundle') === (platform === 'web')),
+            'each platform packages only its own executable locale projection');
         console.log(JSON.stringify({ entry: 'single-graph development translations', platform, after, unselected }));
     } finally {
         if (server) await server.end();
+        await preparation?.close();
         rmSync(fixture, { recursive: true, force: true });
     }
 });
 
-for (const platform of ['ios', 'web']) test(`compiled ${platform} locale demand preserves formatters, coalesces reads and retries an unavailable asset`, async () => {
+// Web's native module importer is exercised in Chromium by webExecutableAssets.test.mjs.
+for (const platform of ['ios']) test(`compiled ${platform} locale demand preserves formatters, coalesces reads and retries an unavailable asset`, async () => {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     await prepareLocaleAssets({ uiPackageDir: uiRoot });
     const { build } = require('esbuild');
@@ -221,7 +239,7 @@ for (const platform of ['ios', 'web']) test(`compiled ${platform} locale demand 
     const reads = [];
     let unavailable = false;
     const sandbox = {
-        module: { exports: {} }, TextEncoder, TextDecoder, Uint8Array, console,
+        module: { exports: {} }, TextEncoder, TextDecoder, Uint8Array, URL, URLSearchParams, console,
         require: name => name === 'expo-asset' ? { Asset: { fromModule: uri => ({
             uri, localUri: platform === 'ios' ? `file://${uri}` : undefined, downloadAsync: async () => {},
         }) } } : name === 'expo-file-system' ? { File: class {
@@ -231,7 +249,7 @@ for (const platform of ['ios', 'web']) test(`compiled ${platform} locale demand 
         } } : require(name),
         fetch: async uri => {
             reads.push(uri);
-            return unavailable ? { ok: false } : new Response(readFileSync(uri));
+            return unavailable ? { ok: false, status: 503 } : new Response(readFileSync(uri));
         },
     };
     sandbox.exports = sandbox.module.exports;
@@ -257,7 +275,7 @@ for (const platform of ['ios', 'web']) test(`compiled ${platform} locale demand 
     await loader.preloadLocaleBundle('es');
     assert.equal(reads.length, 1, 'settled locale demand does not reread its asset');
     unavailable = true;
-    await assert.rejects(loader.preloadLocaleBundle('fr'), /Translation asset unavailable: fr/);
+    await assert.rejects(loader.preloadLocaleBundle('fr'), { code: 'bundled_asset_http_error', status: 503 });
     assert.equal(loader.readLocaleBundle('fr'), undefined, 'failed copy never replaces a usable locale');
     unavailable = false;
     await loader.preloadLocaleBundle('fr');

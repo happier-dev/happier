@@ -498,6 +498,20 @@ describe('hosted-web UI client bootstrap', () => {
         expect(preventControlDefault).not.toHaveBeenCalled();
     });
 
+    it('offers the document port through an opaque parent without trusting a WindowProxy reply', async () => {
+        const harness = createRealm('', 'about:srcdoc');
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'null' },
+        });
+        const { hostPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        expect(harness.posted[0]).toMatchObject({ targetOrigin: '*', transfer: [hostPort] });
+        expect(harness.listenerCount()).toBe(0);
+        const readiness = awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        expect((await readiness).identity).toEqual(identity);
+    });
+
     it('offers the guest-owned document port with ready and retires the WindowProxy listener', async () => {
         const harness = createRealm('', 'about:srcdoc');
         Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {

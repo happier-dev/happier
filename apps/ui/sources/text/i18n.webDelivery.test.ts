@@ -30,14 +30,17 @@ it('loads selected web copy before activation and keeps explicit voice demand in
         });
         // Run emitted ESM directly: Vitest's native resolver cannot exercise web chunk boundaries.
         const observation = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
-            import { readFile } from 'node:fs/promises';
-            // Resolve the exported asset URLs against the fixture root, as a browser would.
+            import { readFileSync } from 'node:fs';
+            import { registerHooks } from 'node:module';
+            // Node has no HTTP JavaScript MIME boundary. Supply its equivalent for
+            // the emitted opaque assets while retaining native ESM evaluation.
             const base = ${JSON.stringify(pathToFileURL(directory + '/').href)};
-            globalThis.fetch = async (uri) => {
-                const file = new URL(uri, base);
-                if (!file.href.startsWith(base + 'assets/')) throw new Error('Unexpected asset URL: ' + uri);
-                return new Response(await readFile(file));
-            };
+            registerHooks({ load(url, context, next) {
+                if (url.startsWith(base + 'assets/') && url.endsWith('.bundle')) {
+                    return { format: 'module', source: readFileSync(new URL(url), 'utf8'), shortCircuit: true };
+                }
+                return next(url, context);
+            }});
             const text = await import(${JSON.stringify(pathToFileURL(join(directory, 'i18n.mjs')).href)});
             const initial = {
                 active: text.getPreferredLanguage(),

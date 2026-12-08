@@ -87,7 +87,7 @@ fn placement(main: &WebviewWindow, mut window_rect: WindowFrame) -> Result<(Plac
 
 fn create_overlay(app: &AppHandle, placement: &Placement, scale: f64) -> Result<(), String> {
     let frame = placement.overlay_frame;
-    let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("/desktop/opening".into()))
+    let overlay = crate::web_resource_response::configure(WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("/desktop/opening".into())))
         .visible(false).focused(false).transparent(true).decorations(false)
         .resizable(false).shadow(false).skip_taskbar(true).always_on_top(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))

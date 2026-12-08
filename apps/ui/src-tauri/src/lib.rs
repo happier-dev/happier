@@ -65,6 +65,9 @@ mod capture;
 mod web_runtime_config;
 
 #[cfg(desktop)]
+mod web_resource_response;
+
+#[cfg(desktop)]
 mod desktop_boot_credentials;
 
 #[cfg(desktop)]

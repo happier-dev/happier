@@ -507,11 +507,14 @@ describe('React Native Artifact lease acquisition', () => {
             }],
             readBundledAssetBytes,
         });
+        const corruptBytes = new Uint8Array(current.entryBytes);
+        // Keep declared size valid so only ingress digest verification can refuse these bytes.
+        corruptBytes[0] = corruptBytes[0]! ^ 1;
         const fetchDaemonArtifactBytes = vi.fn(async () => corrupt ? {
             ...current.daemonResponse,
             files: current.daemonResponse.files.map((file) => ({
                 ...file,
-                bytesBase64: encodeBase64(new Uint8Array([1, 2, 3])),
+                bytesBase64: encodeBase64(corruptBytes),
             })),
         } : current.daemonResponse);
 
@@ -539,7 +542,7 @@ describe('React Native Artifact lease acquisition', () => {
             signal: expect.any(AbortSignal),
         });
         if (corrupt) {
-            expect(acquired.kind).toBe('unavailable');
+            expect(acquired).toMatchObject({ kind: 'unavailable', code: 'artifact_source_integrity_invalid' });
         } else {
             expect(acquired).toMatchObject({ kind: 'available', lease: { sourceKind: 'daemon' } });
             if (acquired.kind === 'available') {

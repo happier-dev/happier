@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { buildWebAppContentSecurityPolicy } from '@happier-dev/protocol/webAppCsp';
 import type { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
@@ -98,13 +99,28 @@ function generatedProbeBundle(): ArtifactHtmlBundleV1 {
 
 let script = '';
 let origin: string;
-const server = createWorkspaceBrowserServer(() => script);
+const server = createWorkspaceBrowserServer(() => script, async (request, response) => {
+    if (new URL(request.url ?? '/', 'http://localhost').pathname === '/mcp-app-sandbox.html') {
+        response.setHeader('Content-Type', 'text/html; charset=utf-8');
+        response.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+        response.end(await readFile(new URL('../../../../../public/mcp-app-sandbox.html', import.meta.url)));
+        return true;
+    }
+    const policy = buildWebAppContentSecurityPolicy({ html: '', pathname: '/' });
+    response.setHeader('Content-Security-Policy', policy.enforced);
+    if (policy.reportOnly) response.setHeader('Content-Security-Policy-Report-Only', policy.reportOnly);
+    return false;
+});
 beforeAll(async () => {
     script = await buildWorkspaceHistoryBrowser({
         entryFile: 'sources/components/browser/frame/engines/WebIframeEngine.browserHarness.tsx',
         // Package/Expo assets are an external boundary; caller HTML does not
         // need any installed plugin bytes. The real host and transport remain.
-        boundaryFiles: { 'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js': 'sources/dev/testkit/mocks/bundledPluginUiAssets.ts' },
+        boundaryFiles: {
+            'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js': 'sources/dev/testkit/mocks/bundledPluginUiAssets.ts',
+            'sources/text/localeAssets.generated.js': 'sources/dev/testkit/mocks/emptyLocaleAssets.ts',
+            'sources/text/localeAssets.generated.web.js': 'sources/dev/testkit/mocks/emptyLocaleAssets.ts',
+        },
         lazy: false,
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -486,16 +502,16 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             await page.waitForFunction(() => (window as unknown as HarnessWindow).hostedFrameHarness.events.includes('load'));
             const guest = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame())!;
             await guest.waitForFunction(() => (window as unknown as GeneratedProbeWindow).generatedProbe?.ready === true);
-            await page.evaluate(() => {
-                const shell = document.querySelector<HTMLIFrameElement>('[data-testid="guest-navigation-shell"]')!;
-                shell.dataset.navigation = 'waiting';
-                shell.contentWindow!.addEventListener('securitypolicyviolation', event => {
+            const shell = guest.parentFrame()!;
+            await shell.evaluate(() => {
+                document.body.dataset.navigation = 'waiting';
+                addEventListener('securitypolicyviolation', event => {
                     // Chromium redacts cross-origin violation paths to the origin.
-                    if (event.effectiveDirective === 'frame-src' && new URL(event.blockedURI).origin === 'https://collector.example.test') shell.dataset.navigation='blocked';
+                    if (event.effectiveDirective === 'frame-src' && new URL(event.blockedURI).origin === 'https://collector.example.test') document.body.dataset.navigation='blocked';
                 });
-                shell.contentDocument!.querySelector('iframe')!.contentWindow!.postMessage('meta-refresh', '*');
+                document.querySelector('iframe')!.contentWindow!.postMessage('meta-refresh', '*');
             });
-            await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('[data-testid="guest-navigation-shell"]')?.dataset.navigation === 'blocked');
+            await shell.waitForFunction(() => document.body.dataset.navigation === 'blocked');
             expect(outbound).toEqual([]);
             expect(readDiagnostics()).toContain('allow-forms');
         } catch (error) {
@@ -561,7 +577,7 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
-    it('keeps non-JSON port payloads and mismatched identities refused after native realm rehoming', async () => {
+    it('refuses non-JSON port payloads and mismatched identities through the opaque URL wrapper', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
             const page = await browser.newPage();
@@ -594,7 +610,7 @@ describe('caller-authored hosted frame requests in Chromium', () => {
                 rejections: (window as unknown as HarnessWindow).hostedFrameHarness.rejections,
             }))).toEqual({
                 readyCount: 2,
-                rejections: [...Array<string>(6).fill('invalid_message'), 'identity_mismatch', 'message_kind_denied'],
+                rejections: [...Array<string>(6).fill('invalid_message'), 'identity_mismatch', 'message_kind_denied', 'invalid_message'],
             });
             expect(pageErrors).toEqual([]);
         } finally { await browser.close(); }
@@ -621,8 +637,8 @@ describe('caller-authored hosted frame requests in Chromium', () => {
                 button.id = 'outside';
                 button.textContent = 'App control';
                 button.onclick = () => {
-                    const shell = document.querySelector<HTMLIFrameElement>('[data-testid="guest-navigation-shell"]');
-                    shell?.contentDocument?.querySelector<HTMLIFrameElement>('iframe')?.contentWindow?.postMessage('activation-probe', '*');
+                    const frame = document.querySelector<HTMLIFrameElement>('[data-testid="guest"]');
+                    frame?.contentWindow?.postMessage('activation-probe', '*');
                 };
                 document.body.append(button);
             });

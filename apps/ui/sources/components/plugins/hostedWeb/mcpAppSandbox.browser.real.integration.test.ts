@@ -37,6 +37,39 @@ const viewHtml = `<!doctype html><main id="result">MCP App</main>
 
 describe.each([{ name: 'Chromium', engine: chromium, available: true },
     { name: 'WebKit', engine: webkit, available: existsSync(webkit.executablePath()) }])('MCP Apps proxy in $name', ({ engine, available }) => {
+    it.skipIf(!available)('runs trusted guest scripts in a same-host opaque URL frame under a strict parent', async () => {
+        const browser = await engine.launch({ headless: true });
+        try {
+            const page = await browser.newPage();
+            const sandbox = await readFile(new URL('../../../../public/mcp-app-sandbox.html', import.meta.url), 'utf8');
+            await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+                headers: { 'Content-Security-Policy': new URL(route.request().url()).pathname === '/mcp-app-sandbox.html'
+                    ? "frame-ancestors 'self'" : "default-src 'none'; script-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" },
+                body: new URL(route.request().url()).pathname === '/mcp-app-sandbox.html' ? sandbox : '<!doctype html><title>Host</title>',
+            }));
+            await page.goto(host);
+            await page.evaluate(({ host }) => {
+                localStorage.setItem('host-secret', 'private');
+                const frame = document.createElement('iframe');
+                frame.sandbox = 'allow-scripts';
+                frame.src = '/mcp-app-sandbox.html#hostOrigin=' + encodeURIComponent(host);
+                addEventListener('message', event => {
+                    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+                    if (event.data?.method === 'ui/notifications/sandbox-proxy-ready') {
+                        frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready',
+                            params: { mode: 'hosted-html', sandbox: 'allow-scripts', html: `<script>
+                                let storage = 'blocked'; try { storage = top.localStorage.getItem('host-secret'); } catch {}
+                                parent.postMessage({ executed: true, storage }, '*');
+                            <` + '/script>' } }, '*');
+                    } else if (event.data?.executed) {
+                        document.body.dataset.guest = event.data.storage;
+                    }
+                });
+                document.body.append(frame);
+            }, { host });
+            await expect.poll(() => page.locator('body').getAttribute('data-guest')).toBe('blocked');
+        } finally { await browser.close(); }
+    });
     it.skipIf(!available)('serves the live opaque view and refuses nested senders, undeclared egress, popups, forms, and replacement', async () => {
         const browser = await engine.launch({ headless: true });
         try {

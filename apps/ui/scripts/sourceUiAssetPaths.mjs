@@ -1,6 +1,9 @@
+import localeAssetPaths from './localeAssetPaths.cjs';
+
 /** Prepared outputs are regenerated before Expo reads live or captured source. */
 export const SOURCE_UI_ASSET_OUTPUT_PATHS = Object.freeze({
-    locales: 'sources/text/localeAssets.generated.js',
+    locales: localeAssetPaths.LOCALE_MAP_OUTPUT_PATHS.native,
+    localesWeb: localeAssetPaths.LOCALE_MAP_OUTPUT_PATHS.web,
     shiki: 'sources/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets.js',
     // Git-ignored compiler outputs of UI sources: a checkout copy can come from
     // another lane's uncommitted edit, so they are prepared like the others.

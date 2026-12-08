@@ -88,11 +88,11 @@ pub(crate) fn ensure_capture_window_with_label(app: &AppHandle, label: &str) -> 
     if let Some(window) = app.get_webview_window(label) {
         return Ok(window);
     }
-    let window = WebviewWindowBuilder::new(
+    let window = crate::web_resource_response::configure(WebviewWindowBuilder::new(
         app,
         label,
         WebviewUrl::App(CAPTURE_WINDOW_ROUTE.into()),
-    )
+    ))
     .title("Happier Capture")
     .decorations(false)
     .resizable(false)
