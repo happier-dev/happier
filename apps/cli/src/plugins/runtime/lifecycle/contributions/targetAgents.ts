@@ -755,15 +755,15 @@ function createOccurrenceBoundExternalSessionObservation(params: Readonly<{
                         }
                         request.emit(parsed);
                     },
-                    requestReconcile() {
+                    requestReconcile(...args) {
                         if (composed.signal.aborted
                             || params.retirementSignal.aborted
                             || !params.isOccurrenceCurrent()) {
                             return;
                         }
-                        request.requestReconcile();
+                        request.requestReconcile(...args);
                     },
-                    requestTranscriptRefresh(linkKey) {
+                    requestTranscriptRefresh(linkKey, ...args) {
                         if (composed.signal.aborted
                             || params.retirementSignal.aborted
                             || !params.isOccurrenceCurrent()) {
@@ -776,7 +776,7 @@ function createOccurrenceBoundExternalSessionObservation(params: Readonly<{
                             || !params.isOccurrenceCurrent()) {
                             return;
                         }
-                        request.requestTranscriptRefresh(parsedLinkKey);
+                        request.requestTranscriptRefresh(parsedLinkKey, ...args);
                     },
                 }));
             } catch (error) {

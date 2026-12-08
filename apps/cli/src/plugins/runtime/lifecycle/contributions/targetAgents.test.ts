@@ -2760,8 +2760,8 @@ describe('target Agent runtime registry', () => {
             let settle!: (disposable: Readonly<{ dispose(): void }>) => void;
             let observedSignal: AbortSignal | undefined;
             let emit: ((event: never) => void) | undefined;
-            let requestReconcile: (() => void) | undefined;
-            let requestTranscriptRefresh: ((linkKey: string) => void) | undefined;
+            let requestReconcile: AgentExternalSessionObservationObserveResourceRequest['requestReconcile'] | undefined;
+            let requestTranscriptRefresh: AgentExternalSessionObservationObserveResourceRequest['requestTranscriptRefresh'] | undefined;
             let markEntered!: () => void;
             const entered = new Promise<void>((resolve) => {
                 markEntered = resolve;
@@ -2811,10 +2811,10 @@ describe('target Agent runtime registry', () => {
                 requestTranscriptRefresh: refresh,
             });
             await entered;
-            requestReconcile?.();
-            requestTranscriptRefresh?.('link-1');
-            expect(reconcile).toHaveBeenCalledOnce();
-            expect(refresh).toHaveBeenCalledWith('link-1');
+            requestReconcile?.('native-session-1', { accountingInferenceId: 'paid-message-1' });
+            requestTranscriptRefresh?.('link-1', 'native-session-1', { accounting: false });
+            expect(reconcile).toHaveBeenCalledExactlyOnceWith('native-session-1', { accountingInferenceId: 'paid-message-1' });
+            expect(refresh).toHaveBeenCalledExactlyOnceWith('link-1', 'native-session-1', { accounting: false });
             current = false;
             retirement.abort();
             expect(observedSignal?.aborted).toBe(true);
