@@ -5,6 +5,19 @@ import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceR
 import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot, resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from './workspaceRefsV1';
 
 describe('workspace ref resolution', () => {
+    it('uses the exact managed checkout root across separate worktrees and Same folder Sessions', () => {
+        const base = { serverId: 'home', managedId: 'sandbox', controller: { machineId: 'machine', installationId: 'install' },
+            nowMs: 1 };
+        const first = materializeWorkspaceRefForManagedRoot([], { ...base, rootPath: '/repo/worktrees/one',
+            createId: () => 'checkout-one' });
+        const second = materializeWorkspaceRefForManagedRoot(first.workspaceRefs, { ...base, rootPath: '/repo/worktrees/two',
+            createId: () => 'checkout-two' });
+        const sameFolder = materializeWorkspaceRefForManagedRoot(second.workspaceRefs, { ...base,
+            rootPath: '/repo/worktrees/one', createId: () => 'must-not-be-used' });
+        expect(first.workspaceRef.id).not.toBe(second.workspaceRef.id);
+        expect(sameFolder.workspaceRef.id).toBe(first.workspaceRef.id);
+        expect(sameFolder.created).toBe(false);
+    });
     it('keeps a native guest distinct from its controller at the same root and reuses its accepted identity', () => {
         const host = { id: 'host', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
         const input = { serverId: 'home', managedId: 'guest', controller: { machineId: 'machine', installationId: 'install' },

@@ -1,4 +1,4 @@
-type ActiveSession = Readonly<{ id: string; computerMachineBinding?: Readonly<{ machineId: string }> | null }>;
+type ActiveSession = Readonly<{ id: string; workspaceId?: string | null; computerMachineBinding?: Readonly<{ machineId: string }> | null }>;
 type ActiveSessionPage = Readonly<{
   sessions: readonly ActiveSession[];
   hasNext: boolean;
@@ -12,6 +12,33 @@ export type ManagedCheckoutAccountUsePass = Map<string, Promise<readonly ActiveS
 
 export function createManagedCheckoutAccountUsePass(): ManagedCheckoutAccountUsePass {
   return new Map();
+}
+
+/** The Home selects exact-or-null before pagination. A null/omitted row needs the broad legacy proof. */
+async function readExactCheckoutUse(input: Readonly<{
+  sessionId: string;
+  workspaceId: string;
+  fetchExactPage(cursor?: string): Promise<ActiveSessionPage>;
+}>): Promise<boolean | null> {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  try {
+    for (;;) {
+      const page = await input.fetchExactPage(cursor);
+      if (page.membershipUnavailableReason) return null;
+      for (const session of page.sessions) {
+        if (session.workspaceId !== input.workspaceId) return null;
+        if (session.id !== input.sessionId) return true;
+      }
+      if (!page.hasNext) return false;
+      if (!page.nextCursor || seen.has(page.nextCursor)) return null;
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    }
+  } catch {
+    // Older strict Homes refuse the new selector; the broad owner remains safe.
+    return null;
+  }
 }
 
 async function readCompleteAccountUse(input: Readonly<{
@@ -47,12 +74,20 @@ export async function readManagedCheckoutAccountUse(input: Readonly<{
   sessionId: string;
   machineId: string;
   managedId?: string;
+  /** Exact accepted checkout ref, never a Project key or parent Workspace. */
+  workspaceId?: string;
   readManagedId?(sessionId: string): Promise<string | null>;
   fetchPage(cursor?: string): Promise<ActiveSessionPage>;
+  fetchExactPage?(cursor?: string): Promise<ActiveSessionPage>;
   /** Exact requester Home/account/token scope; never share a partial-visibility result. */
   scopeKey?: string;
   pass?: ManagedCheckoutAccountUsePass;
 }>): Promise<boolean> {
+  if (input.workspaceId && input.fetchExactPage) {
+    const exact = await readExactCheckoutUse({ sessionId: input.sessionId, workspaceId: input.workspaceId,
+      fetchExactPage: input.fetchExactPage });
+    if (exact !== null) return exact;
+  }
   if (input.pass) {
     if (!input.scopeKey) return true;
     let completed = input.pass.get(input.scopeKey);

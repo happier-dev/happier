@@ -1924,6 +1924,8 @@ model Session {
     metadataLayoutVersion Int             @default(0)
     /// Home-local opaque accepted Project identity; null until the owner publishes it.
     projectKey        String?
+    /// Opaque exact accepted checkout identity; null for old or unclassified Sessions.
+    workspaceId       String?
     /// The owner published that this Session belongs to no Project (projectKey stays null).
     /// False with a null key means not yet classified, including 0.2 rows: still a Project candidate.
     projectKeyNone    Boolean             @default(false)
@@ -2020,6 +2022,7 @@ model Session {
     @@index([createdByApiTokenId])
     @@index([accountId, updatedAt(sort: Desc)])
     @@index([accountId, projectKey, projectKeyNone], map: "Session_project_selection_idx")
+    @@index([accountId, workspaceId, currentStorageState], map: "Session_workspace_selection_idx")
     @@index([accountId, meaningfulActivityAt(sort: Desc), id(sort: Desc)])
     @@index([accountId, currentStorageState, meaningfulActivityAt(sort: Desc), id(sort: Desc)], map: "Session_listing_hosted_activity_idx")
     @@index([accountId, currentStorageState, materializedThroughSourceAt(sort: Desc), id(sort: Desc)], map: "Session_listing_state_snapshot_idx")

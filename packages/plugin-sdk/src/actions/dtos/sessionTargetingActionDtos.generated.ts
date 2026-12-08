@@ -15,6 +15,7 @@ export type SessionTargetingActionInputById = {
             v: 1;
             storage: 'active' | 'archived';
             includeInactive: boolean;
+            workspaceId?: string | undefined;
             bot?: 'bot' | 'ordinary' | undefined;
             membership?: undefined | {
                 mode: 'filter_or_manual' | 'manual_only';

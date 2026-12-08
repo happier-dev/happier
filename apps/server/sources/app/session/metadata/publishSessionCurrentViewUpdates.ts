@@ -64,6 +64,7 @@ export type SessionCurrentViewPublicationSourceV1 = Readonly<{
         agentState: Readonly<{ version: number; value: string | null }>;
         /** Omission leaves the recipient's accepted identity unchanged. */
         projectKey?: string | null;
+        workspaceId?: string | null;
         botPausedAt?: number | null;
       }>
     | (Readonly<{
@@ -193,6 +194,7 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
                         agentState: source.agentState.value,
                         agentStateVersion: source.agentState.version,
                         ...(source.projectKey !== undefined ? { projectKey: source.projectKey } : {}),
+                        ...(source.workspaceId !== undefined ? { workspaceId: source.workspaceId } : {}),
                         ...(source.botPausedAt !== undefined ? { botPausedAt: source.botPausedAt } : {}),
                     },
                     recipient: accountId === source.sessionOwnerId

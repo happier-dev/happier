@@ -793,6 +793,14 @@ that copy is not the server's query index.
 
 The recorded birth remains independent of controller Moves.
 
+For archived managed-checkout cleanup, the Session owner may publish an opaque
+`workspaceId` for the currently accepted exact checkout. The Home can select
+matching and unpublished Session rows before pagination, but cannot read the
+checkout path, repository, Project contents, or private creation recipe. The
+owner clears this hint in the same metadata tuple update when the accepted
+checkout changes. Legacy and unproven rows retain a null hint and require the
+client's broad, fail-closed occupancy check before any cleanup.
+
 Durable task creation carries the same closed `managedCreation` ids through
 Workflow Run admission. The Run owner validates the relationship and writes
 `AutomationRun.managedCreationId` with the accepted Run.

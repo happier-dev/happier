@@ -98,6 +98,8 @@ export const SessionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   storage: z.enum(['active', 'archived']),
   includeInactive: z.boolean(),
   ...structuralFields(),
+  /** Opaque exact checkout ID; null legacy rows remain candidates for safe client fallback. */
+  workspaceId: z.optional(SelectorIdSchema),
   // The server returns the structural candidate corpus and its original cursors.
   // Clients apply this selection only after authorized metadata hydration.
   bot: z.optional(SessionBotFilterV1Schema),
@@ -138,6 +140,11 @@ export function sessionListMembershipFilterFromQuery(query: SessionListQueryV1):
 }
 
 /** Older strict query readers must never receive an unadvertised selector. */
+export function supportsSessionListCheckoutWorkspaceSelectionV1(payload: Pick<FeaturesResponse, 'features'>): boolean {
+  return readServerEnabledBit(payload, 'sessions.filteredListing') === true
+    && payload.features.sessions.filteredListing.checkoutWorkspaceSelectorVersion === 1;
+}
+
 export function supportsSessionListProjectSelectionV1(payload: Pick<FeaturesResponse, 'features'>): boolean {
   return readServerEnabledBit(payload, 'sessions.filteredListing') === true
     && payload.features.sessions.filteredListing.projectSelectorVersion === 1;

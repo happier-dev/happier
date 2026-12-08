@@ -495,6 +495,16 @@ describe('updateSessionMetadataTupleWithRetry', () => {
       ownerMetadata: current.mode === 'owner' ? current.ownerMetadataEnvelope : undefined }));
     expect(crypto.encodeOwnerMetadata).not.toHaveBeenCalled();
   });
+  it('publishes and clears an exact checkout ID in the owner tuple', async () => {
+    const current = ownerSnapshot();
+    const commit = vi.fn(async (_patch: SessionMetadataTuplePatchV1) => ({ result: 'success' as const, metadataVersion: 3, agentStateVersion: 5 }));
+    for (const workspaceId of ['checkout-one', null]) {
+      await updateSessionMetadataTupleWithRetry({ initialSnapshot: current,
+        mutation: { kind: 'metadata', update: metadata => metadata }, workspaceId,
+        crypto: cryptoAdapter(), commit });
+      expect(commit).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'owner', workspaceId }));
+    }
+  });
   it.each(['legacy_writer', 'owner_migration'] as const)('cannot add attestation through %s on an older Session', async (path) => {
     const initialSnapshot = legacyOwnerSnapshot({ metadata: { path: '/repo', host: 'host' }, metadataVersion: 1,
       metadataCiphertext: 'legacy-before', agentStateVersion: 0 });

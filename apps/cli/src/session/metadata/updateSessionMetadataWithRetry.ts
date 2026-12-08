@@ -712,6 +712,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     initialSnapshot: SessionMetadataWriterSnapshot;
     mutation: SessionMetadataEnvelopeTupleMutation;
     projectKey?: string | null;
+    workspaceId?: string | null;
     botPausedAt?: number | null;
     publisherPrecondition?: SessionMetadataPublisherPreconditionV1;
     sessionExpectation?:
@@ -823,6 +824,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       initialSnapshot: params.initialSnapshot,
       mutation: mutationWithSummary,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+      ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       botPausedAt: params.botPausedAt,
       crypto: createSessionMetadataTupleCrypto({ cryptoContext,
         ...(owner ? { readOwnerAuthority: () => accountEncryptionCurrentness
@@ -1127,6 +1129,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   rawSession: LayoutAwareRawSession;
   /** Accepted non-content Project relationship, written only by the owner tuple. */
   projectKey?: string | null;
+  workspaceId?: string | null;
   botPausedAt?: number | null;
   updater: (
     metadata: Record<string, unknown>,
@@ -1173,7 +1176,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   }
   // Migration has its own strict wire shape. Publish the accepted relationship
   // only after the canonical migration has produced a layout-one owner tuple.
-  if ((params.projectKey !== undefined || params.botPausedAt !== undefined) && initialSnapshot.mode === 'legacy_owner') {
+  if ((params.projectKey !== undefined || params.workspaceId !== undefined || params.botPausedAt !== undefined) && initialSnapshot.mode === 'legacy_owner') {
     const migrated = await updateSessionMetadataEnvelopeTupleWithRetry({
       token: params.token,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -1201,6 +1204,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     ...cryptoContext,
     initialSnapshot,
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+    ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
     botPausedAt: params.botPausedAt,
     currentness: params.currentness,
     sessionExpectation: params.sessionExpectation,

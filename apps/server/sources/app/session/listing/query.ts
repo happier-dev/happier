@@ -129,6 +129,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
     return conjoinSessionListWhereInputs(
         params.accessWhere,
         createSessionListStorageWhere(query.storage),
+        query.workspaceId ? { OR: [{ workspaceId: query.workspaceId }, { workspaceId: null }] } : undefined,
         params.scopeWhere,
         params.audienceWhere,
         createSessionViewerTagWhere({ accountId: params.accountId, tagIds: query.tagIds }),

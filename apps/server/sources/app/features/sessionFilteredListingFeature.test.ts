@@ -1,5 +1,5 @@
 import { readServerEnabledBit } from '@happier-dev/protocol';
-import { supportsSessionListAccountFollowCandidatesV1, supportsSessionListOrdinaryPageV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { supportsSessionListAccountFollowCandidatesV1, supportsSessionListCheckoutWorkspaceSelectionV1, supportsSessionListOrdinaryPageV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { describe, expect, it } from 'vitest';
 
 import { resolveServerFeaturePayload } from './catalog/resolveServerFeaturePayload';
@@ -15,6 +15,7 @@ describe('sessions.filteredListing server feature', () => {
         expect(payload.features.sessions.filteredListing).toMatchObject({ projectSelectorVersion: 1, membershipSelectorVersion: 1 });
         expect(supportsSessionListOrdinaryPageV1(payload)).toBe(true);
         expect(supportsSessionListAccountFollowCandidatesV1(payload)).toBe(true);
+        expect(supportsSessionListCheckoutWorkspaceSelectionV1(payload)).toBe(true);
     });
 
     it('honors the operator opt-out', () => {
@@ -25,5 +26,6 @@ describe('sessions.filteredListing server feature', () => {
         expect(readServerEnabledBit(payload, 'sessions.filteredListing')).toBe(false);
         expect(supportsSessionListOrdinaryPageV1(payload)).toBe(false);
         expect(supportsSessionListAccountFollowCandidatesV1(payload)).toBe(false);
+        expect(supportsSessionListCheckoutWorkspaceSelectionV1(payload)).toBe(false);
     });
 });

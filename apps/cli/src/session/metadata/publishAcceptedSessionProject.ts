@@ -17,6 +17,7 @@ export async function publishAcceptedSessionProject(input: Readonly<{
   serverId: string;
   workspaceRefs: readonly WorkspaceRefV1[];
   workspaceId: string;
+  publishCheckoutWorkspaceId?: boolean;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   currentness?: SessionMetadataMutationCurrentness;
   updateMetadata?: Parameters<typeof updateSessionMetadataWithRetry>[0]['updater'];
@@ -25,12 +26,14 @@ export async function publishAcceptedSessionProject(input: Readonly<{
   if (accepted.kind !== 'resolved' || !accepted.ref) return;
   const projectKey = accepted.projectKey.projectKey;
   const keyChanged = input.rawSession.projectKey !== projectKey;
-  if (!input.updateMetadata && !keyChanged && input.observedMetadata.workspaceId === accepted.ref.id && input.observedMetadata.projectId === projectKey) return;
+  const checkoutChanged = input.publishCheckoutWorkspaceId === true && input.rawSession.workspaceId !== accepted.ref.id;
+  if (!input.updateMetadata && !keyChanged && !checkoutChanged && input.observedMetadata.workspaceId === accepted.ref.id && input.observedMetadata.projectId === projectKey) return;
   const workspaceId = accepted.ref.id;
   await updateSessionMetadataWithRetry({
     token: input.credentials.token, credentials: input.credentials, sessionId: input.sessionId, rawSession: input.rawSession,
     ...(input.accountEncryptionCurrentness ? { accountEncryptionCurrentness: input.accountEncryptionCurrentness } : {}),
     ...(keyChanged ? { projectKey } : {}),
+    ...(checkoutChanged ? { workspaceId: accepted.ref.id } : {}),
     updater: async (current, context) => {
       const next = input.updateMetadata ? await input.updateMetadata(current, context) : current;
       const currentAssociation = next.workspaceId != null
@@ -56,6 +59,31 @@ export function withoutRetiredSessionCheckout<T extends Record<string, unknown>>
   return rest as T;
 }
 
+/** Clear or replace only the non-content checkout hint when Project classification is unavailable. */
+export async function publishSessionCheckoutWorkspaceId(input: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  rawSession: RawSessionRecord;
+  observedMetadata: Partial<Metadata>;
+  workspaceId: string | null;
+  currentness?: SessionMetadataMutationCurrentness;
+}>): Promise<void> {
+  if (input.rawSession.workspaceId === input.workspaceId) return;
+  await updateSessionMetadataWithRetry({
+    token: input.credentials.token, credentials: input.credentials, sessionId: input.sessionId,
+    rawSession: input.rawSession, workspaceId: input.workspaceId,
+    updater: async current => {
+      if (!hasSameSessionCheckout(current, input.observedMetadata)) {
+        throw Object.assign(new Error('Session checkout changed before checkout publication'), {
+          code: 'session_publisher_authority_lost' as const, retryable: false as const,
+        });
+      }
+      return current;
+    },
+    ...(input.currentness ? { currentness: input.currentness } : {}),
+  });
+}
+
 /**
  * Publish that a Session is in no Project, so Project selections stop paging it as a candidate.
  * Only the canonical resolver's `none` over the observed census qualifies, and an existing
@@ -70,6 +98,7 @@ export async function publishSessionWithoutProject(input: Readonly<{
   observedMetadata: unknown;
   serverId: string;
   workspaceRefs: readonly WorkspaceRefV1[];
+  checkoutWorkspaceId?: string | null;
   retiredWorkspaceId?: string;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   currentness?: SessionMetadataMutationCurrentness;
@@ -80,17 +109,24 @@ export async function publishSessionWithoutProject(input: Readonly<{
   const observed = input.observedMetadata && typeof input.observedMetadata === 'object' && !Array.isArray(input.observedMetadata)
     ? input.observedMetadata as Record<string, unknown> : null;
   if (input.rawSession.projectKey == null ? input.rawSession.projectKeyNone === true
+    && (input.checkoutWorkspaceId === undefined || input.rawSession.workspaceId === input.checkoutWorkspaceId)
     : retired === undefined || observed?.workspaceId !== retired || resolve({ workspaceId: retired }) === 'resolved') return false;
   if (resolve(observed ? withoutRetiredSessionCheckout(observed, retired) : input.observedMetadata) !== 'none') return false;
   await updateSessionMetadataWithRetry({
     token: input.credentials.token, credentials: input.credentials, sessionId: input.sessionId, rawSession: input.rawSession,
     ...(input.accountEncryptionCurrentness ? { accountEncryptionCurrentness: input.accountEncryptionCurrentness } : {}),
     projectKey: null,
+    ...(input.checkoutWorkspaceId !== undefined ? { workspaceId: input.checkoutWorkspaceId } : {}),
     updater: async (current, context) => {
       const next = withoutRetiredSessionCheckout(input.updateMetadata ? await input.updateMetadata(current, context) : current, retired);
       // The classification is re-derived from the metadata this CAS actually writes.
       if (resolve(next) !== 'none') {
         throw Object.assign(new Error('Session checkout changed before Project classification'), {
+          code: 'session_publisher_authority_lost' as const, retryable: false as const,
+        });
+      }
+      if (input.checkoutWorkspaceId !== undefined && !hasSameSessionCheckout(next, input.observedMetadata)) {
+        throw Object.assign(new Error('Session checkout changed before checkout publication'), {
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });
       }

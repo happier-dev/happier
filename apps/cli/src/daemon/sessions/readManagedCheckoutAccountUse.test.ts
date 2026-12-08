@@ -2,6 +2,44 @@ import { describe, expect, it, vi } from 'vitest';
 import { createManagedCheckoutAccountUsePass, readManagedCheckoutAccountUse } from './readManagedCheckoutAccountUse';
 
 describe('managed checkout Account use', () => {
+  it('uses the exact checkout selection for new Sessions without scanning the Account', async () => {
+    const fetchBroadPage = vi.fn(async () => ({ sessions: [], hasNext: false }));
+    const fetchExactPage = vi.fn(async () => ({ sessions: [{ id: 'same-folder', workspaceId: 'checkout-one',
+      computerMachineBinding: { machineId: 'controller' } }], hasNext: false }));
+    expect(await readManagedCheckoutAccountUse({ sessionId: 'archived', machineId: 'controller',
+      managedId: 'sandbox', workspaceId: 'checkout-one', fetchPage: fetchBroadPage, fetchExactPage })).toBe(true);
+    expect(fetchExactPage).toHaveBeenCalledTimes(1);
+    expect(fetchBroadPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps three exact archived candidates to three selected pages, without replaying the Account census', async () => {
+    const fetchBroadPage = vi.fn(async () => ({ sessions: [], hasNext: false }));
+    let currentSessionId = '';
+    const fetchExactPage = vi.fn(async () => ({ sessions: [{ id: currentSessionId, workspaceId: 'checkout-one' }], hasNext: false }));
+    for (let candidate = 0; candidate < 3; candidate++) {
+      currentSessionId = `archived-${candidate}`;
+      expect(await readManagedCheckoutAccountUse({ sessionId: currentSessionId, machineId: 'controller',
+        managedId: 'sandbox', workspaceId: 'checkout-one', fetchPage: fetchBroadPage, fetchExactPage })).toBe(false);
+    }
+    expect(fetchExactPage).toHaveBeenCalledTimes(3);
+    expect(fetchBroadPage).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the complete Account scan for legacy null rows or an older selector server', async () => {
+    const fetchBroadPage = vi.fn(async () => ({ sessions: [{ id: 'legacy',
+      computerMachineBinding: { machineId: 'controller' } }], hasNext: false }));
+    const readManagedId = vi.fn(async () => 'sandbox');
+    for (const fetchExactPage of [
+      async () => ({ sessions: [{ id: 'legacy', workspaceId: null,
+        computerMachineBinding: { machineId: 'controller' } }], hasNext: false }),
+      async () => { throw new Error('old server refuses exact selector'); },
+    ]) {
+      expect(await readManagedCheckoutAccountUse({ sessionId: 'archived', machineId: 'controller',
+        managedId: 'sandbox', workspaceId: 'checkout-one', fetchPage: fetchBroadPage,
+        fetchExactPage, readManagedId })).toBe(true);
+    }
+    expect(fetchBroadPage).toHaveBeenCalledTimes(2);
+  });
   it('shares only a complete requester-scoped snapshot and retains unknown placement', async () => {
     const pass = createManagedCheckoutAccountUsePass();
     const fetchPage = vi.fn(async () => ({ sessions: [{ id: 'other', computerMachineBinding: {

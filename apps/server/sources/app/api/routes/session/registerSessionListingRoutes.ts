@@ -258,6 +258,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     metadataVersion: number | bigint;
     metadataLayoutVersion: number | bigint;
     projectKey: string | null;
+    workspaceId: string | null;
     botPausedAt: bigint | number | string | null;
     projectKeyNone: boolean;
     ownerMetadata: string | null;
@@ -382,6 +383,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     s."metadataVersion",
     s."metadataLayoutVersion",
     s."projectKey",
+    s."workspaceId",
     s."botPausedAt",
     s."projectKeyNone",
     s."ownerMetadata",
@@ -677,6 +679,7 @@ function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userI
         metadataVersion: Number(raw.metadataVersion),
         metadataLayoutVersion: Number(raw.metadataLayoutVersion),
         projectKey: raw.projectKey,
+        workspaceId: raw.workspaceId,
         botPausedAt: toPgNullableBigInt(raw.botPausedAt),
         projectKeyNone: raw.projectKeyNone,
         ownerMetadata: raw.ownerMetadata,

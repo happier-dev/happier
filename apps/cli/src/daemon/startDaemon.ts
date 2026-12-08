@@ -127,6 +127,7 @@ import { createDefaultTerminalHostAdapterInventory } from '@/integrations/termin
 import { createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
 import type { SessionAttachCleanupByKey, SpawnResourceCleanupByKey } from './sessions/cleanupSessionResources';
 import { createAcceptedSessionWorkspaceRegistration } from './sessions/registerAcceptedSessionWorkspace';
+import { supportsSessionListCheckoutWorkspaceSelectionV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { createMachineSessionProjectReclassification, subscribeMachineSessionProjectReclassification } from './sessions/reclassifyMachineSessionProjects';
 import { subscribeActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { getServerProfile, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -1630,6 +1631,10 @@ export async function startDaemon(
         credentials,
         serverId: configuration.activeServerId,
         get machineId() { return machineId; },
+        resolveServerFeaturesSnapshot: () => {
+          const snapshot = serverFeaturesSnapshotStore.getSnapshot();
+          return snapshot?.status === 'ready' ? snapshot.features : null;
+        },
         signal: homeTransportCancellation.signal,
         requesterSessionCustody: {
           resolve: async sessionId => {
@@ -3926,8 +3931,14 @@ export async function startDaemon(
           archivedManagedCheckoutExitRetry?.defer(sessionId);
           return;
         }
+        const featuresSnapshot = serverFeaturesSnapshotStore.getSnapshot();
+        const checkoutSelectionSupported = featuresSnapshot?.status === 'ready'
+          && supportsSessionListCheckoutWorkspaceSelectionV1(featuresSnapshot.features);
+        const exactWorkspaceId = checkoutSelectionSupported && attached.workspaceId === workspace.workspaceId
+          ? workspace.workspaceId : undefined;
         const accountHasOtherControllerSession = await readManagedCheckoutAccountUse({
           sessionId, machineId, managedId: workspace.managedId,
+          ...(exactWorkspaceId ? { workspaceId: exactWorkspaceId } : {}),
           ...(pass ? { pass, scopeKey: JSON.stringify([requester.bootstrap.serverHttpBaseUrl,
             requester.bootstrap.attribution.accountId, token]) } : {}),
           readManagedId: async otherSessionId => {
@@ -3948,6 +3959,12 @@ export async function startDaemon(
               audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
               includeAttention: false, ...(cursor ? { cursor } : {}),
             } })),
+          ...(exactWorkspaceId ? { fetchExactPage: async (cursor?: string) => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: {
+              v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible', attention: 'any',
+              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+              workspaceId: exactWorkspaceId, includeAttention: false, ...(cursor ? { cursor } : {}),
+            } })) } : {}),
         });
         if (accountHasOtherControllerSession || isSessionRespawnPending(sessionId)
           || sessionLaunchActivity.hasInFlightRequests()

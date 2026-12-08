@@ -259,6 +259,7 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         || query.scope !== 'all_accessible' || query.attention !== 'any'
         || query.audiences.include.length || query.audiences.exclude.length || query.tagIds.include.length || query.tagIds.exclude.length || query.folderIds?.length
         || query.projectKeys?.include.length || query.projectKeys?.exclude.length || query.projectKeys?.none
+        || query.workspaceId !== undefined
         || query.coordinator !== undefined || query.membership !== undefined
         || query.includeAttention === true || query.attentionCursor !== undefined
         || query.ordinaryPage !== undefined

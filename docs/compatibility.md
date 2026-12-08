@@ -7141,6 +7141,19 @@ visible. Foreign Homes retain the fallback until their accepted row key arrives.
 This is a development-source contract; retained database deployment and loaded
 runtime validation remain separate evidence.
 
+Archived managed-checkout cleanup may select active Sessions by an opaque,
+Home-local exact checkout `workspaceId`. The owner publishes it only when the
+current accepted checkout matches the private managed checkout path, and clears
+it on checkout switch in the same owner metadata update. Both publication and
+selection require the Home's `sessions.filteredListing` advertisement with
+`checkoutWorkspaceSelectorVersion: 1`; older strict Homes keep the broad read
+without receiving the unknown patch field or selector. The Home applies the
+existing requester access predicate to both matching and null legacy rows
+before pagination. Null or unproven rows require the existing broad occupancy
+read; a selector refusal also falls back to that read.
+Unknown occupancy retains the checkout. This hint does not expose a path or
+replace encrypted creation correspondence.
+
 Development filtered listing accepts optional Home-local `projectKeys` include
 and exclude sets. Follow previews send them only when the existing
 `sessions.filteredListing` enabled advertisement also carries

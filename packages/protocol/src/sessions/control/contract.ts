@@ -403,6 +403,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Home-local accepted Project identity; absent/null means not yet published. */
     botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
     projectKey: z.optional(z.nullable(z.string())),
+    /** Opaque exact checkout relationship hint; null or omission means legacy/unclassified. */
+    workspaceId: z.optional(z.nullable(z.string())),
     /** The owner published that this Session belongs to no Project; absent means a key or not yet classified. */
     projectKeyNone: z.optional(z.literal(true)),
     origin: z.optional(SessionAwarenessOriginV1Schema),

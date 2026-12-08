@@ -15,6 +15,7 @@ const target = { serverId: 'home', machineId: 'remote' };
 const source = { target: { serverId: 'home', machineId: 'original' }, directory: '/chosen/dirty-project' };
 const sourceWorkspace = { serverId: 'home', workspaceId: 'original-workspace', machineId: 'original', rootPath: source.directory };
 const targetWorkspace = { serverId: 'home', workspaceId: 'remote-workspace', machineId: 'remote', rootPath: '/remote/managed/new-session' };
+const targetCloneWorkspace = { ...targetWorkspace, workspaceId: 'remote-checkout', rootPath: `${targetWorkspace.rootPath}/repository` };
 const context: ActionExecutorContext = { authority: 'present_user', surface: 'ui', serverId: 'home',
   runtimeAccountId: 'owner', actionRequestId: 'copy-draft', actionCaller: { kind: 'host' }, bypassApprovals: true,
   actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
@@ -35,9 +36,9 @@ async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts
     projectsOpen: async request => {
       requests.push(request);
       if (request.machineId === source.target.machineId && sourceRefusal) return { kind: 'refused', code: sourceRefusal };
-      const workspace = request.machineId === source.target.machineId ? sourceWorkspace : targetWorkspace;
-      return { kind: 'opened', workspace, directory: request.materialization.kind === 'clone'
-        ? `${targetWorkspace.rootPath}/repository` : workspace.rootPath, setup: 'notRequired', ...(request.machineId === source.target.machineId && 'cloneSource' in request ? { cloneSource: facts } : {}) };
+      const workspace = request.machineId === source.target.machineId ? sourceWorkspace
+        : request.materialization.kind === 'clone' ? targetCloneWorkspace : targetWorkspace;
+      return { kind: 'opened', workspace, directory: workspace.rootPath, setup: 'notRequired', ...(request.machineId === source.target.machineId && 'cloneSource' in request ? { cloneSource: facts } : {}) };
     },
     sessionSpawnNew: async args => {
       if (!choice || choice.kind !== 'git_clone' || !choice.source || !choice.branch) {
@@ -60,12 +61,13 @@ async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts
         invokeReviewedChild: args.context!.hostReviewedChild!.invoke });
       if (!prepared.ok) return prepared;
       expect(prepared).toMatchObject({ directory: choice?.kind === 'git_clone'
-        ? `${targetWorkspace.rootPath}/repository` : targetWorkspace.rootPath, workspace: targetWorkspace });
+        ? targetCloneWorkspace.rootPath : targetWorkspace.rootPath,
+      workspace: choice?.kind === 'git_clone' ? targetCloneWorkspace : targetWorkspace });
       if (choice?.kind !== 'git_clone') expect(prepared.sourceWorkspace).toEqual(sourceWorkspace);
       if (choice?.kind === 'git_clone') expect(prepared).toMatchObject({ managedGitCheckout: {
         repository: { kind: 'github', repository: prepared.projectFiles?.kind === 'git_clone'
-          ? prepared.projectFiles.source.repository.nameWithOwner.toLowerCase() : undefined }, targetWorkspace,
-        checkoutPath: `${targetWorkspace.rootPath}/repository`,
+          ? prepared.projectFiles.source.repository.nameWithOwner.toLowerCase() : undefined }, targetWorkspace: targetCloneWorkspace,
+        checkoutPath: targetCloneWorkspace.rootPath,
       } });
       return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
     },

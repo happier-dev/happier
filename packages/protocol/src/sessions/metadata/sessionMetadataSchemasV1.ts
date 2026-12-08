@@ -296,6 +296,7 @@ export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
     usageTimingV1: z.ZodMiniOptional<typeof UsageSessionTimingV1Schema>;
     displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionDisplayProjectionV1Schema>>;
     projectKey: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
+    workspaceId: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
     botPausedAt: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionBotPausedAtV1Schema>>;
     activitySummaryV1: z.ZodMiniOptional<typeof SessionAgentStateActivitySummaryV1Schema>;
     sharedActionConfirmationSummaryV1: z.ZodMiniOptional<typeof SessionSharedActionConfirmationSummaryV1Schema>;
@@ -315,6 +316,8 @@ export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
   displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
   /** Accepted Project identity; `null` publishes that the owner classified this Session as in no Project. */
   projectKey: z.optional(z.nullable(NonBlankOpaqueIdentifierSchema)),
+  /** Opaque exact checkout relationship hint; null means unpublished or no current checkout. */
+  workspaceId: z.optional(z.nullable(NonBlankOpaqueIdentifierSchema)),
   botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
   activitySummaryV1: z.optional(SessionAgentStateActivitySummaryV1Schema),
   sharedActionConfirmationSummaryV1: z.optional(SessionSharedActionConfirmationSummaryV1Schema),
@@ -333,13 +336,14 @@ export type SessionMetadataOwnerPatchV1 = z.infer<
   typeof SessionMetadataOwnerPatchV1Schema
 >;
 
-export const SessionMetadataInactiveModelIntentOwnerPatchV1Schema: ReturnType<typeof z.extend<ReturnType<typeof z.omit<typeof SessionMetadataOwnerPatchV1Schema, { usageLimitWaitV1: true; projectKey: true; botPausedAt: true; publisherPrecondition: true; activitySummaryV1: true; sharedActionConfirmationSummaryV1: true }>>, {
+export const SessionMetadataInactiveModelIntentOwnerPatchV1Schema: ReturnType<typeof z.extend<ReturnType<typeof z.omit<typeof SessionMetadataOwnerPatchV1Schema, { usageLimitWaitV1: true; projectKey: true; workspaceId: true; botPausedAt: true; publisherPrecondition: true; activitySummaryV1: true; sharedActionConfirmationSummaryV1: true }>>, {
     mode: z.ZodMiniLiteral<"owner_inactive_model_intent">;
     sessionExpectation: typeof SessionMetadataInactiveModelIntentExpectationV1Schema;
 }>> =
   lazyZodSchema(() => z.extend(z.omit(SessionMetadataOwnerPatchV1Schema, {
     usageLimitWaitV1: true,
     projectKey: true,
+    workspaceId: true,
     botPausedAt: true,
     publisherPrecondition: true,
     activitySummaryV1: true,
@@ -478,6 +482,7 @@ const SessionMetadataSharedRecipientProjectionV1Schema = lazyZodSchema(() => z.s
   agentStateVersion: SessionEnvelopeVersionSchema,
   botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
   projectKey: z.optional(z.nullable(z.string())),
+  workspaceId: z.optional(z.nullable(z.string())),
 }));
 
 const SessionMetadataOwnerRecipientProjectionV1Schema =

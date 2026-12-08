@@ -516,6 +516,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   mutation: SessionMetadataTupleMutationV1<M, A>;
   crypto: SessionMetadataTupleMutationCryptoV1;
   projectKey?: string | null;
+  workspaceId?: string | null;
   botPausedAt?: number | null;
 }>): Promise<
   | PreparedOwnerMutation<M, A>
@@ -525,7 +526,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   const { current, mutation, crypto } = params;
 
   assertReviewedMetadataRevision(current, mutation);
-  if ((params.projectKey !== undefined || params.botPausedAt !== undefined) && current.mode !== 'owner') {
+  if ((params.projectKey !== undefined || params.workspaceId !== undefined || params.botPausedAt !== undefined) && current.mode !== 'owner') {
     throw createTupleMutationError('Session routing metadata requires a layout-one owner tuple', 'metadata_privacy_upgrade_required');
   }
   if (current.mode === 'legacy_owner') {
@@ -598,7 +599,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   let updatedAgentState = current.value.agentState;
   if (mutation.kind === 'metadata') {
     updatedMetadata = await applyMetadataUpdate(current.value.metadata, mutation.update, current.metadataVersion);
-    if (params.projectKey === undefined && params.botPausedAt === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
+    if (params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
   } else {
@@ -642,7 +643,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   // producer never writes. A write is a change only when a persisted leaf changes.
   if (
     mutation.kind === 'metadata'
-    && params.projectKey === undefined && params.botPausedAt === undefined
+    && params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined
     && !ownerMetadataChanged
     && tupleValuesEqual(sharedMetadata, current.value.sharedMetadata)
   ) {
@@ -773,6 +774,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     mutation: SessionMetadataTupleMutationV1<M, A>;
     /** An already accepted owner-only row relationship; the caller supplies it only on a real change. */
     projectKey?: string | null;
+    workspaceId?: string | null;
     botPausedAt?: number | null;
     crypto: SessionMetadataTupleMutationCryptoV1;
     commit: (
@@ -803,7 +805,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
   let current = params.initialSnapshot;
   let completedOwnerMigration = false;
   assertReviewedMetadataRevision(current, params.mutation);
-  if (params.projectKey !== undefined && current.mode !== 'owner') {
+  if ((params.projectKey !== undefined || params.workspaceId !== undefined) && current.mode !== 'owner') {
     throw createTupleMutationError('Session routing metadata requires a layout-one owner tuple', 'metadata_privacy_upgrade_required');
   }
 
@@ -1029,6 +1031,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       mutation,
       crypto: params.crypto,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+      ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       botPausedAt: params.botPausedAt,
     });
     if (prepared === null) {
@@ -1046,6 +1049,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     const patch = tuplePatch.mode === 'owner' ? {
       ...tuplePatch,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+      ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       ...(params.botPausedAt !== undefined ? { botPausedAt: params.botPausedAt } : {}),
     } : tuplePatch;
 

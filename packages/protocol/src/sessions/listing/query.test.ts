@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { encodeV2SessionListCursorV1, encodeV2SessionListCursorV2 } from '../control/contract.js';
-import { SessionListQueryV1Schema, SessionListUnavailableQueryV1Schema } from '../../index.js';
-import { buildSessionListServerQueryV1, sessionListMembershipFilterFromQuery } from './query.js';
+import { FeaturesResponseSchema, SessionListQueryV1Schema, SessionListUnavailableQueryV1Schema } from '../../index.js';
+import { buildSessionListServerQueryV1, sessionListMembershipFilterFromQuery, supportsSessionListCheckoutWorkspaceSelectionV1 } from './query.js';
 import { SessionListQueryResponseV1Schema } from './response.js';
 
 const query = {
@@ -17,6 +17,22 @@ const query = {
 } as const;
 
 describe('SessionListQueryV1', () => {
+  it('accepts one exact opaque checkout selector without changing ordinary listing queries', () => {
+    expect(SessionListQueryV1Schema.parse({ ...query, workspaceId: 'checkout-one' }))
+      .toHaveProperty('workspaceId', 'checkout-one');
+    expect(SessionListQueryV1Schema.parse(query)).not.toHaveProperty('workspaceId');
+    expect(SessionListQueryV1Schema.safeParse({ ...query, workspaceId: ' ' }).success).toBe(false);
+  });
+  it('uses the advertised checkout selector contract for both patch publication and listing', () => {
+    const oldHome = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
+    const newHome = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, filteredListing: {
+      enabled: true, checkoutWorkspaceSelectorVersion: 1,
+    } } } });
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(oldHome)).toBe(false);
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(newHome)).toBe(true);
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(FeaturesResponseSchema.parse({ features: { sessions: { enabled: true,
+      filteredListing: { enabled: false, checkoutWorkspaceSelectorVersion: 1 } } } }))).toBe(false);
+  });
   it('retains truthful partial smart-membership coverage alongside manual pages', () => {
     const response = { sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
       membershipUnavailableReason: 'following' };

@@ -124,6 +124,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       folders: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       drafts: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       filteredListing: z._default(z.optional(z.extend(FeatureGateSchema, {
+        checkoutWorkspaceSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
         projectSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
         membershipSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
         ordinaryPageVersion: z.catch(z.optional(z.literal(1)), undefined),

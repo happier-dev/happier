@@ -4747,6 +4747,7 @@ export type UpdateSessionMetadataEnvelopeTupleResult =
         agentState: Readonly<{ version: number; value: string | null }>;
         /** Present only when this owner patch admitted a Project classification; null is "no Project". */
         projectKey?: string | null;
+        workspaceId?: string | null;
         botPausedAt?: number | null;
         runtimeProjection?: SessionCurrentViewPublicationSourceV1['runtimeProjection'];
         /** Which private parts this commit changed; absent on an exact retry, which publishes nothing. */
@@ -4815,7 +4816,7 @@ export function doesStoredSessionDisplayMatchTupleWrite(
 }
 
 function isExactMetadataEnvelopeTupleRetry(
-    current: StoredSessionMetadataEnvelopeTuple & Readonly<{ projectKey: string | null; projectKeyNone: boolean; botPausedAt: bigint | null }>,
+    current: StoredSessionMetadataEnvelopeTuple & Readonly<{ projectKey: string | null; workspaceId: string | null; projectKeyNone: boolean; botPausedAt: bigint | null }>,
     params: ActiveSessionMetadataEnvelopeTupleInput,
 ): boolean {
     if (
@@ -4827,6 +4828,7 @@ function isExactMetadataEnvelopeTupleRetry(
             && (current.botPausedAt === null ? null : Number(current.botPausedAt)) !== params.botPausedAt)
         || (params.mode === "owner" && params.projectKey !== undefined
             && (current.projectKey !== params.projectKey || current.projectKeyNone !== (params.projectKey === null)))
+        || (params.mode === "owner" && params.workspaceId !== undefined && current.workspaceId !== params.workspaceId)
     ) {
         return false;
     }
@@ -4940,6 +4942,9 @@ function toMetadataEnvelopeTupleSuccess(
         ...(changed ? { changed } : {}),
         ...(params.mode === "owner" && params.projectKey !== undefined
             ? { projectKey: params.projectKey }
+            : {}),
+        ...(params.mode === "owner" && params.workspaceId !== undefined
+            ? { workspaceId: params.workspaceId }
             : {}),
         ...(params.mode === "owner" && params.botPausedAt !== undefined
             ? { botPausedAt: params.botPausedAt }
@@ -5474,6 +5479,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             latestTurnStatus: true,
             seq: true,
             projectKey: true,
+            workspaceId: true,
             botPausedAt: true,
             projectKeyNone: true,
             encryptionMode: true,
@@ -5603,6 +5609,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             agentStateVersion: nextAgentStateVersion,
             ...(params.mode === "owner" && params.projectKey !== undefined
                 ? { projectKey: params.projectKey, projectKeyNone: params.projectKey === null } : {}),
+            ...(params.mode === "owner" && params.workspaceId !== undefined
+                ? { workspaceId: params.workspaceId } : {}),
             ...(params.mode === "owner" && params.botPausedAt !== undefined
                 ? { botPausedAt: params.botPausedAt === null ? null : BigInt(params.botPausedAt) } : {}),
             ...pendingSummary,
@@ -5659,6 +5667,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
                 active: true,
                 archivedAt: true,
                 projectKey: true,
+                workspaceId: true,
                 botPausedAt: true,
                 projectKeyNone: true,
                 displayProjectionV1: true,
