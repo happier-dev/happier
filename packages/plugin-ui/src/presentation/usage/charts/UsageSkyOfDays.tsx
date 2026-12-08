@@ -348,24 +348,6 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
     if (day.partial) label = `${label} · ${localization?.translate('happier.plugin-ui.usage.soFar', 'so far') ?? 'so far'}`;
     return day.incomplete && labels.incomplete ? `${label} · ${labels.incomplete}` : label;
   };
-  const rows = model.days.map(
-    (day) =>
-      [
-        readingDay(day),
-        day.state === 'unknown'
-          ? labels.values.notRecorded
-          : day.state === 'inactive'
-            ? labels.values.noActivity
-            : ordinal
-              ? (levelNames[day.level ?? 0] ?? '')
-              : day.value == null
-                ? labels.values.notRecorded
-                : formatHappierDataValueWithPrecision(formatHappierDataValue(day.value), labels.formatValue(day.value)),
-        ...(byAgent
-          ? [day.state === 'active' ? leaderName(day.leader) : '']
-          : []),
-      ] as const,
-  );
 
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
@@ -684,14 +666,32 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
         label={props.label}
         labels={labels.values}
         testID={props.testID}
-        table={{
+        hasRows={model.days.length > 0}
+        table={() => ({
           columns: [
             { label: labels.values.dateColumn },
             { label: labels.values.valueColumn },
             ...(byAgent ? [{ label: labels.values.leaderColumn }] : []),
           ],
-          rows,
-        }}
+          rows: model.days.map(
+            (day) =>
+              [
+                readingDay(day),
+                day.state === 'unknown'
+                  ? labels.values.notRecorded
+                  : day.state === 'inactive'
+                    ? labels.values.noActivity
+                    : ordinal
+                      ? (levelNames[day.level ?? 0] ?? '')
+                      : day.value == null
+                        ? labels.values.notRecorded
+                        : formatHappierDataValueWithPrecision(formatHappierDataValue(day.value), labels.formatValue(day.value)),
+                ...(byAgent
+                  ? [day.state === 'active' ? leaderName(day.leader) : '']
+                  : []),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );

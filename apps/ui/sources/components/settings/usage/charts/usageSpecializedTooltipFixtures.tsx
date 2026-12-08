@@ -9,7 +9,7 @@ import { lightTheme } from '@/theme';
 import { usageSignatureAccent } from '../usageAccent';
 
 const base = {
-    theme: projectPluginUiTheme(lightTheme), width: 480, label: 'Activity',
+    theme: projectPluginUiTheme(lightTheme), width: 480, label: 'Activity', testID: 'specialized-chart',
     paint: { accent: usageSignatureAccent(lightTheme), paper: lightTheme.colors.surface.base, dark: false },
 };
 const values = { show: 'Values', hide: 'Hide' };
@@ -48,19 +48,20 @@ const hourLabels = {
 export const usageSpecializedTooltipFixtures = [
     ...(['lanes', 'dial'] as const).map(style => ({
         name: `Parallel ${style}`, value: '1s',
+        plotPoint: style === 'lanes' ? ['parallel-lanes.plot', 410, 87] as const : ['parallel-dial.plot', 350, 26.4] as const,
         body: <UsageDayInAgents {...base} style={style} testID={'parallel-' + style} agents={agents} labels={dayLabels} model={{ date: '2026-09-01', lanes: [{ agentId: 'codex', agentTimeMs: 1234, spans: [{ fromHour: 2, toHour: 4, waits: [[3, 3.5]] }] }], atOnce: [0, 3], peak: { count: 3, atHour: 18, byAgent: [{ agentId: 'codex', count: 3 }] }, waitCount: 1 }} />,
     })),
-    { name: 'Week tide', value: '1235 tokens', body: <UsageWeekTide {...base} labels={hourLabels} model={{ encoding: 'amount', grid: [[1234.56789, null, 0]] }} /> },
-    { name: 'Daylight', value: 'Busiest', body: <UsageDaylight {...base} labels={hourLabels} model={{ encoding: 'ordinal', hours: [4, null, 0], night: null }} /> },
+    { name: 'Week tide', value: '1235 tokens', plotPoint: ['specialized-chart.plot', 34, 36] as const, body: <UsageWeekTide {...base} labels={hourLabels} model={{ encoding: 'amount', grid: [[1234.56789, null, 0]] }} /> },
+    { name: 'Daylight', value: 'Busiest', plotPoint: ['specialized-chart.plot', 10, 30] as const, body: <UsageDaylight {...base} labels={hourLabels} model={{ encoding: 'ordinal', hours: [4, null, 0], night: null }} /> },
     { name: 'Sky of days', value: '1235 tokens', body: <UsageSkyOfDays {...base} testID="sky" labels={skyLabels} agents={agents} model={{ encoding: 'amount', colourBy: 'intensity', days: [{ date: '2026-09-01', state: 'active', value: 1234.56789 }, { date: '2026-09-02', state: 'unknown' }] }} /> },
-    { name: 'Ninety planets', value: 'Busiest', body: <UsageNinetyPlanets {...calendarProps} /> },
-    { name: 'Streak thread', value: 'Busiest', body: <UsageStreakThread {...calendarProps} /> },
-    { name: 'Weeks skyline', value: 'Busiest', body: <UsageWeeksSkyline {...calendarProps} /> },
-    { name: 'Around the period', value: 'Busiest', body: <UsageAroundThePeriod {...calendarProps} /> },
-    { name: 'Days on surface', value: 'Busiest', body: <UsageDaysOnSurface {...calendarProps} /> },
-    { name: 'Ringed by streaks', value: '3', body: <UsageRingedByStreaks {...calendarProps} /> },
+    { name: 'Ninety planets', value: 'Busiest', plotPoint: ['specialized-chart.plot', 33, 105] as const, body: <UsageNinetyPlanets {...calendarProps} /> },
+    { name: 'Streak thread', value: 'Busiest', plotPoint: ['specialized-chart.plot', 240, 44] as const, body: <UsageStreakThread {...calendarProps} /> },
+    { name: 'Weeks skyline', value: 'Busiest', plotPoint: ['specialized-chart.plot', 240, 85] as const, body: <UsageWeeksSkyline {...calendarProps} /> },
+    { name: 'Around the period', value: 'Busiest', plotPoint: ['specialized-chart.plot', 321, 45] as const, body: <UsageAroundThePeriod {...calendarProps} /> },
+    { name: 'Days on surface', value: 'Busiest', plotPoint: ['specialized-chart.plot', 115, 115] as const, body: <UsageDaysOnSurface {...calendarProps} /> },
+    { name: 'Ringed by streaks', value: '3', plotPoint: ['specialized-chart.plot', 240, 61] as const, body: <UsageRingedByStreaks {...calendarProps} /> },
     { name: 'Agent moons', value: '12.35%', body: <UsageAgentMoons {...base} agents={agents} model={{ agents: [{ agentId: 'codex', share: 0.123456789 }], periodDays: 90 }} labels={{ percent: share => `${Math.round(share * 100)}%`, days: String, unknownAgent: 'Unknown agent', caption: () => 'Moons', values: { ...values, agentColumn: 'Agent', shareColumn: 'Share', daysColumn: 'Days' } }} /> },
     { name: 'Machines', value: '12.35%', body: <UsageMachines {...base} model={{ kinds: [{ kind: 'laptop', count: 2, agentTimeShare: 0.123456789, coverage: { status: 'partial', method: 'runtime' } }], coverage: { status: 'partial', method: 'runtime' } }} labels={{ kind: String, percent: share => `${Math.round(share * 100)}%`, unavailable: 'Unavailable', empty: 'Empty', values: { ...values, kindColumn: 'Kind', countColumn: 'Count', shareColumn: 'Share' } }} /> },
     { name: 'Projects', value: 'https://example.com/garden', body: <UsageProjects {...base} model={{ links: [{ label: 'Garden', url: 'https://example.com/garden' }] }} labels={{ empty: 'Empty' }} /> },
-    { name: 'Atmosphere', value: '3', body: <UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }] }} labels={{ week: String, peak: String, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /> },
+    { name: 'Atmosphere', value: '3', plotPoint: ['specialized-chart.plot', 197.6, 82.1] as const, body: <UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }] }} labels={{ week: String, peak: String, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /> },
 ];

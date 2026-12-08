@@ -1244,6 +1244,8 @@ const usageChartPlanetFamilyTranslations = {
   "ja": Shared_usageChartPlanetFamilyTranslations.block({
     levelColumn: '活動量',
     weekColumn: '週',
+    dayColumn: '日',
+    shippedRamp: '週ごとのマージ済みプルリクエスト',
     activeDaysColumn: '活動日',
     shareColumn: '割合',
     daysColumn: '日数',

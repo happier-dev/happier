@@ -158,6 +158,12 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
             duration, unknownAgent: charts.unknownAgent, detail: (p90, samples) => charts.runDetail({ p90: duration(p90), count: count(samples) }),
             ticks: { minute: charts.tickMinute, tenMinutes: charts.tickTenMinutes, hour: charts.tickHour, fourHours: charts.tickFourHours },
             caption: charts.runCaption,
+            coverage: {
+                closed: (total: number) => `${count(total)} ${charts.closedTurns}`,
+                open: (total: number) => charts.runOpenTurns({ count: count(total) }),
+                cropped: (total: number) => charts.runCroppedTurns({ count: count(total) }),
+                emptyTitle: charts.runEmptyTitle,
+            },
             values: { ...values, agentColumn: charts.agentColumn, medianColumn: charts.median, p90Column: charts.p90,
                 samplesColumn: 'Observations', formatCount: count },
         },

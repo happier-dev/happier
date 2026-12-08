@@ -1233,6 +1233,8 @@ const usageChartPlanetFamilyTranslations = {
   "zh-Hant": Shared_usageChartPlanetFamilyTranslations.block({
     levelColumn: '活躍度',
     weekColumn: '週',
+    dayColumn: '日期',
+    shippedRamp: '每週合併的提取要求',
     activeDaysColumn: '活躍天數',
     shareColumn: '占比',
     daysColumn: '天數',

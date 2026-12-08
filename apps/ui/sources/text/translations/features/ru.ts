@@ -1250,6 +1250,8 @@ const usageChartPlanetFamilyTranslations = {
   "ru": Shared_usageChartPlanetFamilyTranslations.block({
     levelColumn: 'Активность',
     weekColumn: 'Неделя',
+    dayColumn: 'День',
+    shippedRamp: 'Слитые пул-реквесты за неделю',
     activeDaysColumn: 'Активные дни',
     shareColumn: 'Доля',
     daysColumn: 'Дни',

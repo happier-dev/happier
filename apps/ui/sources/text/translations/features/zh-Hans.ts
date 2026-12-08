@@ -1232,6 +1232,8 @@ const usageChartPlanetFamilyTranslations = {
   "zh-Hans": Shared_usageChartPlanetFamilyTranslations.block({
     levelColumn: '活跃度',
     weekColumn: '周',
+    dayColumn: '日期',
+    shippedRamp: '每周合并的拉取请求',
     activeDaysColumn: '活跃天数',
     shareColumn: '占比',
     daysColumn: '天数',

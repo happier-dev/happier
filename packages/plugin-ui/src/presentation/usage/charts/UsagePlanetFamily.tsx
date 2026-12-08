@@ -1,9 +1,8 @@
-import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { Circle, Ellipse, Path } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, type ChartPlotHit } from '../../data/ChartDatum.js';
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
@@ -99,14 +98,6 @@ export function UsageAgentMoons(
     phase(member) === null
       ? null
       : props.labels.days(member.activeDays!, props.model.periodDays);
-  const rows = members.map(
-    (member) =>
-      [
-        name(member),
-        member.share === null ? unknown : formatHappierDataValueWithPrecision(formatHappierDataExactShare(member.share), props.labels.percent(member.share)),
-        daysText(member) ?? unknown,
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -199,14 +190,22 @@ export function UsageAgentMoons(
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={members.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.agentColumn },
             { label: props.labels.values.shareColumn },
             { label: props.labels.values.daysColumn },
           ],
-          rows,
-        }}
+          rows: members.map(
+            (member) =>
+              [
+                name(member),
+                member.share === null ? unknown : formatHappierDataValueWithPrecision(formatHappierDataExactShare(member.share), props.labels.percent(member.share)),
+                daysText(member) ?? unknown,
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -254,14 +253,6 @@ export function UsageMachines(
       </UsageChartColumn>
     );
   const height = width !== null && width < 420 ? 200 : 240;
-  const rows = kinds.map(
-    (entry) =>
-      [
-        props.labels.kind(entry.kind, entry.count),
-        String(entry.count),
-        formatHappierDataValueWithPrecision(formatHappierDataExactShare(entry.agentTimeShare), props.labels.percent(entry.agentTimeShare)),
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -400,14 +391,22 @@ export function UsageMachines(
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={kinds.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.kindColumn },
             { label: props.labels.values.countColumn },
             { label: props.labels.values.shareColumn },
           ],
-          rows,
-        }}
+          rows: kinds.map(
+            (entry) =>
+              [
+                props.labels.kind(entry.kind, entry.count),
+                String(entry.count),
+                formatHappierDataValueWithPrecision(formatHappierDataExactShare(entry.agentTimeShare), props.labels.percent(entry.agentTimeShare)),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -592,7 +591,6 @@ export function UsageAtmosphere(
       peakLabel: unrecorded ? props.labels.values.notRecorded : props.labels.peak(week.peak, partial) };
   });
   const height = width !== null && width < 420 ? 240 : 280;
-  const rows = weeks.map((week) => [week.label, week.peakLabel] as const);
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -606,7 +604,7 @@ export function UsageAtmosphere(
                 radius = Math.round(Math.min(height, width) * 0.24),
                 slice = (2 * Math.PI) / weeks.length;
               const rim = radius + 4;
-              const targets: ReactNode[] = [];
+              const targets: Array<ChartPlotHit & { contains: (x: number, y: number) => boolean }> = [];
               const marks = weeks.flatMap((week, k) => {
                 const start = -Math.PI / 2 + k * slice;
                 const key = String(week.startMs);
@@ -618,9 +616,13 @@ export function UsageAtmosphere(
                 if (week.unrecorded) {
                   const a = start + slice * 0.15,
                     b = start + slice * 0.85;
-                  const middle = start + slice / 2;
                   const d = `M${r1(cx + rim * Math.cos(a))},${r1(cy + rim * Math.sin(a))}A${rim},${rim} 0 0 1 ${r1(cx + rim * Math.cos(b))},${r1(cy + rim * Math.sin(b))}`;
-                  targets.push(<ChartPathMark key={key} datum={datum} d={d} strokeWidth={1} bounds={{ x: cx - rim - 1, y: cy - rim - 1, width: 2 * (rim + 1), height: 2 * (rim + 1) }} focusBounds={{ x: cx + rim * Math.cos(middle) - 4, y: cy + rim * Math.sin(middle) - 4, width: 8, height: 8 }} />);
+                  const bounds = { x: cx - rim - 1, y: cy - rim - 1, width: 2 * (rim + 1), height: 2 * (rim + 1) };
+                  targets.push({ key, bounds, datum, contains: (x, y) => {
+                    const angle = Math.atan2(y - cy, x - cx);
+                    const arcOffset = (angle - a + 2 * Math.PI) % (2 * Math.PI);
+                    return Math.abs(Math.hypot(x - cx, y - cy) - rim) <= 0.5 && arcOffset <= b - a;
+                  } });
                   return [
                     <Path
                       key={`u${key}`}
@@ -648,9 +650,8 @@ export function UsageAtmosphere(
                 const top = Math.min(...dots.map(dot => dot.y - dot.radius));
                 const right = Math.max(...dots.map(dot => dot.x + dot.radius));
                 const bottom = Math.max(...dots.map(dot => dot.y + dot.radius));
-                targets.push(<ChartPathMark key={key} datum={datum} hitMode="fill" strokeWidth={0}
-                  d={dots.map(dot => `M${dot.x - dot.radius},${dot.y}a${dot.radius},${dot.radius} 0 1 0 ${dot.radius * 2},0a${dot.radius},${dot.radius} 0 1 0 ${-dot.radius * 2},0`).join(' ')}
-                  bounds={{ x: left, y: top, width: right - left, height: bottom - top }} focusBounds={{ x: dots[0]!.x - 2, y: dots[0]!.y - 2, width: 4, height: 4 }} />);
+                const bounds = { x: left, y: top, width: right - left, height: bottom - top };
+                targets.push({ key, bounds, datum, contains: (x, y) => dots.some(dot => Math.hypot(x - dot.x, y - dot.y) <= dot.radius) });
                 return dots.map((dot, q) => (
                       <Circle
                         key={`${key}-${q}`}
@@ -707,7 +708,13 @@ export function UsageAtmosphere(
                       'first',
                     )}
                   </Svg>
-                  {targets}
+                  <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={(x, y) => {
+                    for (let index = targets.length - 1; index >= 0; index--) {
+                      const target = targets[index]!;
+                      if (target.contains(x, y)) return target;
+                    }
+                    return undefined;
+                  }} />
                 </>
               );
             })()
@@ -718,13 +725,14 @@ export function UsageAtmosphere(
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={weeks.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.weekColumn },
             { label: props.labels.values.peakColumn },
           ],
-          rows,
-        }}
+          rows: weeks.map((week) => [week.label, week.peakLabel] as const),
+        })}
       />
     </UsageChartColumn>
   );

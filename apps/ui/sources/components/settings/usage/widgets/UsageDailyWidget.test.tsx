@@ -254,22 +254,23 @@ describe('Daily period chart', () => {
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const query = normalizeUsageQuery({ period: { relative: '7days' }, metric: 'tokens' });
     const shape = { kind: 'chart' as const, plotPx: 252, peak: true };
-    const minHeightOf = async (node: React.ReactElement) => {
+    const minHeightOf = async (node: React.ReactElement, width = 480) => {
       const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'medium',
-        footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width: 480, height: 400 } }}>{node}</WidgetPresentationProvider>);
+        footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width, height: 400 } }}>{node}</WidgetPresentationProvider>);
       const style = screen.findHostByTestId('daily.loading')!.props.style;
       await screen.unmount();
       return (Array.isArray(style) ? Object.assign({}, ...style) : style).minHeight as number;
     };
     const home = await minHeightOf(<UsageBodyReading testID="daily.loading" shape={shape} />);
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-    const page = await minHeightOf(<InjectedAuthProvider credentials={null}>
+    const page = <InjectedAuthProvider credentials={null}>
       <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
         <UsageBodyReading testID="daily.loading" shape={shape} />
       </UsageWidgetBatchProvider>
-    </InjectedAuthProvider>);
+    </InjectedAuthProvider>;
     expect(home).toBe(252 + resolveUsageChartChromePx(480, { peak: true }));
-    expect(page).toBe(home - USAGE_CHART_FRAME_PX.note);
+    expect(await minHeightOf(page)).toBe(home - USAGE_CHART_FRAME_PX.note);
+    expect(await minHeightOf(page, 326)).toBe(home - USAGE_CHART_FRAME_PX.note);
   });
   it('rises on first data and draws retained bars immediately on a revisit, keeping change motion', async () => {
     const props = fixture([10, 30], start + 2 * day);
@@ -291,6 +292,7 @@ describe('Daily period chart', () => {
     expect(chart.props.accessibilityLabel).not.toContain(new Intl.NumberFormat().format(start));
     expect(screen.findByType(StackedSeriesChart).props.series[0].points[0].id).toBe(String(byAgent ? start : start / 1000));
     await screen.pressByTestIdAsync('daily.chart-values-toggle');
+    expect(screen.findHostByTestId('daily.chart-values-header-0')?.props.children).toBe('Day');
     const row = screen.findHostByTestId('daily.chart-values-row-0')!;
     expect(row.props.accessibilityLabel).toContain(expected);
     expect(row.props.accessibilityLabel).not.toContain(new Intl.NumberFormat().format(start));

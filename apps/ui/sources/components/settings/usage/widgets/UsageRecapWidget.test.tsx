@@ -366,7 +366,7 @@ describe('private Galaxy', () => {
 
   it('reports an open turn when there are no closed turns to draw', async () => {
     const screen = await mountGalaxy(false);
-    expect(screen.findByTestId('galaxy.runLengthChart')).toBeNull();
+    expect(screen.findByTestId('galaxy.runLengthChart-spiral')).toBeNull();
     expect(screen.getTextContent()).toContain('1 still running, not counted.');
   });
 });

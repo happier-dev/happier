@@ -2,6 +2,9 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Com
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { ClipPath, Defs, Path, Svg } from 'react-native-svg';
 import { resolvePointerClientPoint } from '../layout/resize/resolvePointerClientPoint.js';
+import { HappierPressable, isKeyboardGeneratedClick } from '../interaction/Pressable.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE } from '../interaction/focusVisible.js';
+import type { HappierGestureResponderEvent } from '../portableTypes.js';
 
 /** Caller-owned wording and exact values; the chart owns only the mark's geometry. */
 export type HappierChartDatum = Readonly<{
@@ -11,6 +14,7 @@ export type HappierChartDatum = Readonly<{
   /** Accessible name for a trigger that also reads the figure's caption and comparison. */
   accessibilityLabel?: string;
   color?: string;
+  placement?: 'top' | 'bottom';
   /** Repeated marks of one datum keep one keyboard/screen-reader target. */
   keyboard?: boolean;
 }>;
@@ -74,7 +78,7 @@ export function ChartDatum(props: Readonly<{ datum: HappierChartDatum; children:
 export type ChartMarkBounds = Readonly<{ x: number; y: number; width: number; height: number }>;
 type ChartCoordinateSpace = Readonly<{ width: number; height: number }>;
 
-function chartMarkPosition(bounds: ChartMarkBounds, space?: ChartCoordinateSpace) {
+export function chartMarkPosition(bounds: ChartMarkBounds, space?: ChartCoordinateSpace) {
   return space ? {
     left: `${bounds.x / space.width * 100}%` as const,
     top: `${bounds.y / space.height * 100}%` as const,
@@ -112,7 +116,7 @@ export function findTopChartMark<T extends Readonly<{ bounds: ChartMarkBounds }>
   return undefined;
 }
 
-type ChartPlotHit = Readonly<{
+export type ChartPlotHit = Readonly<{
   key: string;
   bounds: ChartMarkBounds;
   datum: HappierChartDatum;
@@ -121,16 +125,22 @@ type ChartPlotHit = Readonly<{
 
 function ChartPlotTooltipAnchor(props: Readonly<{
   interaction: HappierChartDatumInteraction;
-  selection: Readonly<{ press: boolean }>;
+  intent: Readonly<{ press: boolean }> | 'focus';
   bounds: ChartMarkBounds;
+  describeControl?: (id: string | undefined) => void;
 }>) {
-  const { selection } = props;
+  const { intent, describeControl } = props;
   const interaction = useRef(props.interaction);
   interaction.current = props.interaction;
   useEffect(() => {
-    if (selection.press) interaction.current.onPress();
+    if (intent === 'focus') interaction.current.onFocusChange(true);
+    else if (intent.press) interaction.current.onPress();
     else interaction.current.onHoverChange(true);
-  }, [selection]);
+  }, [intent]);
+  useEffect(() => {
+    describeControl?.(props.interaction.describedBy);
+    return () => describeControl?.(undefined);
+  }, [describeControl, props.interaction.describedBy]);
   return <View pointerEvents="none" style={{ width: '100%', aspectRatio: props.bounds.width / props.bounds.height }} />;
 }
 
@@ -142,20 +152,32 @@ export function ChartPlotHitTarget(props: Readonly<{
   scaled?: boolean;
   hitAt: (x: number, y: number) => ChartPlotHit | undefined;
   testID?: string;
+  onSelect?: (key: string) => void;
+  /** Reuses the plot's pressable while the caller moves the focused mark through its own geometry. */
+  keyboard?: Readonly<{ hit: ChartPlotHit; move: (key: string) => boolean; selected?: boolean; nativeAdjustable?: boolean }>;
 }>) {
   const enabled = useChartInteractionAvailable();
+  const { keyboard, onSelect } = props;
   const plot = useRef<View>(null);
   const [selection, setSelection] = useState<Readonly<{
-    x: number; y: number; key: string; press: boolean;
+    point?: Readonly<{ x: number; y: number }>; key: string; press: boolean;
   }> | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [describedBy, setDescribedBy] = useState<string>();
   const size = useRef<ChartCoordinateSpace | null>(null);
   const space = props.scaled ? { width: props.width, height: props.height } : undefined;
-  if (!enabled) return null;
-  const shown = selection ? props.hitAt(selection.x, selection.y) : undefined;
-  const select = (point: Readonly<{ x: number; y: number }>, press = false) => {
-    const hit = props.hitAt(point.x, point.y);
+  if (!enabled && !keyboard && !onSelect) return null;
+  const pointerHit = selection?.point ? props.hitAt(selection.point.x, selection.point.y) : undefined;
+  const activeHit = pointerHit?.key === selection?.key ? pointerHit : undefined;
+  const keyboardPress = selection && !selection.point && keyboard?.hit.key === selection.key ? keyboard.hit : undefined;
+  const focusedHit = focused ? keyboard?.hit : undefined;
+  const shown = activeHit ?? keyboardPress ?? focusedHit;
+  const intent = activeHit || keyboardPress ? selection : focusedHit ? 'focus' : null;
+  const select = (hit: ChartPlotHit | undefined, point: Readonly<{ x: number; y: number }> | undefined, press = false) => {
+    if (press && hit) onSelect?.(hit.key);
+    if (!enabled || (!press && selection?.key === hit?.key && !selection?.press)) return;
     setSelection(previous => !hit ? null : !press && previous?.key === hit.key && !previous.press
-      ? previous : { ...point, key: hit.key, press });
+      ? previous : { point, key: hit.key, press });
   };
   const toPlotPoint = (x: number, y: number, actual?: ChartCoordinateSpace | null) =>
     space && actual && actual.width > 0 && actual.height > 0
@@ -167,24 +189,55 @@ export function ChartPlotHitTarget(props: Readonly<{
     return placement && point.x !== null && point.y !== null ? toPlotPoint(point.x - placement.left, point.y - placement.top, placement) : undefined;
   };
   const move: NonNullable<ComponentProps<typeof View>['onPointerMove']> = event => {
-    if (event.nativeEvent.pointerType === 'touch') return;
+    if (!enabled || event.nativeEvent.pointerType === 'touch') return;
     const point = webPoint(event);
-    if (point) select(point);
+    if (point) select(props.hitAt(point.x, point.y), point);
   };
+  const press = (event?: HappierGestureResponderEvent) => {
+    if (keyboard && isKeyboardGeneratedClick(event)) {
+      select(keyboard.hit, undefined, true);
+      return;
+    }
+    const native = event?.nativeEvent as Readonly<{ locationX?: unknown; locationY?: unknown }> | undefined;
+    const point = webPoint(event) ?? (typeof native?.locationX === 'number' && typeof native.locationY === 'number'
+      ? toPlotPoint(native.locationX, native.locationY, size.current)
+      : undefined);
+    select(point ? props.hitAt(point.x, point.y) : keyboard?.hit, point, true);
+  };
+  const targetStyle = { width: '100%', height: '100%' } as const;
+  const keyboardDatum = keyboard?.hit.datum;
   return <View ref={plot} testID={props.testID} style={{ position: 'absolute', left: 0, top: 0,
     width: space ? '100%' : props.width, height: space ? '100%' : props.height }}
     onLayout={space && Platform.OS !== 'web' ? event => { size.current = event.nativeEvent.layout; } : undefined}
     onPointerEnter={move} onPointerMove={move}
     onPointerLeave={event => { if (event.nativeEvent.pointerType !== 'touch') setSelection(null); }}>
-    <Pressable accessible={false} focusable={false} tabIndex={-1} aria-hidden
-      style={{ width: '100%', height: '100%' }} onPress={event => {
-        const point = webPoint(event) ?? toPlotPoint(event.nativeEvent.locationX, event.nativeEvent.locationY, size.current);
-        select(point, true);
+    {keyboard && keyboardDatum ? <HappierPressable testID={keyboard.hit.testID}
+      accessibilityRole="button" accessibilityLabel={keyboardDatum.accessibilityLabel ?? `${keyboardDatum.label}: ${keyboardDatum.value}`}
+      describedById={shown?.key === keyboard.hit.key ? describedBy : undefined} selected={keyboard.selected}
+      accessibilityActions={keyboard.nativeAdjustable ? [{ name: 'increment' }, { name: 'decrement' }] : undefined}
+      onAccessibilityAction={keyboard.nativeAdjustable ? ({ nativeEvent }) => {
+        const { actionName } = nativeEvent;
+        if ((actionName === 'increment' || actionName === 'decrement') && keyboard.move(actionName)) setSelection(null);
+      } : undefined}
+      preserveFocusOnPress style={[targetStyle, HAPPIER_FOCUS_RING_DELEGATED_STYLE]} onPress={press}
+      onFocusChange={next => {
+        setFocused(next);
+        setSelection(null);
+        if (next) onSelect?.(keyboard.hit.key);
+      }}
+      onKeyDown={key => {
+        if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+          select(keyboard.hit, undefined, true);
+        } else if (keyboard.move(key)) setSelection(null);
+        else return false;
+        return true;
       }} />
-    {shown && selection ? <View key={shown.key} pointerEvents="none"
+      : <Pressable accessible={false} focusable={false} tabIndex={-1} aria-hidden style={targetStyle} onPress={press} />}
+    {enabled && shown && intent ? <View key={shown.key} pointerEvents="none"
       style={{ position: 'absolute', ...chartMarkPosition(shown.bounds, space) }}>
-      <ChartDatum datum={shown.datum} testID={shown.testID}
-        renderTrigger={interaction => <ChartPlotTooltipAnchor interaction={interaction} selection={selection} bounds={shown.bounds} />}>
+      <ChartDatum datum={shown.datum} testID={keyboard?.hit.testID === shown.testID ? undefined : shown.testID}
+        renderTrigger={interaction => <ChartPlotTooltipAnchor interaction={interaction} intent={intent} bounds={shown.bounds}
+          describeControl={keyboard ? setDescribedBy : undefined} />}>
         {null}
       </ChartDatum>
     </View> : null}

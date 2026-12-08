@@ -28,6 +28,11 @@ function target(root: HTMLElement, label: string) {
   expect(result!.closest('svg')).toBeNull();
   return result!;
 }
+function pointAt(root: HTMLElement, x: number, y: number) {
+  const plot = root.querySelector<HTMLElement>('[data-testid="chart.plot"]');
+  expect(plot, 'Missing chart plot target').not.toBeNull();
+  act(() => plot!.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y })));
+}
 
 describe('Agent chart exact data targets', () => {
   it('mounts one pointer target for 720 Score hours and preserves the exact table', () => {
@@ -44,9 +49,7 @@ describe('Agent chart exact data targets', () => {
   });
 
   it.each([
-    { name: 'river', body: <UsageAgentRiver {...common} model={{ width: 'share', weeks: [{ start: 'First', end: 'Last', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }, { start: 'Next', end: 'End', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }] }} labels={{ week: String, partialWeek: String, inline: String, caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} /> },
     { name: 'orbit', body: <UsageOrbit {...common} model={[{ agentId: 'codex', share: 1 }]} labels={{ percent, unknown: String, unknownAgent: 'Unknown', values: { ...values, agentColumn: 'Agent', shareColumn: 'Share' } }} /> },
-    { name: 'shipped', body: <UsageShipped {...common} model={{ mode: 'weeks', total: 2, undated: 0, weeks: [{ start: 'First', spines: ['codex', 'claude'] }] }} labels={{ week: String, noDate: 'No date', countLine: String, mixed: 'Mixed', noMergeDate: 'No merge date', colourBy: 'agent', values: { ...values, weekColumn: 'Week', countColumn: 'Count' } }} /> },
     { name: 'constellation', body: <UsageConstellation {...common} model={{ nodes: [{ agentId: 'codex', share: 1 }, { agentId: 'claude', share: 0 }], edges: [{ from: 'codex', to: 'claude', kind: 'session', count: 2 }], unknownStarts: 0 }} labels={{ kinds: { session: 'Session', run: 'Run', native: 'Native' }, arrowNote: '', unknownStarts: String, nodesOnly: '', unknownAgent: 'Unknown', values: { ...values, agentColumn: 'Agent', shareColumn: 'Share', kindColumn: 'Kind', countColumn: 'Count' } }} /> },
   ])('keeps $name marks pointer-accessible and exposes one exact table to keyboard and assistive technology', ({ body }) => {
     const chart = mount(body);
@@ -58,6 +61,21 @@ describe('Agent chart exact data targets', () => {
       expect(toggles).toHaveLength(1);
       act(() => toggles[0]!.click());
       expect(chart.container.querySelector('[role="table"] [role="row"]')).not.toBeNull();
+    } finally { chart.unmount(); }
+  });
+
+  it.each([
+    { name: 'River', point: [4, 85] as const, label: 'Codex · First: 100%', body: <UsageAgentRiver {...common} model={{ width: 'share', weeks: [{ start: 'First', end: 'Last', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }, { start: 'Next', end: 'End', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }] }} labels={{ week: String, partialWeek: String, inline: String, caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} /> },
+    { name: 'Shipped', point: [2, 80] as const, label: 'First · Codex: 1', body: <UsageShipped {...common} model={{ mode: 'weeks', total: 2, undated: 0, weeks: [{ start: 'First', spines: ['codex', 'claude'] }] }} labels={{ week: String, noDate: 'No date', countLine: String, mixed: 'Mixed', noMergeDate: 'No merge date', colourBy: 'agent', values: { ...values, weekColumn: 'Week', countColumn: 'Count' } }} /> },
+  ])('uses one geometry plot for $name and mounts at most one active datum', ({ body, label, point }) => {
+    const chart = mount(body);
+    try {
+      expect(chart.container.querySelectorAll('svg')).toHaveLength(1);
+      expect(chart.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+      expect(chart.container.querySelectorAll('[data-datum]')).toHaveLength(0);
+      pointAt(chart.container, point[0], point[1]);
+      expect(target(chart.container, label).getAttribute('aria-hidden')).toBe('true');
+      expect(chart.container.querySelectorAll('[data-datum]')).toHaveLength(1);
     } finally { chart.unmount(); }
   });
 
@@ -261,18 +279,12 @@ describe('Agent chart exact data targets', () => {
         'M4,162.4C360,162.4 360,7.6 716,7.6L716,164C360,164 360,164 4,164Z',
         'M4,6C360,6 360,6 716,6L716,7.6C360,7.6 360,162.4 4,162.4Z',
       ]);
-      const windows: number[][] = [];
-      for (const index of [0, 1]) {
-        const hit = chart.container.querySelector(`path[data-testid="chart.week.${index}.claude"]`);
-        expect(hit, `River week ${index} has no interactive band`).not.toBeNull();
-        expect(drawn).toContain(hit!.getAttribute('d'));
-        windows.push(hit!.closest('svg')!.getAttribute('viewBox')!.split(' ').map(Number));
-        act(() => { hit!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
-      }
+      expect(chart.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+      expect(chart.container.querySelectorAll('path[data-testid^="chart.week."]')).toHaveLength(0);
+      const plot = chart.container.querySelector<HTMLElement>('[data-testid="chart.plot"]')!;
+      act(() => { plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 4, clientY: 163 })); });
+      act(() => { plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 716, clientY: 10 })); });
       expect(hovered).toEqual(['Usage · Claude Code · First: 1%', 'Usage · Claude Code · Next: 99%']);
-      expect(windows[0]![0]).toBe(0);
-      expect(windows[0]![0]! + windows[0]![2]!).toBe(windows[1]![0]);
-      expect(windows[1]![0]! + windows[1]![2]!).toBe(common.width);
     } finally { chart.unmount(); }
   });
 
@@ -423,9 +435,10 @@ describe('Agent chart exact data targets', () => {
     ] }} labels={{ week: String, partialWeek: (a, b) => `${a}–${b} partial`, inline: (name) => name, caption: '', unknownAgent: 'Unknown',
       values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: () => '1.2k tokens', percent } }} />);
     try {
+      pointAt(chart.container, 4, 154);
       expect(target(chart.container, 'Claude Code · first–last partial: 12.35%').dataset.subtitle).toBe('Total: 1.2k tokens');
+      pointAt(chart.container, 4, 100);
       target(chart.container, 'Unknown · first–last partial: 87.65%');
-      expect(target(chart.container, 'Claude Code · next: 100%').dataset.subtitle).toBeUndefined();
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       expect(chart.container.querySelector('[role="table"]')!.textContent).toContain('12.35%');
       expect(chart.container.querySelector('[role="table"]')!.textContent).toContain('1,234.567');
@@ -449,8 +462,8 @@ describe('Agent chart exact data targets', () => {
       expect(chart.container.querySelector('svg')?.textContent).not.toContain('Partial');
       // The tooltip gives the brief qualifier, and Exact values explains it.
       expect(chart.container.textContent).not.toContain('Accounting history is incomplete');
+      pointAt(chart.container, 240, 85);
       expect(target(chart.container, 'Claude Code · Reported: 100% · Partial').dataset.subtitle).toBe('Total: 12');
-      target(chart.container, 'Claude Code · No mix: —');
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       const table = chart.container.querySelector('[role="table"]')!;
       expect(table.textContent).toContain('Reported12100% · Partial');
@@ -470,9 +483,8 @@ describe('Agent chart exact data targets', () => {
     ] }} labels={{ week: String, partialWeek: String, inline: String, caption: '', unknownAgent: 'Unknown agent',
       values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} />);
     try {
+      pointAt(chart.container, 4, 85);
       target(chart.container, 'Claude Code · Known: 100%');
-      target(chart.container, 'Claude Code · Quiet: 0%');
-      target(chart.container, 'Claude Code · Unknown: —');
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       const rows = [...chart.container.querySelectorAll('[role="row"]')].map(row => row.textContent);
       expect(rows).toContain('Unknown——');
@@ -486,10 +498,16 @@ describe('Agent chart exact data targets', () => {
       const chart = mount(<UsageShipped {...common} labels={labels} model={model} />);
       try {
         if (model.mode === 'weeks') {
+          pointAt(chart.container, 2, 80);
           target(chart.container, 'Week one · Claude Code: 1 merged PRs');
+          pointAt(chart.container, 8, 80);
           target(chart.container, 'Week one · Mixed: 1 merged PRs');
+          pointAt(chart.container, 681, 80);
           target(chart.container, 'No merge date: 1 merged PRs');
-        } else expect(chart.container.querySelector('button[aria-label="Usage: 3 merged PRs"]')).not.toBeNull();
+        } else {
+          pointAt(chart.container, 0, 80);
+          expect(chart.container.querySelector('button[aria-label="Usage: 3 merged PRs"]')).not.toBeNull();
+        }
       } finally { chart.unmount(); }
     }
   });
@@ -535,4 +553,21 @@ describe('Agent chart exact data targets', () => {
       target(chart.container, 'Claude Code → Claude Code · Run: 2');
     } finally { chart.unmount(); }
   });
+});
+
+it('fits dense Shipped weeks and identifies the Accent ramp without dropping exact merges', () => {
+  const chart = mount(<UsageShipped {...common} width={320} model={{ mode: 'weeks', total: 22, undated: 0,
+    weeks: [{ start: 'First', spines: Array(21).fill('codex') }, { start: 'Next', spines: ['claude'] }] }}
+    labels={{ week: String, noDate: 'No date', countLine: String, mixed: 'Mixed', noMergeDate: 'No merge date',
+      accentRamp: 'Weekly merge count', colourBy: 'accent', values: { ...values, weekColumn: 'Week', countColumn: 'Count' } }} />);
+  try {
+    const spines = [...chart.container.querySelectorAll('svg[width="320"] > rect')];
+    expect(spines).toHaveLength(22);
+    const rightEdge = (mark: Element) => Number(mark.getAttribute('x')) + Number(mark.getAttribute('width'));
+    expect(Math.max(...spines.slice(0, 21).map(rightEdge))).toBeLessThan(Number(spines[21]!.getAttribute('x')));
+    expect(spines[0]!.getAttribute('fill')).not.toBe(spines[21]!.getAttribute('fill'));
+    expect(chart.container.textContent).toContain('Weekly merge count');
+    act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+    expect(chart.container.querySelectorAll('[role="table"] [role="row"]')).toHaveLength(23);
+  } finally { chart.unmount(); }
 });

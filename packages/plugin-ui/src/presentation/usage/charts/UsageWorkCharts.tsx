@@ -241,13 +241,14 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
     {folded.length ? <HappierText style={text.caption} testID={props.testID ? `${props.testID}-unsteered` : undefined}>
       {props.labels.unsteered(folded.map((row) => name(row.agentId)))}</HappierText> : null}
     <UsageChartValues reading={props.labels.caption} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.steersColumn },
+      hasRows={props.model.rows.some((row) => row.steersByHour.length > 0)}
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.steersColumn },
         ...(hasPhoneValues ? [{ label: props.labels.fromPhoneHeader }] : [])],
         rows: props.model.rows.flatMap(row => row.steersByHour.map((steers, hour) => {
           const answers = row.phoneAnswersByHour[hour] ?? null;
           return [`${name(row.agentId)} · ${props.labels.clock(hour)}`, steers === null ? '' : props.labels.count(steers),
             ...(hasPhoneValues ? [answers === null ? '' : props.labels.count(answers)] : [])];
-        })) }} />
+        })) })} />
   </UsageChartColumn>;
 }
 
@@ -264,6 +265,7 @@ export type UsageRunLengthLabels = Readonly<{
   detail: (p90Ms: number, samples: number) => string;
   ticks: Readonly<{ minute: string; tenMinutes: string; hour: string; fourHours: string }>;
   caption: string;
+  coverage?: Readonly<{ closed: (count: number) => string; open: (count: number) => string; cropped: (count: number) => string; emptyTitle?: string }>;
   values: UsageChartValuesLabels & Readonly<{ agentColumn: string; medianColumn: string; p90Column: string; samplesColumn: string; formatCount: (count: number) => string }>;
 }>;
 /**
@@ -361,8 +363,20 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   const right = Math.min(narrow ? 84 : 96, Math.max(48, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize))) + 10)));
   const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
   const exactDuration = (ms: number) => formatHappierDataValueWithPrecision(`${formatHappierDataValue(ms, svgText.styles.locale)} ms`, props.labels.duration(ms));
-  const table = rows.map((row) => [agentOf(props.agents, row.agentId)?.name ?? name(row.agentId), exactDuration(row.medianMs), exactDuration(row.p90Ms),
-    props.labels.values.formatCount(row.samples), row.durationsMs.join(', ')] as const);
+  const coverage = props.labels.coverage;
+  const excluded = coverage ? [
+    props.model.openCount !== null && props.model.openCount > 0 ? coverage.open(props.model.openCount) : null,
+    props.model.croppedCount !== null && props.model.croppedCount > 0 ? coverage.cropped(props.model.croppedCount) : null,
+  ].filter(Boolean) : [];
+  if (rows.length === 0) return excluded.length ? <UsageChartColumn testID={props.testID}>
+    {coverage?.emptyTitle ? <HappierText style={svgText.styles.strong}>{coverage.emptyTitle}</HappierText> : null}
+    <UsageChartCaption theme={props.theme}>{excluded.join(' · ')}</UsageChartCaption>
+  </UsageChartColumn> : null;
+  const reading = [
+    coverage?.closed(rows.reduce((count, row) => count + row.samples, 0)),
+    ...excluded,
+    props.labels.caption,
+  ].filter(Boolean).join(' · ');
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width === null ? null : galaxy ? <UsageRunGalaxyDrawing width={width} height={height} rows={rows}
@@ -438,7 +452,10 @@ export function UsageRunLength(props: UsageRunLengthProps) {
           }} /></>;
       })()}
     </ChartDrawing>
-    <UsageChartValues reading={props.labels.caption} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.medianColumn }, { label: props.labels.values.p90Column }, { label: props.labels.values.samplesColumn }, { label: `${props.label} (ms)` }], rows: table }} />
+    <UsageChartValues reading={reading} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={rows.length > 0}
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.medianColumn }, { label: props.labels.values.p90Column }, { label: props.labels.values.samplesColumn }, { label: `${props.label} (ms)` }],
+        rows: rows.map((row) => [agentOf(props.agents, row.agentId)?.name ?? name(row.agentId), exactDuration(row.medianMs), exactDuration(row.p90Ms),
+          props.labels.values.formatCount(row.samples), row.durationsMs.join(', ')] as const) })} />
   </UsageChartColumn>;
 }

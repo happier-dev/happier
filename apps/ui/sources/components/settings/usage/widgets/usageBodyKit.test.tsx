@@ -420,6 +420,9 @@ describe('shared Usage identity and dependent coverage', () => {
         const half = await at(430);
         expect(half.findByTestId('rhythm.punchcard')).not.toBeNull();
         expect(half.findByTestId('rhythm.hours')).toBeNull();
+        // The app datum adapter reaches the shared dense-grid target: 7 × 24 marks do not restore 168 triggers.
+        expect(half.findHostByTestId('rhythm.calendar.plot')!.findAllByType('Pressable')).toHaveLength(1);
+        expect(half.findHostByTestId('rhythm.punchcard.plot')!.findAllByType('Pressable')).toHaveLength(1);
         const phone = await at(320);
         expect(phone.findByTestId('rhythm.punchcard')).toBeNull();
         expect(phone.findByTestId('rhythm.hours')).not.toBeNull();

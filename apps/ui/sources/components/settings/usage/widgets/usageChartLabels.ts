@@ -4,6 +4,7 @@ import type {
   UsageProjectsLabels, UsageRingsLabels, UsageRiverLabels, UsageRiverModel, UsageRunLengthLabels, UsageShippedLabels, UsageSkyLabels, UsageSurfaceLabels,
   UsageWeekTideLabels,
 } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataValue } from '@happier-dev/plugin-ui/presentation';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { t } from '@/text';
@@ -93,6 +94,7 @@ export function usageShippedLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinute
   const dates = usageChartDateLabels(query);
   return { week: dates.short, noDate: t('usage.board.charts.noDate'), countLine: (count) => t('usage.board.charts.shippedCount', { count }),
     mixed: t('usage.board.charts.mixed'), noMergeDate: t('usage.board.charts.noMergeDate'), colourBy,
+    accentRamp: t('usage.board.charts.shippedRamp'),
     values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'), countColumn: t('usage.board.charts.countColumn') } };
 }
 
@@ -219,6 +221,12 @@ export function usageRunLengthLabels(caption: string): UsageRunLengthLabels {
     ticks: { minute: t('usage.board.charts.tickMinute'), tenMinutes: t('usage.board.charts.tickTenMinutes'),
       hour: t('usage.board.charts.tickHour'), fourHours: t('usage.board.charts.tickFourHours') },
     caption,
+    coverage: {
+      closed: count => `${formatHappierDataValue(count)} ${t('usage.board.charts.closedTurns')}`,
+      open: count => t('usage.board.charts.runOpenTurns', { count }),
+      cropped: count => t('usage.board.charts.runCroppedTurns', { count }),
+      emptyTitle: t('usage.board.charts.runEmptyTitle'),
+    },
     values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), medianColumn: t('usage.board.charts.median'),
       p90Column: t('usage.board.charts.p90'), samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => count.toLocaleString() } };
 }

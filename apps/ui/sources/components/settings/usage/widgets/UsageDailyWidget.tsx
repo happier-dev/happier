@@ -309,6 +309,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         unknownLabel: '—',
         showReadout: false,
         valuesLabel: t('usage.showAll'),
+        valuesCoordinateLabel: t('usage.board.charts.dayColumn'),
         valuesCollapseLabel: t('usage.showLess'),
         valueFormatter: format,
         formattedReadings,

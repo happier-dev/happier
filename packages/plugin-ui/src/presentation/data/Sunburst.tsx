@@ -221,6 +221,14 @@ export function Sunburst(props: HappierSunburstProps) {
       return current;
     };
   }, [arcs]);
+  const reachByRoot = useMemo(() => {
+    const reaches = new Map<string, number>();
+    for (const arc of arcs) {
+      const root = rootOf(arc.key);
+      reaches.set(root, Math.max(reaches.get(root) ?? 0, rings[arc.depth]!.outer));
+    }
+    return reaches;
+  }, [arcs, rings, rootOf]);
   const [internalPointed, setInternalPointed] = useState<string | null>(null);
   const [pointer, setPointer] = useState<Readonly<{
     x: number;
@@ -407,6 +415,7 @@ export function Sunburst(props: HappierSunburstProps) {
     onKeyDown,
   };
 
+  const svg = useMemo(() => {
   const ink = theme.colors.text;
   const labels: ReactNode[] = [];
   const outside: OutsideLabel[] = [];
@@ -497,11 +506,7 @@ export function Sunburst(props: HappierSunburstProps) {
       );
     } else if (depth === 0) {
       // Too short for its name: it goes outside on a leader, from the outermost ring its branch reaches.
-      const reach = Math.max(
-        ...arcs
-          .filter((entry) => rootOf(entry.key) === key)
-          .map((entry) => rings[entry.depth]!.outer),
-      );
+      const reach = reachByRoot.get(key)!;
       outside.push({
         key,
         a: (a0 + a1) / 2,
@@ -528,34 +533,7 @@ export function Sunburst(props: HappierSunburstProps) {
     radius: outer.outer + LEADER_GAP_PX,
     height,
   });
-  const tooltipAt =
-    pointed && pointer && props.renderTooltip
-      ? {
-          left: Math.min(Math.max(0, pointer.x + 14), Math.max(0, width - 240)),
-          top: Math.min(Math.max(0, pointer.y + 14), Math.max(0, height - 96)),
-        }
-      : null;
   return (
-    <View
-      testID={props.testID}
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel={props.accessibilityLabel}
-      // Above what follows the chart (its key, the list), so a tooltip near the bottom edge is never covered.
-      style={{ width, height, position: 'relative', zIndex: 1 }}
-      onStartShouldSetResponder={() => true}
-      onResponderRelease={(event: GestureResponderEvent) => {
-        const at = locate(event);
-        if (inHole(at.x, at.y)) {
-          props.onUp?.();
-          return;
-        }
-        const key = hit(at.x, at.y);
-        if (key) props.onOpen?.(key);
-      }}
-      tabIndex={0}
-      {...webHandlers}
-    >
       <Animated.View style={{ opacity: fade }}>
         <Svg width={width} height={height}>
           <Defs>
@@ -639,6 +617,39 @@ export function Sunburst(props: HappierSunburstProps) {
           </SvgText>
         </Svg>
       </Animated.View>
+  );
+  }, [arcs, byKey, cx, cy, fade, gapRadians, geometry, height, id, outer.outer, parts, pointed, props.accentColor,
+    props.centerLabel, props.centerValue, props.gapLabel, props.smallerLabel, props.upLabel, rank, reachByRoot, rootOf,
+    rings, scale, settled, theme, width]);
+  const tooltipAt =
+    pointed && pointer && props.renderTooltip
+      ? {
+          left: Math.min(Math.max(0, pointer.x + 14), Math.max(0, width - 240)),
+          top: Math.min(Math.max(0, pointer.y + 14), Math.max(0, height - 96)),
+        }
+      : null;
+  return (
+    <View
+      testID={props.testID}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={props.accessibilityLabel}
+      // Above what follows the chart (its key, the list), so a tooltip near the bottom edge is never covered.
+      style={{ width, height, position: 'relative', zIndex: 1 }}
+      onStartShouldSetResponder={() => true}
+      onResponderRelease={(event: GestureResponderEvent) => {
+        const at = locate(event);
+        if (inHole(at.x, at.y)) {
+          props.onUp?.();
+          return;
+        }
+        const key = hit(at.x, at.y);
+        if (key) props.onOpen?.(key);
+      }}
+      tabIndex={0}
+      {...webHandlers}
+    >
+      {svg}
       {tooltipAt && pointed ? (
         <View
           pointerEvents="none"

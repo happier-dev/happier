@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
-import { UsageChartValues } from './chartKit.js';
+import { UsageChartStaticMarkup, UsageChartValues } from './chartKit.js';
 
 it('distinguishes exact-value disclosures by chart before and after expansion', () => {
   const charts = ['Weekday tide · Tokens', 'Daylight · Tokens'];
@@ -35,5 +35,51 @@ it('ends the chart\'s last line with its exact-values toggle instead of a line o
     const row = toggle.parentElement!;
     expect(row.contains(key)).toBe(true);
     expect(getComputedStyle(row).flexDirection).toBe('row');
+  } finally { mounted.unmount(); }
+});
+
+it('does not build exact values until their disclosure opens', () => {
+  let builds = 0;
+  const mounted = mountThroughReactNativeWeb(<UsageChartValues theme={theme} label="Run length" labels={{ show: 'Exact values', hide: 'Hide values' }}
+    testID="lazy-values" hasRows table={() => {
+      builds += 1;
+      return { columns: [{ label: 'Agent' }, { label: 'Durations' }], rows: [['Codex', '1,000, 2,000']] };
+    }} />);
+  try {
+    expect(builds, 'closed exact values must not format or allocate their table').toBe(0);
+    const toggle = mounted.container.querySelector<HTMLButtonElement>('[data-testid="lazy-values-values-toggle"]')!;
+    act(() => toggle.click());
+    expect(builds).toBe(1);
+    expect(mounted.container.querySelector('[data-testid="lazy-values-values"]')).not.toBeNull();
+    act(() => toggle.click());
+    expect(builds, 'closing values must not build another table').toBe(1);
+  } finally { mounted.unmount(); }
+});
+
+it('keeps an empty lazy values table undisclosed without building it', () => {
+  let builds = 0;
+  const mounted = mountThroughReactNativeWeb(<UsageChartValues theme={theme} label="Rhythm" labels={{ show: 'Exact values', hide: 'Hide values' }}
+    testID="empty-lazy-values" hasRows={false} table={() => {
+      builds += 1;
+      return { columns: [{ label: 'Hour' }], rows: [] };
+    }} />);
+  try {
+    expect(builds, 'the factory must not format an empty table').toBe(0);
+    expect(mounted.container.querySelector('[role="button"][aria-label="Rhythm · Exact values"]')).toBeNull();
+  } finally { mounted.unmount(); }
+});
+
+it('builds lazy exact values for static markup', () => {
+  let builds = 0;
+  const mounted = mountThroughReactNativeWeb(<UsageChartStaticMarkup.Provider value>
+    <UsageChartValues theme={theme} label="Static rhythm" labels={{ show: 'Exact values', hide: 'Hide values' }}
+      testID="static-lazy-values" hasRows table={() => {
+        builds += 1;
+        return { columns: [{ label: 'Hour' }], rows: [['10:00']] };
+      }} />
+  </UsageChartStaticMarkup.Provider>);
+  try {
+    expect(builds).toBe(1);
+    expect(mounted.container.querySelector('[data-testid="static-lazy-values-values"]')).not.toBeNull();
   } finally { mounted.unmount(); }
 });

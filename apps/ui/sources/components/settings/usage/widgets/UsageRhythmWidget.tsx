@@ -11,7 +11,7 @@ import { usageSignatureAccent } from '../usageAccent';
 import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import {
   usageDotGridPresentation,
-  usageGridTooltip,
+  usageGridDatum,
   usageHeatmapPresentation,
 } from '../usageGridPresentation';
 import {
@@ -123,11 +123,11 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
       }}
       calendar={hasCalendar && calendar ? {
         ...calendar,
-        renderCell: usageGridTooltip(accent, 'usage-heatmap-cell-trigger', t('usage.board.howYouWork.activeDays')),
+        datumOfCell: usageGridDatum(t('usage.board.howYouWork.activeDays')),
       } : undefined}
       punch={hasRhythm && matrix ? {
         ...usageDotGridPresentation(view.punchCard, accent, theme.colors.border.default),
-        renderCell: usageGridTooltip(accent, 'usage-punchcard-cell-trigger', t('usage.board.howYouWork.weekdayHour')),
+        datumOfCell: usageGridDatum(t('usage.board.howYouWork.weekdayHour')),
       } : undefined}
       hours={hasRhythm && (width === undefined || !matrix) ? {
         label: t('usage.workRhythm'),

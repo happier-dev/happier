@@ -26,6 +26,23 @@ it('lets a public author render percent, unknown, zero and uncapped units with r
   } finally { mount.unmount(); }
 });
 
+it('attaches a width layout observer only for the responsive wide meter', async () => {
+  const { UsageMeterRow } = await import('./UsageMeterRow.js');
+  const theme = createSurfaceContextFixture().theme;
+  const row = (testID: string, size: 'default' | 'card' | 'wide') => <UsageMeterRow theme={theme} testID={testID}
+    label="Weekly" remainingPct={42} value="42% left" valueKnown resetText="in 2h"
+    accessibilityLabel="Weekly, 42% left, resets in 2h" size={size} />;
+  const mount = mountThroughReactNativeWeb(<>{row('default-meter', 'default')}{row('card-meter', 'card')}{row('wide-meter', 'wide')}</>);
+  try {
+    const layout = (testID: string) => (mount.container.querySelector(`[data-testid="${testID}"]`) as unknown as {
+      __reactLayoutHandler?: unknown;
+    }).__reactLayoutHandler;
+    expect(layout('default-meter')).toBeUndefined();
+    expect(layout('card-meter')).toBeUndefined();
+    expect(layout('wide-meter')).toBeTypeOf('function');
+  } finally { mount.unmount(); }
+});
+
 it('draws a limit cell: the count over its plan limit, the sub line with its tinted mark, and the plan-limit tick', async () => {
   const { UsageMeterRow, UsageMeterGrid } = await import('./UsageMeterRow.js');
   const theme = createSurfaceContextFixture().theme;

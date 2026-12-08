@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { View } from 'react-native';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget, chartBoundsContain } from '../../data/ChartDatum.js';
+import { ChartDatum, ChartDrawing, ChartPlotHitTarget, chartBoundsContain, type ChartPlotHit } from '../../data/ChartDatum.js';
 import { formatHappierDataValue } from '../../data/dataModel.js';
 import { Circle, Defs, G, Path, Pattern, Rect } from 'react-native-svg';
 
@@ -95,13 +95,6 @@ function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: 
       swatch: { kind: 'dot' as const, color: agent(lane.agentId)?.color ?? ink.neutral } })),
     { id: 'waiting', label: props.labels.waiting, value: String(props.model.waitCount), swatch: { kind: 'hatch' as const, color: ink.text } },
   ];
-  const rows = [
-    ...lanes.map(lane => [agent(lane.agentId)?.name ?? name(lane.agentId), `${formatHappierDataValue(lane.agentTimeMs)} ms · ${props.labels.duration(lane.agentTimeMs)}`,
-      lane.spans.map(span => props.labels.values.formatSpan(span.fromHour, span.toHour)).join(', '), '',
-      lane.spans.flatMap(span => span.waits.map(([from, to]) => props.labels.values.formatSpan(from, to))).join(', ')]),
-    ...props.model.atOnce.map((count, index) => [props.labels.atOnce, '', props.labels.clock(((index + 0.5) / props.model.atOnce.length) * 24), formatHappierDataValue(count), '']),
-    [props.labels.peakCount(props.model.peak.count), '', props.labels.clock(props.model.peak.atHour), formatHappierDataValue(props.model.peak.count), ''],
-  ];
   const phone = width !== null && width < PHONE_BELOW_PX;
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     {width !== null ? (props.style === 'dial'
@@ -109,8 +102,15 @@ function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: 
       : <DayLanes {...props} width={width} lanes={lanes} name={name} phone={phone} />) : <View style={{ height: 160 }} />}
     <UsageChartValues lead={<UsageChartKey theme={props.theme} items={keyItems} />}
       reading={props.style === 'dial' ? props.labels.caption.dial : props.labels.caption.lanes} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.agentTimeColumn },
-        { label: props.labels.values.spansColumn }, { label: props.labels.atOnce }, { label: props.labels.waiting }], rows }} />
+      hasRows
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.agentTimeColumn },
+        { label: props.labels.values.spansColumn }, { label: props.labels.atOnce }, { label: props.labels.waiting }], rows: [
+        ...lanes.map(lane => [agent(lane.agentId)?.name ?? name(lane.agentId), `${formatHappierDataValue(lane.agentTimeMs)} ms · ${props.labels.duration(lane.agentTimeMs)}`,
+          lane.spans.map(span => props.labels.values.formatSpan(span.fromHour, span.toHour)).join(', '), '',
+          lane.spans.flatMap(span => span.waits.map(([from, to]) => props.labels.values.formatSpan(from, to))).join(', ')]),
+        ...props.model.atOnce.map((count, index) => [props.labels.atOnce, '', props.labels.clock(((index + 0.5) / props.model.atOnce.length) * 24), formatHappierDataValue(count), '']),
+        [props.labels.peakCount(props.model.peak.count), '', props.labels.clock(props.model.peak.atHour), formatHappierDataValue(props.model.peak.count), ''],
+      ] })} />
   </UsageChartColumn>;
 }
 
@@ -257,6 +257,56 @@ function DayDial(props: DayDrawProps) {
     const radius = trackStart + index * (trackWidth + 1.6);
     return lane.spans.map(span => ({ span, d: workingSpans(span).map(([from, to]) => arc(radius, from, to)).join(' ') }));
   });
+  const shapeBounds = { x: offset + center - outer, y: center - outer, width: outer * 2, height: outer * 2 };
+  const hourAt = (x: number, y: number) => ((Math.atan2(y - center, x - (offset + center)) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * 24;
+  const containsShape = (x: number, y: number) => {
+    let inside = false;
+    for (let index = 0, previous = shape.length - 1; index < shape.length; previous = index++) {
+      const [currentX, currentY] = shape[index]!;
+      const [previousX, previousY] = shape[previous]!;
+      if ((currentY > y) !== (previousY > y) && x < (previousX - currentX) * (y - currentY) / (previousY - currentY) + currentX) inside = !inside;
+    }
+    return inside;
+  };
+  const countDatum = (index: number) => ({ keyboard: false,
+    label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock(((index + 0.5) / bins) * 24)}`,
+    value: formatHappierDataValue(model.atOnce[index]!), color: props.paint.accent });
+  const dialHit = (pointerX: number, pointerY: number): ChartPlotHit | undefined => {
+    const peakBounds = { x: offset + peakAt[0] - 4, y: peakAt[1] - 4, width: 8, height: 8 };
+    if (model.peak.count > 0 && chartBoundsContain(peakBounds, pointerX, pointerY)) return { key: 'peak', bounds: peakBounds,
+      datum: { keyboard: false, placement: 'top', label: `${props.label} · ${props.labels.atOnce}`, value: formatHappierDataValue(model.peak.count), subtitle: peakLine, color: props.paint.accent } };
+    const localX = pointerX - offset, localY = pointerY;
+    const distance = Math.hypot(localX - center, localY - center);
+    const hour = hourAt(pointerX, pointerY);
+    for (let laneIndex = props.lanes.length - 1; laneIndex >= 0; laneIndex--) {
+      const lane = props.lanes[laneIndex]!;
+      const radius = trackStart + laneIndex * (trackWidth + 1.6);
+      const bounds = { x: offset + center - radius - trackWidth, y: center - radius - trackWidth, width: (radius + trackWidth) * 2, height: (radius + trackWidth) * 2 };
+      const laneDatum = { keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.duration(lane.agentTimeMs), subtitle: props.labels.agentTime, color: colour(lane.agentId) };
+      for (let spanIndex = lane.spans.length - 1; spanIndex >= 0; spanIndex--) {
+        const span = lane.spans[spanIndex]!;
+        for (let waitIndex = span.waits.length - 1; waitIndex >= 0; waitIndex--) {
+          const [from, to] = span.waits[waitIndex]!;
+          const [waitX, waitY] = at(radius, (from + to) / 2);
+          const waitBounds = { x: offset + waitX - 4, y: waitY - 4, width: 8, height: 8 };
+          if (chartBoundsContain(waitBounds, pointerX, pointerY)) return { key: `wait-${laneIndex}-${spanIndex}-${waitIndex}`, bounds: waitBounds,
+            datum: { keyboard: false, placement: 'top', label: `${props.label} · ${props.name(lane.agentId)} · ${props.labels.waiting}`, value: props.labels.values.formatSpan(from, to) } };
+        }
+        if (Math.abs(distance - radius) <= trackWidth / 2 && workingSpans(span).some(([from, to]) => hour >= from && hour <= to)) return { key: `span-${laneIndex}-${spanIndex}`, bounds,
+          datum: { keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.values.formatSpan(span.fromHour, span.toHour), color: colour(lane.agentId) } };
+      }
+      if (Math.abs(distance - radius) <= trackWidth / 2) return { key: `agent-time-${laneIndex}`, bounds, datum: laneDatum };
+    }
+    for (let index = shape.length - 1; index >= 0; index--) {
+      const [x, y] = shape[index]!;
+      const focusBounds = { x: offset + x - 5, y: y - 5, width: 10, height: 10 };
+      if (chartBoundsContain(focusBounds, pointerX, pointerY)) return { key: `count-${index}`, bounds: focusBounds, datum: { ...countDatum(index), placement: 'top' } };
+    }
+    const bin = Math.floor(hour / 24 * bins);
+    if (shapePath && bin >= 0 && bin < shape.length && distance >= inner && distance <= outer && containsShape(localX, localY))
+      return { key: `count-${bin}`, bounds: shapeBounds, datum: countDatum(bin) };
+    return undefined;
+  };
   return <View style={{ gap: 8 }}>
     {!room ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
       <Svg width={Math.min(width, 360)} height={18}>
@@ -294,36 +344,7 @@ function DayDial(props: DayDrawProps) {
           {model.peak.count > 0 ? <Circle cx={r1(peakAt[0])} cy={r1(peakAt[1])} r={3.2} fill={props.paint.accent} /> : null}
         </G>
       </Svg>
-      {model.atOnce.map((count, index) => {
-        const datum = { keyboard: false, label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock(((index + 0.5) / bins) * 24)}`, value: formatHappierDataValue(count), color: props.paint.accent };
-        const focusBounds = { x: offset + shape[index]![0] - 5, y: shape[index]![1] - 5, width: 10, height: 10 };
-        const from = index / bins * 24, to = (index + 1) / bins * 24;
-        const [x1, y1] = at(outer, from), [x2, y2] = at(outer, to);
-        const [ix1, iy1] = at(inner, from), [ix2, iy2] = at(inner, to);
-        const clip = `M${r1(ix1)},${r1(iy1)}L${r1(x1)},${r1(y1)}A${outer},${outer} 0 ${to - from > 12 ? 1 : 0} 1 ${r1(x2)},${r1(y2)}L${r1(ix2)},${r1(iy2)}A${inner},${inner} 0 ${to - from > 12 ? 1 : 0} 0 ${r1(ix1)},${r1(iy1)}Z`;
-        return <View key={`count-${index}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height: size }}>
-          {shapePath ? <ChartPathMark datum={datum} d={shapePath} transform={`translate(${r1(offset)},0)`} clipPathD={clip} hitMode="fill" strokeWidth={1.1}
-            bounds={{ x: offset + center - outer, y: center - outer, width: outer * 2, height: outer * 2 }} focusBounds={focusBounds} /> : null}
-          <ChartMark datum={{ ...datum, keyboard: false }} bounds={focusBounds} />
-        </View>;
-      })}
-      {props.lanes.map((lane, index) => {
-        const radius = trackStart + index * (trackWidth + 1.6);
-        const [totalX, totalY] = at(radius, lane.spans[0]?.fromHour ?? 0);
-        const bounds = { x: offset + center - radius - trackWidth, y: center - radius - trackWidth, width: (radius + trackWidth) * 2, height: (radius + trackWidth) * 2 };
-        return <View key={`marks-${JSON.stringify(lane.agentId)}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height: size }}>
-          <ChartPathMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.duration(lane.agentTimeMs), subtitle: props.labels.agentTime, color: colour(lane.agentId) }}
-            d={`${arc(radius, 0, 12)} ${arc(radius, 12, 24)}`} transform={`translate(${r1(offset)},0)`} bounds={bounds} strokeWidth={trackWidth} focusBounds={{ x: offset + totalX - 4, y: totalY - 4, width: 8, height: 8 }} />
-          {laneArcs[index]!.map(({ span, d }, spanIndex) => {
-            return <View key={spanIndex} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height: size }}>
-              {d ? <ChartPathMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.values.formatSpan(span.fromHour, span.toHour), color: colour(lane.agentId) }} d={d} transform={`translate(${r1(offset)},0)`} bounds={bounds} strokeWidth={trackWidth}
-                focusBounds={{ x: offset + totalX - 4, y: totalY - 4, width: 8, height: 8 }} /> : null}
-              {span.waits.map(([from, to], waitIndex) => { const [wx, wy] = at(radius, (from + to) / 2); return <ChartMark key={waitIndex} datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)} · ${props.labels.waiting}`, value: props.labels.values.formatSpan(from, to) }} bounds={{ x: offset + wx - 4, y: wy - 4, width: 8, height: 8 }} />; })}
-            </View>;
-          })}
-        </View>;
-      })}
-      {model.peak.count > 0 ? <ChartMark datum={{ keyboard: false, label: `${props.label} · ${props.labels.atOnce}`, value: formatHappierDataValue(model.peak.count), subtitle: peakLine, color: props.paint.accent }} bounds={{ x: offset + peakAt[0] - 4, y: peakAt[1] - 4, width: 8, height: 8 }} /> : null}
+      <ChartPlotHitTarget width={width} height={size} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={dialHit} />
     </ChartDrawing>
   </View>;
 }

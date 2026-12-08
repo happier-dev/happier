@@ -6,8 +6,8 @@ import { BackendTargetRefV2InputSchema, readBackendTargetRefV2 } from '../backen
 import { isGenericSubAgentToolName, readSubAgentToolResultRecord, readSubAgentToolRunId, readSubAgentToolSidechainId } from '../tools/v2/subAgentFamilies.js';
 import type { OpenedUsageSession } from './usageWorkEvidence.js';
 
-const RelationSchema = lazyZodSchema(() => z.enum(['spawn', 'run', 'native', 'review', 'plan', 'report', 'replay', 'handoff']));
-export type UsageCollaborationRelation = z.infer<typeof RelationSchema>;
+export const UsageCollaborationRelationSchema = lazyZodSchema(() => z.enum(['spawn', 'run', 'native', 'review', 'plan', 'report', 'replay', 'handoff']));
+export type UsageCollaborationRelation = z.infer<typeof UsageCollaborationRelationSchema>;
 /** Private, content-free evidence. Null attribution is never filled from current Session metadata. */
 export interface UsageCollaborationFact {
     evidenceId: string;
@@ -26,7 +26,7 @@ const CountSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(
 export const UsageCollaborationSummarySchema = lazyZodSchema(() => z.strictObject({
     coverage: z.literal('partial'),
     edges: z.array(z.strictObject({ sourceAgentId: z.nullable(z.string()), targetAgentId: z.nullable(z.string()),
-        relation: RelationSchema, count: CountSchema })),
+        relation: UsageCollaborationRelationSchema, count: CountSchema })),
     unknownTimestampCount: CountSchema,
     unknownSourceAgentCount: CountSchema,
     unknownTargetAgentCount: CountSchema,

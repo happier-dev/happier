@@ -438,25 +438,13 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
   const model = React.useMemo(() => projectUsageRunLengthModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
-  const excludedTurns = model && joinUsageCaption(
-    model.openCount > 0 ? t('usage.board.charts.runOpenTurns', { count: model.openCount }) : null,
-    model.croppedCount > 0 ? t('usage.board.charts.runCroppedTurns', { count: model.croppedCount }) : null,
-  );
-  if (model?.rows.length === 0 && excludedTurns) return <View style={{ gap: 12 }}>
-    <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={t('usage.board.charts.runEmptyTitle')} reason={excludedTurns} />
-    <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
-  </View>;
-  if (!model || model.rows.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
+  if (!model || (model.rows.length === 0 && model.openCount === 0 && model.croppedCount === 0)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
     ghost={props.slice.howYouWork ? ghost('runs', props.testID, { ticks: [t('usage.board.charts.tickMinute'), t('usage.board.charts.tickTenMinutes'), t('usage.board.charts.tickHour'), t('usage.board.charts.tickFourHours')] }) : undefined} />;
-  const runCoverage = joinUsageCaption(
-    `${formatHappierDataValue(model.sampleCount)} ${t('usage.board.charts.closedTurns')}`,
-    excludedTurns,
-  );
   const geometryCaption = t(galaxy ? 'usage.board.charts.galaxyCaption' : 'usage.board.charts.runCaption');
   return <View style={{ gap: 12 }} testID={`${props.testID}.runLength`}>
     <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t(galaxy ? 'usage.board.charts.inputGalaxy' : 'usage.board.charts.runA11y')}
       style={galaxy ? 'galaxy' : 'runLength'} renderPlanet={host.renderPlanet}
-      labels={usageRunLengthLabels(joinUsageCaption(runCoverage, geometryCaption) || geometryCaption)} />
+      labels={usageRunLengthLabels(geometryCaption)} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

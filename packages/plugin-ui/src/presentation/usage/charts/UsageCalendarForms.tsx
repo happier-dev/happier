@@ -3,7 +3,13 @@ import { View } from 'react-native';
 import { Circle, Ellipse, G, Path, Rect } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
+import {
+  ChartDrawing,
+  ChartPlotHitTarget,
+  findTopChartMark,
+  type ChartMarkBounds,
+  type HappierChartDatum,
+} from '../../data/ChartDatum.js';
 import { formatHappierDataValue } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
@@ -121,8 +127,31 @@ function dayTable(model: UsageCalendarArtModel, labels: UsageCalendarLabels) {
   };
 }
 
-function CalendarDayMark(props: Readonly<{ label: string; day: UsageCalendarArtModel['days'][number]; labels: UsageCalendarLabels; color: string; bounds: Readonly<{ x: number; y: number; width: number; height: number }> }>) {
-  return <ChartMark datum={{ keyboard: false, label: `${props.label} · ${props.labels.day(props.day.date)}`, value: levelName(props.labels, props.day.level), color: props.color }} bounds={props.bounds} />;
+type CalendarHit = Readonly<{
+  key: string;
+  bounds: ChartMarkBounds;
+  datum: HappierChartDatum;
+}>;
+
+function calendarDayHit(props: Readonly<{
+  label: string;
+  day: UsageCalendarArtModel['days'][number];
+  labels: UsageCalendarLabels;
+  color: string;
+  bounds: ChartMarkBounds;
+  placement?: 'top' | 'bottom';
+}>): CalendarHit {
+  return {
+    key: props.day.date,
+    bounds: props.bounds,
+    datum: {
+      keyboard: false,
+      label: `${props.label} · ${props.labels.day(props.day.date)}`,
+      value: levelName(props.labels, props.day.level),
+      color: props.color,
+      placement: props.placement ?? 'top',
+    },
+  };
 }
 
 /** Month labels at each month's first drawn position, never closer than `gap`. */
@@ -143,6 +172,34 @@ function monthTicks(
 
 const sameRun = (a: UsageCalendarRun | null, b: UsageCalendarRun | null) =>
   a !== null && b !== null && a.start === b.start && a.end === b.end;
+
+function ellipseStrokeContains(
+  x: number,
+  y: number,
+  centerX: number,
+  centerY: number,
+  radiusX: number,
+  radiusY: number,
+  strokeWidth: number,
+) {
+  const horizontal = x - centerX;
+  const vertical = y - centerY;
+  let angle = Math.atan2(vertical * radiusX, horizontal * radiusY);
+  for (let index = 0; index < 4; index++) {
+    const sin = Math.sin(angle);
+    const cos = Math.cos(angle);
+    const slope =
+      (radiusX * cos - horizontal) * -radiusX * sin +
+      (radiusY * sin - vertical) * radiusY * cos;
+    const curvature =
+      (radiusX * radiusX - radiusY * radiusY) * (sin * sin - cos * cos) +
+      radiusX * horizontal * cos +
+      radiusY * vertical * sin;
+    if (Math.abs(curvature) < 0.000001) break;
+    angle -= slope / curvature;
+  }
+  return Math.hypot(radiusX * Math.cos(angle) - horizontal, radiusY * Math.sin(angle) - vertical) <= strokeWidth / 2;
+}
 
 /** Streak counts the calendar cannot place, in words; a placed count is drawn on its run instead. */
 function StreakWords(
@@ -251,6 +308,16 @@ export function UsageNinetyPlanets(props: CalendarProps) {
     column: Math.floor((index + offset) / 7),
     row: (index + offset) % 7,
   });
+  const hits = days.map((day, index) => {
+    const { column, row } = place(index);
+    return calendarDayHit({
+      label: props.label,
+      day,
+      labels: props.labels,
+      color: props.paint.accent,
+      bounds: { x: axis + column * cell, y: row * cell, width: cell, height: cell },
+    });
+  });
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -332,7 +399,8 @@ export function UsageNinetyPlanets(props: CalendarProps) {
                 </View>
               );
             })}
-            {days.map((day, index) => { const { column, row } = place(index); return <CalendarDayMark label={props.label} key={`datum-${day.date}`} day={day} labels={props.labels} color={props.paint.accent} bounds={{ x: axis + column * cell, y: row * cell, width: cell, height: cell }} />; })}
+            <ChartPlotHitTarget width={width} height={gridHeight} testID={props.testID ? `${props.testID}.plot` : undefined}
+              hitAt={(x, y) => findTopChartMark(hits, x, y)} />
           </>
         ) : null}
       </ChartDrawing>
@@ -347,7 +415,8 @@ export function UsageNinetyPlanets(props: CalendarProps) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={dayTable(props.model, props.labels)}
+        hasRows={props.model.days.length > 0}
+        table={() => dayTable(props.model, props.labels)}
       />
     </UsageChartColumn>
   );
@@ -367,6 +436,17 @@ export function UsageStreakThread(props: CalendarProps) {
   const x = (index: number) =>
     width === null ? 0 : 8 + (index / Math.max(1, count - 1)) * (width - 16);
   const same = sameRun(streaks.current, streaks.best);
+  const hits = days.map((day, index) => {
+    const left = index === 0 ? x(index) - 3 : (x(index - 1) + x(index)) / 2;
+    const right = index === count - 1 ? x(index) + 3 : (x(index) + x(index + 1)) / 2;
+    return calendarDayHit({
+      label: props.label,
+      day,
+      labels: props.labels,
+      color: props.paint.accent,
+      bounds: { x: left, y: y - 6, width: right - left, height: 12 },
+    });
+  });
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -449,11 +529,8 @@ export function UsageStreakThread(props: CalendarProps) {
               ),
             )}
           </Svg>
-          {days.map((day, index) => {
-            const left = index === 0 ? x(index) - 3 : (x(index - 1) + x(index)) / 2;
-            const right = index === count - 1 ? x(index) + 3 : (x(index) + x(index + 1)) / 2;
-            return <CalendarDayMark label={props.label} key={day.date} day={day} labels={props.labels} color={props.paint.accent} bounds={{ x: left, y: y - 6, width: right - left, height: 12 }} />;
-          })}
+          <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+            hitAt={(x, y) => findTopChartMark(hits, x, y)} />
           </>
         ) : null}
       </ChartDrawing>
@@ -468,7 +545,8 @@ export function UsageStreakThread(props: CalendarProps) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={dayTable(props.model, props.labels)}
+        hasRows={props.model.days.length > 0}
+        table={() => dayTable(props.model, props.labels)}
       />
     </UsageChartColumn>
   );
@@ -491,15 +569,6 @@ export function UsageWeeksSkyline(props: CalendarProps) {
     kind: 'dot',
     color: shade(level),
   });
-  const rows = weeks.map(
-    (week) =>
-      [
-        props.labels.short(week.start),
-        String(
-          week.days.filter((index) => (days[index]!.level ?? 0) > 0).length,
-        ),
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -511,7 +580,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
               const column = width / weeks.length,
                 bar = Math.min(column * 0.64, 30);
               let lastMonth = '';
-              const targets: ReactNode[] = [];
+              const hits: CalendarHit[] = [];
               return (
                 <><Svg width={width} height={height}>
                   <Path
@@ -531,7 +600,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                       );
                     for (const index of active) {
                       top -= brick + 2;
-                      targets.push(<CalendarDayMark label={props.label} key={index} day={days[index]!} labels={props.labels} color={props.paint.accent} bounds={{ x: left, y: top, width: bar, height: brick }} />);
+                      hits.push(calendarDayHit({ label: props.label, day: days[index]!, labels: props.labels, color: props.paint.accent, bounds: { x: left, y: top, width: bar, height: brick } }));
                       marks.push(
                         <Rect
                           key={index}
@@ -548,7 +617,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                       (at) => days[at]!.level === null,
                     )) {
                       top -= brick + 2;
-                      targets.push(<CalendarDayMark label={props.label} key={index} day={days[index]!} labels={props.labels} color={props.paint.accent} bounds={{ x: left, y: top, width: bar, height: brick }} />);
+                      hits.push(calendarDayHit({ label: props.label, day: days[index]!, labels: props.labels, color: props.paint.accent, bounds: { x: left, y: top, width: bar, height: brick } }));
                       marks.push(
                         <Rect
                           key={index}
@@ -583,7 +652,8 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                       </G>
                     );
                   })}
-                </Svg>{targets}</>
+                </Svg><ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+                  hitAt={(x, y) => findTopChartMark(hits, x, y)} /></>
               );
             })()
           : null}
@@ -599,13 +669,22 @@ export function UsageWeeksSkyline(props: CalendarProps) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={weeks.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.weekColumn },
             { label: props.labels.values.activeDaysColumn },
           ],
-          rows,
-        }}
+          rows: weeks.map(
+            (week) =>
+              [
+                props.labels.short(week.start),
+                String(
+                  week.days.filter((index) => (days[index]!.level ?? 0) > 0).length,
+                ),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -651,6 +730,17 @@ export function UsageAroundThePeriod(props: CalendarProps) {
               const [sx, sy] = at(0),
                 [ex, ey] = at(count - 1);
               const size = Math.round(Math.min(56, height * 0.24));
+              const hits = days.map((day, index) => {
+                const [x, y] = at(index);
+                const radius = day.level === null ? 1.8 : day.level ? 1.3 + day.level * 0.8 : 1;
+                return calendarDayHit({
+                  label: props.label,
+                  day,
+                  labels: props.labels,
+                  color: props.paint.accent,
+                  bounds: { x: x - radius, y: y - Math.max(radius, 3), width: radius * 2, height: Math.max(radius * 2, 6) },
+                });
+              });
               return (
                 <>
                   <Svg width={width} height={height}>
@@ -738,7 +828,8 @@ export function UsageAroundThePeriod(props: CalendarProps) {
                       })}
                     </View>
                   ) : null}
-                  {days.map((day, index) => { const [x, y] = at(index); const radius = day.level === null ? 1.8 : day.level ? 1.3 + day.level * 0.8 : 1; return <CalendarDayMark label={props.label} key={day.date} day={day} labels={props.labels} color={props.paint.accent} bounds={{ x: x - radius, y: y - Math.max(radius, 3), width: radius * 2, height: Math.max(radius * 2, 6) }} />; })}
+                  <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+                    hitAt={(x, y) => findTopChartMark(hits, x, y)} />
                 </>
               );
             })()
@@ -755,7 +846,8 @@ export function UsageAroundThePeriod(props: CalendarProps) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={dayTable(props.model, props.labels)}
+        hasRows={props.model.days.length > 0}
+        table={() => dayTable(props.model, props.labels)}
       />
     </UsageChartColumn>
   );
@@ -807,13 +899,24 @@ export function UsageDaysOnSurface(props: CalendarProps<UsageSurfaceLabels>) {
               meridians,
             })}
             </View>
-            {days.map((day, index) => {
+            {(() => {
               const band = radius * 2 / count;
-              const x = height / 2 - radius + (index + 0.5) * band;
-              return <ChartPathMark key={day.date} datum={{ keyboard: false, label: `${props.label} · ${props.labels.day(day.date)}`, value: levelName(props.labels, day.level), color: props.paint.accent }}
-                d={`M${height / 2 - radius},${height / 2}a${radius},${radius} 0 1 0 ${radius * 2},0a${radius},${radius} 0 1 0 ${-radius * 2},0`} hitMode="fill" strokeWidth={0}
-                bounds={{ x: x - band / 2, y: height / 2 - radius, width: band, height: radius * 2 }} focusBounds={{ x: x - band / 2, y: height / 2 - 4, width: band, height: 8 }} />;
-            })}
+              const hits = days.map((day, index) => calendarDayHit({
+                label: props.label,
+                day,
+                labels: props.labels,
+                color: props.paint.accent,
+                placement: 'bottom',
+                bounds: { x: height / 2 - radius + index * band, y: height / 2 - radius, width: band, height: radius * 2 },
+              }));
+              return <ChartPlotHitTarget width={height} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+                hitAt={(x, y) => {
+                  const horizontal = x - height / 2;
+                  const vertical = y - height / 2;
+                  if (horizontal * horizontal + vertical * vertical > radius * radius) return undefined;
+                  return hits[Math.floor((x - (height / 2 - radius)) / band)];
+                }} />;
+            })()}
           </View>
         ) : null}
         {small || !props.renderPlanet ? (
@@ -853,7 +956,8 @@ export function UsageDaysOnSurface(props: CalendarProps<UsageSurfaceLabels>) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={dayTable(props.model, props.labels)}
+        hasRows={props.model.days.length > 0}
+        table={() => dayTable(props.model, props.labels)}
       />
     </UsageChartColumn>
   );
@@ -876,13 +980,6 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
   );
   const height = width !== null && width < 420 ? 200 : 250;
   const longest = Math.max(1, ...runs.map((run) => run.days));
-  const rows = runs.map(
-    (run) =>
-      [
-        `${props.labels.short(props.model.days[run.start]!.date)} – ${props.labels.short(props.model.days[run.end]!.date)}`,
-        String(run.days),
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -928,6 +1025,17 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                 ));
               const best = rings.find((ring) => ring.best);
               const size = Math.ceil(radius * 2.6);
+              const hits = rings.map((ring) => ({
+                key: `run-${ring.run.start}`,
+                bounds: { x: cx - ring.rx - ring.weight, y: cy - ring.ry - ring.weight, width: 2 * (ring.rx + ring.weight), height: 2 * (ring.ry + ring.weight) },
+                datum: {
+                  keyboard: false,
+                  label: `${props.label} · ${props.labels.day(props.model.days[ring.run.start]!.date)} – ${props.labels.day(props.model.days[ring.run.end]!.date)}`,
+                  value: formatHappierDataValue(ring.run.days),
+                  subtitle: props.labels.values.activeDaysColumn,
+                  color: ring.stroke,
+                },
+              } satisfies CalendarHit));
               return (
                 <>
                   <Svg
@@ -986,9 +1094,14 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                         )
                       : null}
                   </Svg>
-                  {rings.map(ring => <ChartPathMark key={ring.run.start} datum={{ keyboard: false, label: `${props.label} · ${props.labels.day(props.model.days[ring.run.start]!.date)} – ${props.labels.day(props.model.days[ring.run.end]!.date)}`, value: formatHappierDataValue(ring.run.days), subtitle: props.labels.values.activeDaysColumn, color: ring.stroke }}
-                    d={`M${r1(cx - ring.rx)},${r1(cy)}A${r1(ring.rx)},${r1(ring.ry)} 0 0 1 ${r1(cx + ring.rx)},${r1(cy)}A${r1(ring.rx)},${r1(ring.ry)} 0 0 1 ${r1(cx - ring.rx)},${r1(cy)}`}
-                    strokeWidth={ring.weight} bounds={{ x: cx - ring.rx - ring.weight, y: cy - ring.ry - ring.weight, width: 2 * (ring.rx + ring.weight), height: 2 * (ring.ry + ring.weight) }} focusBounds={{ x: cx + ring.rx - 4, y: cy - 4, width: 8, height: 8 }} />)}
+                  <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+                    hitAt={(x, y) => {
+                      for (let index = rings.length - 1; index >= 0; index--) {
+                        const ring = rings[index]!;
+                        if (ellipseStrokeContains(x, y, cx, cy, ring.rx, ring.ry, ring.weight)) return hits[index];
+                      }
+                      return undefined;
+                    }} />
                 </>
               );
             })()
@@ -1010,13 +1123,20 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={runs.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.dateColumn },
             { label: props.labels.values.activeDaysColumn },
           ],
-          rows,
-        }}
+          rows: runs.map(
+            (run) =>
+              [
+                `${props.labels.short(props.model.days[run.start]!.date)} – ${props.labels.short(props.model.days[run.end]!.date)}`,
+                String(run.days),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );

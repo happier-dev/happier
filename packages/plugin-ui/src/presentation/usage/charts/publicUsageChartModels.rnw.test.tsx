@@ -187,7 +187,7 @@ describe('public Usage chart producer', () => {
       expect(values).not.toContain('tokens');
     } finally { await fixture.dispose(); }
   });
-  it('keeps an anonymous full-year calendar keyboard-accessible in its narrow chart viewport', async () => {
+  it('keeps an anonymous full-year calendar keyboard-accessible through one target in its narrow chart viewport', async () => {
     const start = Date.UTC(2025, 11, 8);
     const snapshot = projectPublicProfileSnapshot({ ...base,
       period: { startMs: start, endMs: start + 364 * 86_400_000, timeZoneOffsetMinutes: 0 },
@@ -215,15 +215,18 @@ describe('public Usage chart producer', () => {
       handlers: { executeAction: async () => null } });
     try {
       const calendar = document.querySelector<HTMLElement>('[data-testid="public-year.calendar"]')!;
-      const first = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar-cell-2025-12-08"]')!;
-      const lastMonday = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar-cell-2026-11-30"]')!;
+      const plot = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar.plot"]')!;
+      const target = plot.querySelector<HTMLElement>('[role="button"]')!;
       const viewports = [...calendar.querySelectorAll('div')].filter(node => getComputedStyle(node).overflowX === 'auto' || getComputedStyle(node).overflowX === 'scroll');
-      expect(viewports.some(viewport => viewport.contains(first) && viewport.contains(lastMonday))).toBe(true);
-      act(() => first.focus());
-      act(() => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
-      expect(document.activeElement).toBe(lastMonday);
-      act(() => lastMonday.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
-      expect(document.activeElement).toBe(first);
+      expect(viewports.some(viewport => viewport.contains(plot))).toBe(true);
+      expect(plot.querySelectorAll('[role="button"]')).toHaveLength(1);
+      act(() => target.focus());
+      act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+      expect(document.activeElement).toBe(target);
+      expect(target.getAttribute('data-testid')).toBe('public-year.calendar-cell-2026-11-30');
+      act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+      expect(document.activeElement).toBe(target);
+      expect(target.getAttribute('data-testid')).toBe('public-year.calendar-cell-2025-12-08');
     } finally { await fixture.dispose(); }
   });
 

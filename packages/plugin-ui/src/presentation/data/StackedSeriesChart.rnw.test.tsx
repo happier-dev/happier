@@ -11,6 +11,7 @@ import { BurnUpChart, StackedSeriesChart } from '@happier-dev/plugin-ui/presenta
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 import { HappierDataChart } from './Chart.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
+import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { ChartInteractionProvider } from './ChartDatum.js';
 
 // RNW selects its instant AnimatedMock in NODE_ENV=test. Exercise its actual JS animation driver.
@@ -1279,10 +1280,14 @@ describe('the value scale beside the plot', () => {
   it('keeps its labels on their gridlines, one step apart for one step of value', () => {
     const series = [{ id: 'cost', label: 'Cost', points: [{ id: 'a', x: 0, y: 0.4 }, { id: 'b', x: 1, y: 4.6 }] }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost over time" width={326} viewportHeight={90}
-      size="tile" variant="line" series={series} showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} testID="cost" />);
+      size="tile" variant="line" series={series} showGrid showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} testID="cost" />);
     try {
-      const tops = [0, 1, 2].map((index) => parseFloat(find(mount.container, `cost-scale-${index}`).style.top));
-      expect(Math.abs((tops[0]! - tops[1]!) - (tops[1]! - tops[2]!))).toBeLessThanOrEqual(1);
+      const labels = [0, 1, 2].map(index => find(mount.container, `cost-scale-${index}`));
+      const lineHeight = resolveHappierTypeRoleStyle('micro', theme, null).lineHeight ?? theme.typography.caption.lineHeight;
+      const centers = labels.map(label => parseFloat(label.style.top) + lineHeight / 2);
+      const grid = [...mount.container.querySelectorAll<HTMLElement>('div')].filter(node => node.style.borderTopWidth === '1px');
+      expect(grid.map(line => parseFloat(line.style.top))).toEqual(centers.map(center => expect.closeTo(center, 3)));
+      expect(Math.abs((centers[0]! - centers[1]!) - (centers[1]! - centers[2]!))).toBeLessThanOrEqual(1);
     } finally { mount.unmount(); }
   });
 });
@@ -1384,4 +1389,50 @@ describe('labelled points inside a line chart', () => {
       expect(parseFloat(label.style.left) + parseFloat(label.style.width)).toBeLessThanOrEqual(dotX + 0.5);
     } finally { mount.unmount(); }
   });
+});
+
+
+it('rings the actual first measured point and gives a focused missing point the control focus treatment', () => {
+  const series = [{ id: 'used', label: 'Used', points: [{ id: 'a', x: 0, y: 10 },
+    { id: 'missing', x: 1, y: null }, { id: 'b', x: 2, y: 20 }] }];
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Usage" width={300} viewportHeight={64}
+    variant="line" size="full" series={series} testID="endpoint" />);
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    act(() => find(mount.container, 'endpoint-bucket-a').focus());
+    const ring = mount.container.querySelector('[data-testid="endpoint-focus-ring"] circle');
+    expect(ring).not.toBeNull();
+    expect(Number(ring!.getAttribute('cx'))).toBe(0);
+    const missing = find(mount.container, 'endpoint-bucket-missing');
+    act(() => missing.focus());
+    expect(mount.container.querySelector('[data-testid="endpoint-focus-ring"]')).toBeNull();
+    expect(missing.style.outlineStyle).not.toBe('none');
+  } finally { mount.unmount(); }
+});
+
+it('moves the measured focus ring when one dense history control navigates', () => {
+  const points = Array.from({ length: 60 }, (_, x) => ({ id: String(x), x, y: x }));
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="History" width={40} viewportHeight={64}
+    variant="line" size="full" series={[{ id: 'used', label: 'Used', points }]} testID="dense-focus" />);
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    const control = find(mount.container, 'dense-focus-history-control');
+    act(() => control.focus());
+    const center = () => mount.container.querySelector('[data-testid="dense-focus-focus-ring"] circle')?.getAttribute('cx');
+    expect(center()).toBe('0');
+    act(() => control.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+    expect(center()).toBe('40');
+    expect(document.activeElement).toBe(control);
+  } finally { mount.unmount(); }
+});
+
+it('uses the caller coordinate heading in the opened exact table', () => {
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" width={300} viewportHeight={64}
+    variant="bar" size="full" valuesCoordinateLabel="Day" series={[{ id: 'daily', label: 'Tokens',
+      points: [{ id: 'a', x: 'Dec 7', y: 13 }] }]} testID="daily-heading" />);
+  try {
+    act(() => find(mount.container, 'daily-heading-values-toggle').click());
+    const headings = [...mount.container.querySelectorAll('[role="columnheader"], th')].map(node => node.textContent);
+    expect(headings).toEqual(['Day', 'Tokens']);
+  } finally { mount.unmount(); }
 });

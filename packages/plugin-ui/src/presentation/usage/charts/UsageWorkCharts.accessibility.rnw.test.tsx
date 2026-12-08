@@ -189,3 +189,18 @@ it('places every Run length median where it is: short turns spread along the axi
     expect(drawn).not.toContain('4 h');
   } finally { chart.unmount(); }
 });
+
+it.each([{ openCount: 2, croppedCount: 3 }, { openCount: null, croppedCount: null }])(
+  'shows only admitted exclusion counts when there are no durations (%j)', counts => {
+    const chart = mountThroughReactNativeWeb(<UsageRunLength {...common} label="Run length"
+      model={{ rows: [], ...counts }} labels={{ duration: String, unknownAgent: 'Unknown', detail: String,
+        ticks: { minute: '1m', tenMinutes: '10m', hour: '1h', fourHours: '4h' }, caption: 'Closed turns',
+        coverage: { closed: count => `Closed: ${count}`, open: count => `Open: ${count}`, cropped: count => `Cropped: ${count}` },
+        values: { show: 'Values', hide: 'Hide', agentColumn: 'Agent', medianColumn: 'Median',
+          p90Column: 'p90', samplesColumn: 'Samples', formatCount: String } }} />);
+    try {
+      expect(chart.container.textContent).toBe(counts.openCount === null ? '' : 'Open: 2 · Cropped: 3');
+      expect(chart.container.querySelector('svg,[role="button"]')).toBeNull();
+    } finally { chart.unmount(); }
+  },
+);

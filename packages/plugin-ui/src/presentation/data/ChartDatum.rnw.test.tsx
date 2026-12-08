@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
-import { ChartInteractionProvider, ChartPathMark, type HappierChartDatumRenderer } from './ChartDatum.js';
+import { ChartInteractionProvider, ChartPathMark, ChartPlotHitTarget, type HappierChartDatumRenderer } from './ChartDatum.js';
 import { IntervalTimeline } from './IntervalTimeline.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { HappierUiPlatformProvider } from '../../environment/context.js';
@@ -9,6 +9,54 @@ import { HappierUiPlatformProvider } from '../../environment/context.js';
 const renderDatum: HappierChartDatumRenderer = (_datum, visual, _testID, renderTrigger) => renderTrigger?.({
   describedBy: 'datum-tooltip', onHoverChange: () => {}, onFocusChange: () => {}, onPress: () => {},
 }) ?? visual;
+
+it('keeps focus on one plot control as the keyboard moves between readings and activates the current point', () => {
+  const selected: string[] = [];
+  const hits = ['North', 'South'].map((key, index) => ({ key, datum: { label: key, value: '12 mm' },
+    bounds: { x: index * 10, y: 0, width: 10, height: 10 } }));
+  function Plot() {
+    const [index, setIndex] = useState(0);
+    return <ChartPlotHitTarget width={20} height={10} hitAt={x => hits[Math.floor(x / 10)]} testID="plot"
+      onSelect={key => selected.push(key)}
+      keyboard={{ hit: hits[index]!, move: key => {
+        if (key !== 'ArrowRight') return false;
+        setIndex(1);
+        return true;
+      } }} />;
+  }
+  const view = mountThroughReactNativeWeb(<Plot />);
+  try {
+    const control = view.container.querySelector<HTMLElement>('[role="button"]')!;
+    expect(control?.getAttribute('aria-label')).toBe('North: 12 mm');
+    act(() => control.focus());
+    act(() => control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
+    expect(view.container.querySelectorAll('[role="button"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(control);
+    expect(control.getAttribute('aria-label')).toBe('South: 12 mm');
+    for (const key of ['Enter', ' ']) {
+      act(() => control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key })));
+      act(() => control.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key })));
+    }
+    expect(selected).toEqual(['North', 'South', 'South']);
+  } finally { view.unmount(); }
+});
+
+it('reveals the current plot reading on an accessibility click without prior DOM focus', () => {
+  const activated: string[] = [];
+  const hit = { key: 'north', datum: { label: 'North', value: '12 mm' }, bounds: { x: 0, y: 0, width: 10, height: 10 } };
+  const renderReading: HappierChartDatumRenderer = (datum, _visual, _testID, trigger) => trigger?.({
+    onHoverChange: () => {}, onFocusChange: () => {}, onPress: () => activated.push(datum.value),
+  });
+  const view = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderReading}>
+    <ChartPlotHitTarget width={10} height={10} hitAt={() => hit} keyboard={{ hit, move: () => false }} />
+  </ChartInteractionProvider>);
+  try {
+    const control = view.container.querySelector<HTMLElement>('[role="button"]')!;
+    expect(document.activeElement).not.toBe(control);
+    act(() => control.click());
+    expect(activated).toEqual(['12 mm']);
+  } finally { view.unmount(); }
+});
 
 it('hides repeated SVG marks from assistive technology while retaining the selected series path and tooltip association', () => {
   const view = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderDatum}>

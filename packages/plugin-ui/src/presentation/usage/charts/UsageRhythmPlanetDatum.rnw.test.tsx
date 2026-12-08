@@ -61,13 +61,11 @@ describe('Rhythm and planet chart datum targets', () => {
   it.each(['lanes', 'dial'] as const)('discloses %s concurrency, exact agent time, witnessed spans and waits', style => {
     const mount = datums(<UsageDayInAgents {...base} style={style} agents={agents} labels={dayLabels} model={{ date: '2026-09-01', lanes: [{ agentId: 'codex', agentTimeMs: 1234, spans: [{ fromHour: 2, toHour: 4, waits: [[3, 3.5]] }] }], atOnce: [0, 3], peak: { count: 3, atHour: 18, byAgent: [{ agentId: 'codex', count: 3 }] }, waitCount: 1 }} />);
     try {
-      if (style === 'lanes') {
-        expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
-        expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
-      }
-      const entries = style === 'dial' ? mount.values() : [
-        [350, 45], [430, 87], [108, 87], [119, 87],
-      ].flatMap(([x, y]) => {
+      expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+      expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
+      const points = style === 'dial' ? [[281, 130], [350, 26.4], [416, 50.3], [428, 61.5]]
+        : [[350, 45], [430, 87], [108, 87], [119, 87]];
+      const entries = points.flatMap(([x, y]) => {
         pointAt(mount.container, x!, y!);
         return mount.values();
       });
@@ -99,7 +97,12 @@ describe('Rhythm and planet chart datum targets', () => {
       const hours = [encoding === 'amount' ? 1234.56789 : 4, null, 0];
       const mount = datums(style === 'week' ? <UsageWeekTide {...base} labels={labels} model={{ encoding, grid: [hours] }} /> : <UsageDaylight {...base} labels={labels} model={{ encoding, hours, night: null }} />);
       try {
-        expect(mount.values().map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1235 tokens' : 'Busiest', values.unknownLabel, encoding === 'amount' ? '0 tokens' : 'No activity']));
+        const points = style === 'week' ? [[34, 36], [53, 49], [72, 49]] : [[10, 30], [30, 30], [50, 30]];
+        const readings = points.flatMap(([x, y]) => {
+          pointAt(mount.container, x!, y!);
+          return mount.values().map(entry => entry.value);
+        });
+        expect(readings).toEqual(expect.arrayContaining([encoding === 'amount' ? '1235 tokens' : 'Busiest', values.unknownLabel, encoding === 'amount' ? '0 tokens' : 'No activity']));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         expect(mount.container.textContent).toContain(values.unknownLabel);
         expect(mount.container.textContent).not.toContain('—');
@@ -115,6 +118,7 @@ describe('Rhythm and planet chart datum targets', () => {
       clock: String, peak, values: { ...values, weekdayColumn: 'Day', formatValue: labelMoney, levelNames: levels } }}
       model={model} />);
     try {
+      pointAt(mount.container, 34, 36);
       expect(mount.values()).toContainEqual(expect.objectContaining({ value: '$2.00', subtitle: undefined }));
       expect(mount.container.textContent).toContain('Peak $1.50');
       expect(mount.container.textContent).not.toContain('Peak $2.00');
@@ -196,6 +200,7 @@ describe('Rhythm and planet chart datum targets', () => {
       values: { ...values, hourColumn: 'Hour', valueColumn: 'Cost', formatValue: amount => `$${amount.toFixed(2)}`, levelNames: levels } }}
       model={model} />);
     try {
+      pointAt(mount.container, 10, 30);
       expect(mount.values()).toContainEqual(expect.objectContaining({ value: '$2.00', subtitle: undefined }));
       // The busiest hour is read with the values, not as a caption at rest (82E).
       expect(mount.container.textContent).not.toContain('Peak hour');
@@ -230,6 +235,7 @@ describe('Rhythm and planet chart datum targets', () => {
     for (const share of [0.123456789, null]) {
       const mount = datums(<UsageDaylight {...base} labels={{ clock: String, night: () => 'Night window', caption: () => '', values: { ...values, hourColumn: 'Hour', valueColumn: 'Tokens', formatValue: formatted, levelNames: levels } }} model={{ encoding: 'amount', hours: [10], night: { fromHour: 23, toHour: 7, share } }} />);
       try {
+        pointAt(mount.container, 70, 15);
         expect(mount.values()).toContainEqual(expect.objectContaining({ label: 'Activity · Night window', value: share === null ? values.unknownLabel : '12.35%' }));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         expect(mount.container.querySelector('[role="table"]')!.textContent).toContain(share === null ? 'Night window' : '12.35%');
@@ -241,7 +247,20 @@ describe('Rhythm and planet chart datum targets', () => {
     const bodies = { planets: <UsageNinetyPlanets {...props} />, thread: <UsageStreakThread {...props} />, skyline: <UsageWeeksSkyline {...props} />, orbit: <UsageAroundThePeriod {...props} />, surface: <UsageDaysOnSurface {...props} />, rings: <UsageRingedByStreaks {...props} /> };
     const mount = datums(bodies[style]);
     try {
-      const entries = mount.values();
+      const points = {
+        planets: [[33, 105], [33, 135], [33, 165]],
+        thread: [[240, 44], [356, 44], [472, 44]],
+        skyline: [[240, 85]],
+        orbit: [[321, 45], [451, 136], [305, 221]],
+        surface: [[115, 115], [155, 115], [196, 115]],
+        rings: [[240, 61]],
+      } as const;
+      expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+      expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
+      const entries = points[style].flatMap(point => {
+        pointAt(mount.container, point[0], point[1]);
+        return mount.values();
+      });
       expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ value: style === 'rings' ? '3' : 'Busiest' })]));
       if (!['rings', 'skyline'].includes(style)) expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining(['Not recorded', 'No activity']));
       expect(mount.container.querySelector('svg button')).toBeNull();
@@ -259,7 +278,19 @@ describe('Rhythm and planet chart datum targets', () => {
   });
   it('discloses machine counts and exact shares, project destinations and weekly atmosphere peaks', () => {
     const mount = datums(<><UsageMachines {...base} model={{ kinds: [{ kind: 'laptop', count: 2, agentTimeShare: 0.123456789, coverage: { status: 'partial', method: 'runtime' } }], coverage: { status: 'partial', method: 'runtime' } }} labels={{ kind: kind => kind, percent: value => `${Math.round(value * 100)}%`, unavailable: 'Unavailable', empty: 'Empty', values: { ...values, kindColumn: 'Kind', countColumn: 'Count', shareColumn: 'Share' } }} /><UsageProjects {...base} model={{ links: [{ label: 'Garden', url: 'https://example.com/garden' }] }} labels={{ empty: 'Empty' }} /><UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }, { startMs: 2, endMs: 3, peak: 0, coverage: { status: 'unknown', method: 'unknown' } }] }} labels={{ week: start => `Week ${start}`, peak: (count, partial) => `${count} at once${partial ? ' · Partial' : ''}`, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /></>);
-    try { expect(mount.values()).toEqual(expect.arrayContaining([expect.objectContaining({ value: '12.35%' }), expect.objectContaining({ label: 'Activity · Garden', value: 'https://example.com/garden' }), expect.objectContaining({ label: 'Activity · Week 1', value: '3 at once · Partial' }), expect.objectContaining({ label: 'Activity · Week 2', value: 'Not recorded' })])); expect(mount.container.querySelector('a[href="https://example.com/garden"]')).not.toBeNull(); act(() => { for (const toggle of mount.container.querySelectorAll<HTMLButtonElement>('[aria-expanded="false"]')) toggle.click(); }); expect([...mount.container.querySelectorAll('[role="table"]')].map(table => table.textContent).join(' ')).toContain('12.35%'); } finally { mount.unmount(); }
+    try {
+      pointAt(mount.container, 262.3, 208.2);
+      expect(mount.values()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ value: '12.35%' }),
+        expect.objectContaining({ label: 'Activity · Garden', value: 'https://example.com/garden' }),
+        expect.objectContaining({ label: 'Activity · Week 1', value: '3 at once · Partial' }),
+      ]));
+      pointAt(mount.container, 169, 140);
+      expect(mount.values()).toContainEqual(expect.objectContaining({ label: 'Activity · Week 2', value: 'Not recorded' }));
+      expect(mount.container.querySelector('a[href="https://example.com/garden"]')).not.toBeNull();
+      act(() => { for (const toggle of mount.container.querySelectorAll<HTMLButtonElement>('[aria-expanded="false"]')) toggle.click(); });
+      expect([...mount.container.querySelectorAll('[role="table"]')].map(table => table.textContent).join(' ')).toContain('12.35%');
+    } finally { mount.unmount(); }
   });
   it('picks and anchors a Sky value when the drawing scales down within its host', () => {
     const mount = datums(<UsageSkyOfDays {...base} labels={skyLabels} agents={agents} model={{ encoding: 'ordinal', colourBy: 'intensity', days: [{ date: '2026-09-01', state: 'active', level: 4 }] }} />);
@@ -278,31 +309,29 @@ describe('Rhythm and planet chart datum targets', () => {
     } finally { mount.unmount(); }
   });
   it.each([
-    { name: 'streak ring', value: '3', body: <UsageRingedByStreaks {...base} model={calendar} labels={{ ...calendarLabels, noRuns: 'No runs' }} /> },
-    { name: 'dial concurrency sector', value: '3', body: <UsageDayInAgents {...base} agents={agents} labels={dayLabels} style="dial" model={{ date: '2026-09-01', lanes: [], atOnce: [0, 3, 1, 4], peak: { count: 4, atHour: 21, byAgent: [] }, waitCount: 0 }} /> },
-    { name: 'weekday ridge', value: '1235 tokens', body: <UsageWeekTide {...base} model={{ encoding: 'amount', grid: [[1234.56789, 0, 100]] }} labels={{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, peak: String, values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } }} /> },
-    { name: 'surface meridian', value: 'Busiest', body: <UsageDaysOnSurface {...base} model={calendar} labels={{ ...calendarLabels, lit: String }} renderPlanet={() => null} /> },
-    { name: 'weekly atmosphere', value: '3', body: <UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }] }} labels={{ week: String, peak: String, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /> },
-  ])('keeps the full $name pointer geometry and offers one exact-values keyboard path', ({ body, value, name }) => {
+    { name: 'streak ring', value: '3', point: [240, 61], body: <UsageRingedByStreaks {...base} model={calendar} labels={{ ...calendarLabels, noRuns: 'No runs' }} /> },
+    { name: 'dial concurrency sector', value: '3', point: [395, 175], body: <UsageDayInAgents {...base} agents={agents} labels={dayLabels} style="dial" model={{ date: '2026-09-01', lanes: [], atOnce: [0, 3, 1, 4], peak: { count: 4, atHour: 21, byAgent: [] }, waitCount: 0 }} /> },
+    { name: 'weekday ridge', value: '1235 tokens', point: [34, 36], body: <UsageWeekTide {...base} model={{ encoding: 'amount', grid: [[1234.56789, 0, 100]] }} labels={{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, peak: String, values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } }} /> },
+    { name: 'surface meridian', value: 'Busiest', point: [115, 115], body: <UsageDaysOnSurface {...base} model={calendar} labels={{ ...calendarLabels, lit: String }} renderPlanet={() => null} /> },
+    { name: 'weekly atmosphere', value: '3', point: [197.6, 82.1], body: <UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }] }} labels={{ week: String, peak: String, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /> },
+  ])('keeps the full $name pointer geometry and offers one exact-values keyboard path', ({ body, value, point }) => {
     const selected: string[] = [];
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, trigger) => trigger ? trigger({ onHoverChange: hovered => { if (hovered) selected.push(datum.value); }, onFocusChange: focused => { if (focused) selected.push(datum.value); }, onPress: () => { selected.push(datum.value); } }) : visual}>
       {body}
     </ChartInteractionProvider>);
     try {
-      const path = [...mount.container.querySelectorAll<SVGPathElement>('path[role="button"]')].find(node => node.getAttribute('aria-label')?.endsWith(`: ${value}`));
-      expect(path).toBeDefined();
       expect(mount.container.querySelector('svg button')).toBeNull();
-      const focusablePaths = mount.container.querySelectorAll('path[role="button"][tabindex="0"]');
-      // The values table owns keyboard access; curves retain pointer geometry.
-      expect(focusablePaths).toHaveLength(0);
-      expect(path!.getAttribute('aria-hidden')).toBe('true');
       const toggles = mount.container.querySelectorAll<HTMLButtonElement>('[aria-expanded="false"]');
       expect(toggles).toHaveLength(1);
       act(() => toggles[0]!.click());
       expect(mount.container.querySelector('[role="table"] [role="row"]')).not.toBeNull();
-      if (name === 'dial concurrency sector') expect(path!.getAttribute('clip-path')).toMatch(/^url\(#chart-datum-/u);
-      if (name === 'dial concurrency sector' || name === 'weekday ridge') expect([...mount.container.querySelectorAll('path')].some(node => node !== path && node.getAttribute('d') === path!.getAttribute('d'))).toBe(true);
-      act(() => { path!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); path!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      const plot = mount.container.querySelector('[data-testid="chart.plot"]')!;
+      const target = plot.firstElementChild!;
+      expect(target.getAttribute('aria-hidden')).toBe('true');
+      expect(target.getAttribute('tabindex')).toBe('-1');
+      const [x, y] = point;
+      pointAt(mount.container, x!, y!);
+      act(() => target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y, detail: 1 })));
       expect(selected).toEqual([value, value]);
     } finally { mount.unmount(); }
   });

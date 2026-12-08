@@ -36,29 +36,20 @@ export function UsageRhythmChart(props: UsageRhythmChartProps) {
   const grids = [props.calendar, matrix ? props.punch : undefined].filter((grid): grid is NonNullable<typeof grid> => grid !== undefined);
   const hours = !matrix || !props.punch ? props.hours : undefined;
   const unknown = formatHappierDataValue(null, undefined, props.values.unknownLabel);
-  const rows = [
-    ...grids.flatMap(grid => grid.cells.map(cell => [`${grid.label} · ${cell.label}`,
-      cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value))])),
-    ...(hours?.series ?? []).flatMap(series => series.points.map(point => [`${hours!.label} · ${point.label ?? point.x} · ${series.label}`,
-      point.y === null ? hours!.unknownLabel ?? unknown : hours!.valueFormatter?.(point.y) ?? formatHappierDataValue(point.y)])),
-  ];
-  const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
-    const label = `${props.label} · ${cell.label}`;
-    const value = cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value));
-    return <ChartDatum datum={{ label, value }} renderTrigger={interactive
-      ? interaction => renderControl({ interaction, accessibilityLabel: `${label}: ${value}` }) : undefined}>{visual}</ChartDatum>;
-  };
-  const renderGridCell = interactive || staticMarkup ? renderCell : undefined;
+  const gridDatum: NonNullable<HeatmapProps['datumOfCell']> = cell => ({
+    label: `${props.label} · ${cell.label}`,
+    value: cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value)),
+  });
   return <View style={{ gap: props.spacing.body, minWidth: 0 }} testID={`${props.testID}.rhythm`}
     {...(props.width === undefined ? { onLayout } : {})}>
     <View style={[{ gap: props.spacing.blocks }, sideBySide ? { flexDirection: 'row', alignItems: 'flex-start' } : null]}>
       {props.calendar ? <View style={blockStyle}>
         {props.headings.calendar}
-        <Heatmap showReadout={false} renderCell={renderGridCell} {...props.calendar} testID={`${props.testID}.calendar`} theme={props.theme} />
+        <Heatmap showReadout={false} datumOfCell={gridDatum} renderCell={staticMarkup ? (_cell, visual) => visual : undefined} {...props.calendar} testID={`${props.testID}.calendar`} theme={props.theme} />
       </View> : null}
       {props.punch || props.hours ? <View style={blockStyle}>
         {matrix ? props.headings.weekdayHour : props.headings.byHour}
-        {matrix && props.punch ? <DotGrid showReadout={false} renderCell={renderGridCell} {...props.punch} testID={`${props.testID}.punchcard`} theme={props.theme} />
+        {matrix && props.punch ? <DotGrid showReadout={false} datumOfCell={gridDatum} renderCell={staticMarkup ? (_cell, visual) => visual : undefined} {...props.punch} testID={`${props.testID}.punchcard`} theme={props.theme} />
           : props.hours ? <StackedSeriesChart renderBucket={(bucket, visual, _select, renderControl) => {
             const value = describeHappierSeriesBucket(bucket, unknown, { formatValue: props.hours?.valueFormatter });
             return <ChartDatum datum={{ label: props.label, value }} renderTrigger={interactive
@@ -68,7 +59,13 @@ export function UsageRhythmChart(props: UsageRhythmChartProps) {
       </View> : null}
     </View>
     <UsageChartValues theme={props.theme} label={props.label} labels={props.values} testID={props.testID}
-      table={{ columns: [{ label: props.label }, { label: props.values.valueColumn }], rows }} />
+      hasRows={grids.some((grid) => grid.cells.length > 0) || (hours?.series ?? []).some((series) => series.points.length > 0)}
+      table={() => ({ columns: [{ label: props.label }, { label: props.values.valueColumn }], rows: [
+        ...grids.flatMap(grid => grid.cells.map(cell => [`${grid.label} · ${cell.label}`,
+          cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value))])),
+        ...(hours?.series ?? []).flatMap(series => series.points.map(point => [`${hours!.label} · ${point.label ?? point.x} · ${series.label}`,
+          point.y === null ? hours!.unknownLabel ?? unknown : hours!.valueFormatter?.(point.y) ?? formatHappierDataValue(point.y)])),
+      ] })} />
     {props.footer}
   </View>;
 }

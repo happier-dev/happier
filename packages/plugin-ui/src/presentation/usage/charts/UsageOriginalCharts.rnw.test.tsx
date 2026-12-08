@@ -8,6 +8,7 @@ import { ChartInteractionProvider } from '../../data/ChartDatum.js';
 import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { UsageDailyChart } from './UsageDailyChart.js';
 import { UsageRhythmChart, type UsageRhythmChartProps } from './UsageRhythmChart.js';
+import { UsageChartStaticMarkup } from './chartKit.js';
 
 const levels = ['No activity', 'Quiet', 'Steady', 'Busy', 'Busiest'];
 const cells = [
@@ -25,15 +26,41 @@ const rhythm: UsageRhythmChartProps = {
 };
 
 describe('Original shared Usage forms', () => {
-  it.each([[430, 'punchcard'], [320, 'hours']])('moves through exact rhythm values with a single tab stop at width %s (%s)', (width, chart) => {
+  it('moves through exact punch-card values with one plot target', () => {
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, renderTrigger) =>
       renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })
       ?? <button tabIndex={datum.keyboard === false ? -1 : 0} aria-label={`${datum.label}: ${datum.value}`}>{visual}</button>}>
-      <UsageRhythmChart {...rhythm} calendar={undefined} width={width} />
+      <UsageRhythmChart {...rhythm} calendar={undefined} width={430} />
     </ChartInteractionProvider>);
     try {
-      const buttons = mount.container.querySelector(`[data-testid="rhythm.${chart}"]`)!
+      const buttons = mount.container.querySelector('[data-testid="rhythm.punchcard"]')!
         .querySelectorAll<HTMLElement>('[role="button"], button');
+      expect(buttons).toHaveLength(1);
+      const [plot] = buttons;
+      act(() => plot!.focus());
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      expect(plot?.getAttribute('aria-label')).toContain('Work rhythm · Monday: Busiest');
+      press('ArrowRight');
+      expect(document.activeElement).toBe(plot);
+      expect(plot?.getAttribute('aria-label')).toContain('Work rhythm · Tuesday: Not recorded');
+      expect([...buttons].filter(button => button.tabIndex === 0)).toEqual([plot]);
+      press('ArrowRight');
+      expect(document.activeElement).toBe(plot);
+      press('Home');
+      expect(document.activeElement).toBe(plot);
+      expect(plot?.getAttribute('aria-label')).toContain('Monday');
+    } finally { mount.unmount(); }
+  });
+  it('keeps the narrow hourly strip keyboard-accessible with its original two marks', () => {
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, renderTrigger) =>
+      renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })
+      ?? <button tabIndex={datum.keyboard === false ? -1 : 0} aria-label={`${datum.label}: ${datum.value}`}>{visual}</button>}>
+      <UsageRhythmChart {...rhythm} calendar={undefined} width={320} />
+    </ChartInteractionProvider>);
+    try {
+      const buttons = mount.container.querySelector('[data-testid="rhythm.hours"]')!
+        .querySelectorAll<HTMLElement>('[role="button"], button');
+      expect(buttons).toHaveLength(2);
       const [monday, tuesday] = buttons;
       act(() => monday!.focus());
       const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
@@ -50,7 +77,7 @@ describe('Original shared Usage forms', () => {
   it.each([320, 430])('offers one exact-values path for every visible rhythm mark at width %s', width => {
     const mount = mountThroughReactNativeWeb(<UsageRhythmChart {...rhythm} width={width} />);
     try {
-      expect(mount.container.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+      expect(mount.container.querySelectorAll('[data-testid="rhythm.calendar.plot"], [data-testid="rhythm.punchcard.plot"]')).toHaveLength(width < 360 ? 1 : 2);
       const toggle = mount.container.querySelector<HTMLButtonElement>('[aria-label="Work rhythm · Exact values"]');
       expect(toggle).not.toBeNull();
       act(() => toggle!.click());
@@ -58,6 +85,14 @@ describe('Original shared Usage forms', () => {
       expect(table?.textContent).toContain('Monday');
       expect(table?.textContent).toContain('Busiest');
       expect(table?.textContent).toContain('Not recorded');
+    } finally { mount.unmount(); }
+  });
+  it('keeps static rhythm grids visual while the existing Values disclosure carries their readings', () => {
+    const mount = mountThroughReactNativeWeb(<UsageChartStaticMarkup.Provider value><UsageRhythmChart {...rhythm} width={430} /></UsageChartStaticMarkup.Provider>);
+    try {
+      expect(mount.container.querySelector('[data-testid="rhythm.calendar.plot"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="rhythm.punchcard.plot"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="rhythm-values"]')?.textContent).toContain('Monday');
     } finally { mount.unmount(); }
   });
   it('renders Daily ordinal data without turning unknown into zero or levels into amounts', () => {

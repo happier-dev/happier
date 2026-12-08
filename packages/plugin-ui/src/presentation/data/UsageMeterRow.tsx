@@ -202,10 +202,10 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
         ? USAGE_METER_METRICS.cardResetWidthPx
         : size === 'wide' ? USAGE_METER_METRICS.wideResetWidthPx : USAGE_METER_METRICS.resetWidthPx;
     return (
-        <View testID={props.testID} style={styles.row} onLayout={(event) => {
+        <View testID={props.testID} style={styles.row} onLayout={props.size === 'wide' ? (event) => {
             const next = event.nativeEvent.layout.width;
             if (Number.isFinite(next) && next > 0) setWidth(next);
-        }} accessible accessibilityLabel={accessibilityLabel}>
+        } : undefined} accessible accessibilityLabel={accessibilityLabel}>
             {/* The name holds its column (its stack's widest name) and grows past it rather than truncating while the
                 bar has room; the name itself is measured at its own width so the stack can find the widest. */}
             <View style={[styles.labelColumn, { minWidth: Math.max(labelWidth, nameColumn?.widthPx ?? 0) }]}>

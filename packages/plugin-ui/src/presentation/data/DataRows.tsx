@@ -1,4 +1,4 @@
-import { useContext, useState, type ReactNode } from 'react';
+import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -14,8 +14,8 @@ import {
   formatHappierDataExactShare,
   formatHappierDataValue,
   formatHappierDataValueWithPrecision,
-  resolveHappierDataShares,
   estimateHappierDataColumnWidths,
+  resolveHappierDataShares,
   resolveHappierDataTableColumns,
   type HappierDataColumn,
   type HappierDataValue,
@@ -286,7 +286,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   // counts in the reader's locale), otherwise every numeric cell, as in the rows.
   const visibleValue = (value: HappierDataValue, index: number) => typeof value === 'number' && Number.isFinite(value) && props.valueFormatter
     && (proportionIndex < 0 || index === proportionIndex) ? props.valueFormatter(value) : formatHappierDataValue(value, text.locale);
-  const sizing = {
+  const sizing = useMemo(() => ({
     columns: props.columns,
     // Columns are sized for the ink they draw, not the exact reading behind a compact figure.
     rows: pending.length ? [props.columns.map(() => PENDING_CELL)]
@@ -295,13 +295,15 @@ export function HappierDataTable(props: HappierDataRowsProps) {
     locale: text.locale,
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
       ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + HAPPIER_DATA_METRICS.columnGapPx : undefined),
-  };
+  }), [pending.length, proportionIndex, props.columns, props.rows, props.theme.typography.body.fontSize, props.totalRow, props.valueFormatter, text.body.fontSize, text.locale]);
   // Header labels are measured once, undrawn; the wider of the measure and the estimate is the column's width.
   // A host reports layout in whole pixels, rounded down, so a label measured at 50 can still need 50.4.
   const [labelWidths, setLabelWidths] = useState<readonly (number | undefined)[]>([]);
-  const measured = { ...sizing, measuredLabelWidths: labelWidths };
-  const visible = resolveHappierDataTableColumns({ ...measured, availableWidth: width, gap: HAPPIER_DATA_METRICS.columnGapPx });
-  const widths = estimateHappierDataColumnWidths(measured);
+  const measured = useMemo(() => ({ ...sizing, measuredLabelWidths: labelWidths }), [labelWidths, sizing]);
+  const widths = useMemo(() => estimateHappierDataColumnWidths(measured), [measured]);
+  const visible = useMemo(() => resolveHappierDataTableColumns({
+    ...measured, availableWidth: width, gap: HAPPIER_DATA_METRICS.columnGapPx, columnWidths: widths,
+  }), [measured, width, widths]);
   const measureLabel = (index: number, labelWidth: number) => setLabelWidths((previous) => {
     if (previous[index] !== undefined && Math.abs(previous[index]! - labelWidth) < 0.5) return previous;
     const next = [...previous];

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Easing, View } from 'react-native';
 import { G, Text as SvgText } from 'react-native-svg';
 
@@ -211,8 +211,8 @@ export const UsageChartStaticMarkup = createContext(false);
  * Every drawn chart keeps its exact figures one press away: keyboard and screen readers read the table, never
  * the shapes. The table holds every row the model has; nothing is sampled to fit.
  */
-export function UsageChartValues(props: Readonly<{
-  theme: HappierUiTheme; label: string; table: UsageChartValuesTable; labels: UsageChartValuesLabels; testID?: string;
+type UsageChartValuesProps = Readonly<{
+  theme: HappierUiTheme; label: string; labels: UsageChartValuesLabels; testID?: string;
   /**
    * The chart's last line (its key, or its caption when it has no key): the toggle ends that line instead of taking one
    * of its own (design clarity 1203 #29). Without one, the toggle keeps its own line at the trailing edge.
@@ -223,16 +223,25 @@ export function UsageChartValues(props: Readonly<{
    * never as a caption at rest. Without values to open it stays a caption, so it is never lost.
    */
   reading?: string;
-}>) {
+}> & (Readonly<{ table: UsageChartValuesTable; hasRows?: never }>
+  /** A table factory defers exact-value formatting until the disclosure opens; its producer already knows whether rows exist. */
+  | Readonly<{ table: () => UsageChartValuesTable; hasRows: boolean }>);
+
+export function UsageChartValues(props: UsageChartValuesProps) {
   const [open, setOpen] = useState(false);
   const staticMarkup = useContext(UsageChartStaticMarkup);
   const text = useHappierDataTextStyles(props.theme);
-  if (props.table.rows.length === 0) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
+  // Static output and opened disclosures need the exact rows; a closed native disclosure needs only its toggle.
+  const hasRows = typeof props.table === 'function' ? props.hasRows : props.table.rows.length > 0;
+  const table = useMemo(() => typeof props.table === 'function'
+    ? hasRows && (staticMarkup || open) ? props.table() : null
+    : props.table, [hasRows, open, props.table, staticMarkup]);
+  if (!hasRows) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
   const toggleId = props.testID ? `${props.testID}-values-toggle` : undefined;
-  const values = <>
+  const values = table === null ? null : <>
     {props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
     <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
-      label={props.label} columns={props.table.columns} rows={props.table.rows} rowLeads={props.table.rowLeads} />
+      label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} />
   </>;
   if (staticMarkup) return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.lead}

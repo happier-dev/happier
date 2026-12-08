@@ -96,6 +96,14 @@ describe('shared data presentation rules', () => {
     expect(resolveHappierDataTableColumns({ ...input, availableWidth: 40 })).toEqual([0]);
   });
 
+  it('uses an owner-produced width measurement when a rendered table is only resized', () => {
+    const input = { columns: [{ label: 'Person' }, { label: 'Plan', priority: 'secondary' as const }, { label: 'Joined' }],
+      rows: [['Mira Kovač', 'Team', '10:38']], characterWidth: 7, gap: 8 };
+    const columnWidths = estimateHappierDataColumnWidths(input);
+    expect(resolveHappierDataTableColumns({ ...input, columnWidths, availableWidth: 160 })).toEqual([0, 2]);
+    expect(resolveHappierDataTableColumns({ ...input, columnWidths, availableWidth: 400 })).toEqual([0, 1, 2]);
+  });
+
   it('gives a header its medium weight, so a label as long as its cells never truncates', () => {
     // Live: "Orders" over two-digit counts drew as "Ord…" at 14px/500 with a body-weight estimate.
     const [, orders] = estimateHappierDataColumnWidths({
@@ -136,6 +144,7 @@ describe('shared data presentation rules', () => {
   });
 
   it('reads bytes in the base the quantity kind sets: storage decimal, memory binary', () => {
+    // A non-breaking space keeps the value and its unit on one line (never "10 / MB").
     // Launch forms and their receipts request fixed GiB, including fractional memory and large disks.
     expect(formatHappierDataBytes(100 * 1024 ** 3, { kind: 'storage', unit: 'GiB', locale: 'en-US' })).toBe('100\u00A0GiB');
     expect(formatHappierDataBytes(0.5 * 1024 ** 3, { kind: 'memory', unit: 'GiB', locale: 'de-DE' })).toBe('0,5\u00A0GiB');

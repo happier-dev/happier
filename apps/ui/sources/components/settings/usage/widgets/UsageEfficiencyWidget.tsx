@@ -223,12 +223,12 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
           lead={breakdownCaption && efficiency.cacheHitRatePct === null ? <Text style={usageEfficiencyStyles.mixCaption}>{breakdownCaption}</Text> : null}
           testID={`${props.testID}.mix`}
           label={`${t('usage.context.tokenMixTitle')} · ${composition.total === null ? unknownValue : formatTokenCountLong(composition.total)} ${t('usage.board.page.tokensUnit')}${breakdownCaption ? ` · ${breakdownCaption}` : ''}`}
-          labels={usageChartValuesLabels()} table={{
+          labels={usageChartValuesLabels()} hasRows={composition.segments.length > 0} table={() => ({
             columns: [{ label: t('usage.context.tokenMixTitle') }, { label: t('usage.tokens') }, { label: '%' }],
             rows: composition.segments.map(segment => [t(`usage.tokenMix.${segment.key}`), segment.tokens === null ? unknownValue : formatTokenCountLong(segment.tokens),
               composition.total !== null && composition.total > 0 && segment.tokens !== null
                 ? formatHappierDataExactShare(segment.tokens / composition.total, getPreferredLanguage(), 'compact') : unknownValue]),
-          }} />
+          })} />
         </View>
       ) : (
         // The mix keeps its slot when the sources report no token split: an empty track with the reason beneath it.

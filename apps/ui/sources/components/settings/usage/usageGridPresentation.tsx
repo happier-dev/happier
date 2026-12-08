@@ -84,13 +84,21 @@ export function usageActivityGridPresentation(activity: readonly UsageSummaryAct
             color: point?.tokens == null ? emptyColor : resolveHeatmapColor({ value: point.active ? point.tokens : 0, values, baseColor: color, emptyColor }) })) };
 }
 
-/** Canonical host overlay owns hover, touch and keyboard; the renderer owns semantic selection. */
-export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<HeatmapProps['renderCell']> {
-    const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
+/** The one dense-grid target projects cells through the host's existing chart overlay. */
+export function usageGridDatum(label: string): NonNullable<HeatmapProps['datumOfCell']> {
+    return cell => {
         const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value);
-        // The header is the datum ("Monday · 12 AM"); the card names the chart, and the screen reader hears it (D309-6).
-        return <ChartTooltip title={cell.label} value={value} accentColor={accentColor} placement="top"
-            renderTrigger={interaction => renderControl({ interaction, accessibilityLabel: `${label} · ${cell.label}: ${value}`, testID: triggerTestID })}
+        return { label: cell.label, value, placement: 'top', accessibilityLabel: `${label} · ${cell.label}: ${value}` };
+    };
+}
+
+/** Custom animated cells retain their author-owned trigger while using the canonical datum wording. */
+export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<HeatmapProps['renderCell']> {
+    const datumOfCell = usageGridDatum(label);
+    const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
+        const datum = datumOfCell(cell);
+        return <ChartTooltip title={datum.label} value={datum.value} accentColor={accentColor} placement={datum.placement}
+            renderTrigger={interaction => renderControl({ interaction, accessibilityLabel: datum.accessibilityLabel, testID: triggerTestID })}
             triggerStyle={{ flex: 1 }}>{visual}</ChartTooltip>;
     };
     return renderCell;
@@ -111,7 +119,8 @@ export function useUsageActivityGridTooltip(accentColor: string, columns: number
 export function UsageGridValues(props: Readonly<{ theme: HeatmapProps['theme']; label: string; cells: readonly HappierGridCell[];
     valueColumn: string; labels: UsageChartValuesLabels; testID?: string }>) {
     return <UsageChartValues theme={props.theme} label={props.label} labels={props.labels} testID={props.testID}
-        table={{ columns: [{ label: t('common.name') }, { label: props.valueColumn }], rows: props.cells.map(cell => [cell.label,
+        hasRows={props.cells.length > 0}
+        table={() => ({ columns: [{ label: t('common.name') }, { label: props.valueColumn }], rows: props.cells.map(cell => [cell.label,
             cell.value === null || !Number.isFinite(cell.value) ? props.labels.unknownLabel ?? t('usage.noData.title')
-                : cell.valueLabel ?? formatHappierDataValue(cell.value)]) }} />;
+                : cell.valueLabel ?? formatHappierDataValue(cell.value)]) })} />;
 }

@@ -18,10 +18,16 @@ export function SeriesHistoryDatum(props: Readonly<{
   testID?: string;
 }>) {
   const surface = useRef<View>(null);
-  const [pointerX, setPointerX] = useState<number | null>(null);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const hoveredIndexRef = useRef<number | null>(null);
+  const setHoveredBucket = (next: number | null) => {
+    if (hoveredIndexRef.current === next) return;
+    hoveredIndexRef.current = next;
+    setHoveredIndex(next);
+  };
   const style = { position: 'absolute' as const, left: 0, top: 0, width: props.width, height: props.height };
   if (!props.enabled) return <View style={style}>{props.renderControl()}</View>;
-  const index = pointerX === null ? props.selectedIndex : props.indexAt(pointerX) ?? props.selectedIndex;
+  const index = hoveredIndex ?? props.selectedIndex;
   const bucket = props.buckets[index];
   if (!bucket) return null;
   const move = (event: unknown) => {
@@ -29,13 +35,16 @@ export function SeriesHistoryDatum(props: Readonly<{
     // RNW supplies a DOM View; native selection retains the existing press/accessibility control.
     const element = surface.current as (View & { getBoundingClientRect?: () => { left: number } }) | null;
     const left = element?.getBoundingClientRect?.().left;
-    if (client.x !== null && left !== undefined) setPointerX(client.x - left);
+    if (client.x !== null && left !== undefined) {
+      const next = props.indexAt(client.x - left);
+      setHoveredBucket(next);
+    }
   };
   return <View ref={surface} style={style} onPointerMove={move} onPointerEnter={move}>
     <ChartDatum datum={props.datumOf(bucket)} testID={props.testID} renderTrigger={interaction => props.renderControl({
-      onHoverChange: hovered => { if (!hovered) setPointerX(null); interaction.onHoverChange(hovered); },
-      onFocusChange: focused => { if (focused) setPointerX(null); interaction.onFocusChange(focused); },
-      onPress: () => { setPointerX(null); interaction.onPress(); },
-    }, () => setPointerX(null))}><View /></ChartDatum>
+      onHoverChange: hovered => { if (!hovered) setHoveredBucket(null); interaction.onHoverChange(hovered); },
+      onFocusChange: focused => { if (focused) setHoveredBucket(null); interaction.onFocusChange(focused); },
+      onPress: () => { setHoveredBucket(null); interaction.onPress(); },
+    }, () => setHoveredBucket(null))}><View /></ChartDatum>
   </View>;
 }

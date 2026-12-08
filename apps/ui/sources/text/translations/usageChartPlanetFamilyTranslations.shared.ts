@@ -8,6 +8,8 @@ type CountTotal = { count: string | number; total: string | number };
 export const block = (copy: {
   levelColumn: string;
   weekColumn: string;
+  dayColumn: string;
+  shippedRamp: string;
   activeDaysColumn: string;
   shareColumn: string;
   daysColumn: string;

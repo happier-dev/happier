@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Heatmap } from '@happier-dev/plugin-ui/components';
 import * as Presentation from '@happier-dev/plugin-ui/presentation';
-import { resolveFirstFullyVisibleColumn, resolveGridEndAnchor, resolveVisibleAxisLabels } from './Heatmap.js';
+import { Heatmap as HeatmapWithDatumProjection, resolveFirstFullyVisibleColumn, resolveGridEndAnchor, resolveVisibleAxisLabels, type HappierGridCell } from './Heatmap.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
@@ -48,7 +48,7 @@ describe('neutral public grids', () => {
     } finally { mount.unmount(); }
   });
   for (const name of ['Heatmap', 'DotGrid'] as const) {
-    it(`${name} reads every exact value and retains the selected cell across size changes`, async () => {
+    it(`${name} uses one plot target while retaining every exact value and the selected cell across size changes`, async () => {
       const candidate: unknown = Reflect.get(Presentation, name);
       expect(typeof candidate).toBe('function');
       if (typeof candidate !== 'function') throw new Error(`Missing public ${name} renderer`);
@@ -56,31 +56,59 @@ describe('neutral public grids', () => {
       const mount = mountThroughReactNativeWeb(createElement(Grid, props));
       try {
         const query = (id: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-        expect(query('samples-cell-red-zero').getAttribute('aria-label')).toContain('0');
-        expect(query('samples-cell-red-unknown').getAttribute('aria-label')).toContain('Unknown');
+        const plot = query('samples.plot');
+        const target = () => plot.querySelector<HTMLElement>('[role="button"]')!;
+        expect(plot.querySelectorAll('[role="button"]')).toHaveLength(1);
+        expect(target().getAttribute('aria-label')).toContain('0');
+        act(() => target().focus());
+        const press = (key: string) => act(() => target().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+        press('ArrowRight');
+        expect(target().getAttribute('aria-label')).toContain('Unknown');
         await mount.render(createElement(Grid, { ...props, unknownLabel: undefined }));
-        expect(query('samples-cell-red-unknown').getAttribute('aria-label')).toContain('—');
-        expect(query('samples-cell-red-zero').getAttribute('aria-label')).toContain('0');
+        expect(target().getAttribute('aria-label')).toContain('—');
         await mount.render(createElement(Grid, props));
-        const selected = query('samples-cell-blue-result');
-        act(() => selected.click());
+        const [x, y] = name === 'Heatmap' ? [1, 15] : [0.5, 1.5];
+        act(() => target().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y, detail: 1 })));
         expect(query('samples-readout').textContent).toContain('37 milligrams');
+        const selected = query('samples-cell-blue-result');
         await mount.render(createElement(Grid, { ...props, size: 'tile', cells: [...cells].reverse() }));
         expect(query('samples-readout').textContent).toContain('37 milligrams');
         expect(query('samples-cell-blue-result')).toBe(selected);
-        act(() => query('samples-cell-red-zero').focus());
+        expect(mount.container.querySelectorAll('[data-testid="samples.plot"]')).toHaveLength(1);
+        press('ArrowUp');
         expect(query('samples-readout').textContent).toContain('0');
-        expect(mount.container.querySelectorAll('[role="button"]')).toHaveLength(3);
         await mount.render(createElement(Grid, { ...props, cells: cells.map(cell => cell.id === 'red-zero' ? { ...cell, value: 0.00000000123, valueLabel: 'Trace' } : cell.id === 'red-unknown' ? { ...cell, value: Number.NaN } : cell) }));
-        expect(query('samples-cell-red-zero').getAttribute('aria-label')).toContain('0.00000000123');
-        expect(query('samples-cell-red-unknown').getAttribute('aria-label')).toContain('Unknown');
         expect(query('samples-readout').textContent).toContain('Trace');
+        expect(target().getAttribute('aria-label')).toContain('0.00000000123');
+        press('ArrowRight');
+        expect(target().getAttribute('aria-label')).toContain('Unknown');
         await mount.render(createElement(Grid, { ...props, order: 'rows' }));
-        expect([...mount.container.querySelectorAll('[role="button"]')].map(control => control.getAttribute('data-testid')))
-          .toEqual(['samples-cell-red-zero', 'samples-cell-red-unknown', 'samples-cell-blue-result']);
+        expect(mount.container.querySelectorAll('[data-testid="samples.plot"] [role="button"]')).toHaveLength(1);
       } finally { mount.unmount(); }
     });
   }
+
+  it('moves one dense heatmap target in two dimensions without recomputing its stable datum projection', () => {
+    let projections = 0;
+    const datumOfCell = (cell: HappierGridCell) => {
+      projections += 1;
+      return { label: cell.label, value: cell.valueLabel ?? (cell.value === null ? 'Unknown' : String(cell.value)) };
+    };
+    const mount = mountThroughReactNativeWeb(createElement(HeatmapWithDatumProjection, { ...props, datumOfCell }));
+    try {
+      const target = mount.container.querySelector<HTMLElement>('[data-testid="samples.plot"] [role="button"]')!;
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+      act(() => target.focus());
+      const beforeArrow = projections;
+      press('ArrowRight');
+      expect(target.getAttribute('aria-label')).toContain('Unknown');
+      press('ArrowLeft');
+      press('ArrowDown');
+      expect(target.getAttribute('aria-label')).toContain('37 milligrams');
+      expect(document.activeElement).toBe(target);
+      expect(projections).toBe(beforeArrow + 3);
+    } finally { mount.unmount(); }
+  });
 
   it('DotGrid sets each hour label in its own column so a tick names the column it sits over', () => {
     const columns = Array.from({ length: 24 }, (_, hour) => ({ id: `h${hour}`, label: hour % 6 === 0 ? `${hour}h` : '' }));
@@ -142,7 +170,7 @@ describe('check history bars', () => {
       expect(row.children).toHaveLength(60);
       expect(getComputedStyle(row.children[1] as HTMLElement).flexGrow).toBe('1');
       expect(mount.container.querySelector('[data-testid="samples-axis-b0"]')).toBeNull();
-      expect(mount.container.querySelectorAll('[role="button"]')).toHaveLength(60);
+      expect(mount.container.querySelectorAll('[data-testid="samples.plot"] [role="button"]')).toHaveLength(1);
     } finally { mount.unmount(); }
   });
 });

@@ -1260,6 +1260,8 @@ const usageChartPlanetFamilyTranslations = {
   "de": Shared_usageChartPlanetFamilyTranslations.block({
     levelColumn: 'Aktivität',
     weekColumn: 'Woche',
+    dayColumn: 'Tag',
+    shippedRamp: 'Zusammengeführte Pull Requests pro Woche',
     activeDaysColumn: 'Aktive Tage',
     shareColumn: 'Anteil',
     daysColumn: 'Tage',

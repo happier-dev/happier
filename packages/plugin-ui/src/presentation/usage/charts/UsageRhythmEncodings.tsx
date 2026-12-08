@@ -1,6 +1,5 @@
-import { View } from 'react-native';
 import { Circle, G, Path, Rect } from 'react-native-svg';
-import { ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
+import { ChartDrawing, ChartPlotHitTarget, chartBoundsContain, type ChartPlotHit } from '../../data/ChartDatum.js';
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import { HappierText } from '../../text/Text.js';
 import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
@@ -97,8 +96,6 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
   const aboveTextWidth = (peakText?.length ?? 0) * (svgText.styles.caption.fontSize ?? fontPx) * HAPPIER_DATA_METRICS.averageCharacterEm;
   const aboveLeft = width === null ? 0 : Math.round(Math.max(0, Math.min(width - aboveTextWidth, px - aboveTextWidth / 2)));
   const columns = Array.from({ length: 24 }, (_, hour) => props.labels.clock(hour));
-  const rows = grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
-    : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)))] as const);
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     {peakAbove && peakText ? <HappierText testID={props.testID ? `${props.testID}-peak` : undefined}
       style={{ ...svgText.styles.caption, color: props.theme.colors.text, marginLeft: aboveLeft }}>{peakText}</HappierText> : null}
@@ -126,19 +123,46 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
           ];
         })()}
       </Svg> : null}
-      {width !== null ? grid.flatMap((row, rowIndex) => row.map((value, hour) => {
-        const shape = drawing[rowIndex]!;
-        const [x, y] = shape.points[hour]!;
-        const datum = { keyboard: false, label: `${props.label} · ${props.labels.weekdays[rowIndex] ?? ''} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value), color: props.paint.accent };
-        const left = Math.max(axis, x - plot / 46), right = Math.min(axis + plot, x + plot / 46);
-        return <View key={`${rowIndex}-${hour}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height }}>
-          <ChartPathMark datum={datum} d={shape.area} hitMode="fill" strokeWidth={1.2} bounds={{ x: left, y: 0, width: right - left, height }} focusBounds={{ x: x - 4, y: y - 4, width: 8, height: 8 }} />
-          <ChartMark datum={{ ...datum, keyboard: false }} bounds={{ x: x - Math.min(5, plot / 46), y: y - 5, width: Math.min(10, plot / 23), height: 10 }} />
-        </View>;
-      })) : null}
+      {width !== null && plot > 0 ? <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+        hitAt={(pointerX, pointerY): ChartPlotHit | undefined => {
+          const progress = (pointerX - axis) / plot * 23;
+          const hour = Math.round(progress);
+          const segment = Math.floor(progress);
+          // Ridges overlap. Inspect the mark in the same order the drawing paints them.
+          for (let rowIndex = drawing.length - 1; rowIndex >= 0; rowIndex--) {
+            const { base, points } = drawing[rowIndex]!;
+            const point = points[hour];
+            if (!point) continue;
+            const [x, y] = point;
+            const dot = { x: x - Math.min(5, plot / 46), y: y - 5, width: Math.min(10, plot / 23), height: 10 };
+            const onDot = chartBoundsContain(dot, pointerX, pointerY);
+            const left = Math.max(axis, x - plot / 46);
+            const right = Math.min(axis + plot, x + plot / 46);
+            if (!onDot) {
+              if (pointerX < left || pointerX >= right || pointerY > r1(base)) continue;
+              const from = points[segment]!;
+              const to = points[segment + 1];
+              // A partial ridge closes from its last sample to the far baseline.
+              const curveProgress = to ? smoothProgress(progress - segment) : (pointerX - from[0]) / (axis + plot - from[0] || 1);
+              const edge = r1(from[1]) + (r1(to?.[1] ?? base) - r1(from[1])) * curveProgress;
+              if (pointerY < edge) continue;
+            }
+            return { key: `${rowIndex}-${hour}`, bounds: onDot ? dot : { x: left, y: 0, width: right - left, height },
+              get datum(): ChartPlotHit['datum'] {
+                const value = grid[rowIndex]![hour] ?? null;
+                return { keyboard: false, placement: onDot ? 'top' : 'bottom', label: `${props.label} · ${props.labels.weekdays[rowIndex] ?? ''} · ${props.labels.clock(hour)}`,
+                  value: value === null ? unknown : props.model.encoding === 'ordinal'
+                    ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value), color: props.paint.accent };
+              } };
+          }
+          return undefined;
+        }} /> : null}
     </ChartDrawing>
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.weekdayColumn }, ...columns.map((label) => ({ label, priority: 'secondary' as const }))], rows }} />
+      hasRows={grid.length > 0}
+      table={() => ({ columns: [{ label: props.labels.values.weekdayColumn }, ...columns.map((label) => ({ label, priority: 'secondary' as const }))],
+        rows: grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
+          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)))] as const) })} />
   </UsageChartColumn>;
 }
 
@@ -192,9 +216,6 @@ export function UsageDaylight(props: UsageChartBaseProps & Readonly<{ model: Usa
     const at = night.fromHour > night.toHour ? night.toHour / 2 * column : (night.fromHour + night.toHour) / 2 * column;
     return { text, half, x: Math.min(width - half, Math.max(half, at)) };
   })() : null;
-  const rows = props.model.hours.map((value, hour) => [props.labels.clock(hour), value === null ? unknown
-    : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)), ...(night ? [''] : [])]);
-  if (night) rows.push([props.labels.night(night.fromHour, night.toHour, night.share), '', night.share === null ? unknown : formatHappierDataExactShare(night.share)]);
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width !== null ? <Svg width={width} height={height}>
@@ -222,12 +243,35 @@ export function UsageDaylight(props: UsageChartBaseProps & Readonly<{ model: Usa
           return out;
         })()}
       </Svg> : null}
-      {width !== null && night && nightLabel ? <ChartMark datum={{ keyboard: false, label: `${props.label} · ${nightLabel.text}`, value: night.share === null ? unknown : formatHappierDataExactShare(night.share), color: nightInk }}
-        bounds={{ x: Math.max(0, nightLabel.x - nightLabel.half), y: 0, width: Math.min(width, nightLabel.half * 2), height: 22 }} /> : null}
-      {width !== null ? props.model.hours.map((value, hour) => <ChartMark key={hour} datum={{ keyboard: false, label: `${props.label} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value), color: inNight(hour) ? nightInk : props.paint.accent }}
-        bounds={{ x: hour * width / 24, y: 22, width: width / 24, height: height - 40 }} />) : null}
+      {width !== null && width > 0 ? <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+        hitAt={(x, y): ChartPlotHit | undefined => {
+          const column = width / 24;
+          const hour = Math.floor(x / column);
+          const bounds = { x: hour * column, y: 22, width: column, height: height - 40 };
+          if (hour >= 0 && hour < props.model.hours.length && chartBoundsContain(bounds, x, y)) {
+            return { key: String(hour), bounds, get datum(): ChartPlotHit['datum'] {
+              const value = props.model.hours[hour] ?? null;
+              return { keyboard: false, placement: 'top', label: `${props.label} · ${props.labels.clock(hour)}`,
+                value: value === null ? unknown : props.model.encoding === 'ordinal'
+                  ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value),
+                color: inNight(hour) ? nightInk : props.paint.accent };
+            } };
+          }
+          if (!night || !nightLabel) return undefined;
+          const nightBounds = { x: Math.max(0, nightLabel.x - nightLabel.half), y: 0, width: Math.min(width, nightLabel.half * 2), height: 22 };
+          return chartBoundsContain(nightBounds, x, y) ? { key: 'night', bounds: nightBounds, get datum(): ChartPlotHit['datum'] {
+            return { keyboard: false, placement: 'top', label: `${props.label} · ${nightLabel.text}`,
+              value: night.share === null ? unknown : formatHappierDataExactShare(night.share), color: nightInk };
+          } } : undefined;
+        }} /> : null}
     </ChartDrawing>
     <UsageChartValues reading={props.labels.caption(peakHour, night?.share ?? null)} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.hourColumn }, { label: props.labels.values.valueColumn }, ...(night ? [{ label: '%' }] : [])], rows }} />
+      hasRows={props.model.hours.length > 0 || night !== null}
+      table={() => {
+        const rows = props.model.hours.map((value, hour) => [props.labels.clock(hour), value === null ? unknown
+          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)), ...(night ? [''] : [])]);
+        if (night) rows.push([props.labels.night(night.fromHour, night.toHour, night.share), '', night.share === null ? unknown : formatHappierDataExactShare(night.share)]);
+        return { columns: [{ label: props.labels.values.hourColumn }, { label: props.labels.values.valueColumn }, ...(night ? [{ label: '%' }] : [])], rows };
+      }} />
   </UsageChartColumn>;
 }

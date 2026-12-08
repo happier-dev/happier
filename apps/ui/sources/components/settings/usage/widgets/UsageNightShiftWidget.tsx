@@ -15,7 +15,7 @@ import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFram
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
-import { usageGridTooltip, UsageGridValues } from '../usageGridPresentation';
+import { usageGridDatum, UsageGridValues } from '../usageGridPresentation';
 import { usageChartValuesLabels } from './usageChartHost';
 import { USAGE_SETTINGS } from '../usageSettings';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -163,7 +163,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
             theme={chartTheme}
             showReadout={false}
             {...grid}
-            renderCell={usageGridTooltip(accent, 'usage-night-cell-trigger', grid.label)}
+            datumOfCell={usageGridDatum(grid.label)}
           />
           <UsageGridValues theme={chartTheme} label={grid.label} cells={grid.cells} valueColumn={t('usage.events')}
             labels={usageChartValuesLabels()} testID={`${props.testID}.grid`} />

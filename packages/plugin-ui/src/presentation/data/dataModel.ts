@@ -188,13 +188,17 @@ export function estimateHappierDataColumnWidths(input: HappierDataTableInput): r
  * always stays. Before the first measurement every column is kept, so a wide card never flashes a
  * narrow table. Every row is still drawn — this decides columns, never how many rows show.
  */
-export function resolveHappierDataTableColumns(input: HappierDataTableInput & Readonly<{
+type HappierDataTableColumnsInput = HappierDataTableInput & Readonly<{
   availableWidth: number | null;
   gap: number;
-}>): readonly number[] {
+  /** A table reuses this owner-produced measurement while only its available width changes. */
+  columnWidths?: readonly number[];
+}>;
+
+export function resolveHappierDataTableColumns(input: HappierDataTableColumnsInput): readonly number[] {
   const all = input.columns.map((_, index) => index);
+  const widths = input.columnWidths ?? estimateHappierDataColumnWidths(input);
   if (input.availableWidth === null || input.columns.length <= 1) return all;
-  const widths = estimateHappierDataColumnWidths(input);
   const kept = resolveHappierCollectionTableColumns({
     availableWidth: input.availableWidth,
     gap: input.gap,

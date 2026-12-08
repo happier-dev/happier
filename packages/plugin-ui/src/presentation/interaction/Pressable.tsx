@@ -244,7 +244,7 @@ function readKeyboardEventKey(event: unknown): string | null {
   return typeof key === 'string' ? key : null;
 }
 
-function isKeyboardGeneratedClick(event: unknown): boolean {
+export function isKeyboardGeneratedClick(event: unknown): boolean {
   if (!event || typeof event !== 'object') return false;
   const candidate = event as Readonly<{
     detail?: unknown;

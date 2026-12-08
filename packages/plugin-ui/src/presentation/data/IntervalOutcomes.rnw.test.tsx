@@ -12,25 +12,60 @@ import { HappierPageSectionContext } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
 const query = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const scatterPlotX = (point: HTMLElement) => Number(point.getAttribute('cx'))
+  + Number.parseFloat(getComputedStyle(point.closest('svg')!.parentElement!).left);
 
 describe('neutral intervals and outcomes', () => {
-  it('keeps separation work linear when many scatter marks share coordinates', () => {
+  it('uses one SVG and one plot-level datum target while keeping scatter separation linear', () => {
     const points = Array.from({ length: 240 }, (_, index) => ({
       id: `cost-count-${index}`, label: `Sample ${index}`, x: index % 20, y: Math.floor(index / 20),
     }));
-    const allPoints = [...points, ...points.map(point => ({ ...point, id: `${point.id}-duplicate` })),
-      { id: 'isolated', label: 'Isolated', x: 25, y: 0 }];
+    const allPoints = [...points, { id: 'isolated', label: 'Isolated', x: 25, y: 0 }];
     const abs = vi.spyOn(Math, 'abs');
     let comparisons = 0;
     let mount: ReturnType<typeof mountThroughReactNativeWeb> | undefined;
     try {
-      mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE}
-        testID="cost-count" label="Samples" xLabel="Cost" yLabel="Merged" geometry={{ width: 1200, height: 800 }} points={allPoints} />);
+      mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
+        <span data-testid={testID} data-tooltip={datum.label}>{renderTrigger ? renderTrigger({ onHoverChange() {}, onFocusChange() {}, onPress() {} }) : visual}</span>}>
+        <OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE}
+          testID="cost-count" label="Samples" xLabel="Cost" yLabel="Merged" geometry={{ width: 1200, height: 800 }} points={allPoints} />
+      </ChartInteractionProvider>);
       comparisons = abs.mock.calls.length;
-      expect(query(mount.container, 'cost-count-select-cost-count-0')).toBeNull();
-      expect(query(mount.container, 'cost-count-select-isolated')).toBeTruthy();
+      expect(mount.container.querySelectorAll('svg')).toHaveLength(1);
+      expect(mount.container.querySelectorAll('[data-testid^="cost-count-datum-"]')).toHaveLength(0);
+      expect(query(mount.container, 'cost-count-select')).toBeTruthy();
       expect(comparisons).toBeLessThanOrEqual(allPoints.length * 18);
+      act(() => query(mount!.container, 'cost-count-select')!.focus());
+      expect(abs.mock.calls).toHaveLength(comparisons);
+      expect(mount.container.querySelectorAll('[data-tooltip="Sample 0"]')).toHaveLength(1);
     } finally { abs.mockRestore(); mount?.unmount(); }
+  });
+  it('keeps scatter ink visible before its width has been measured', () => {
+    const mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE} testID="unmeasured"
+      label="Samples" xLabel="Cost" yLabel="Merged" points={[{ id: 'first', label: 'First', x: 0, y: 0 }, { id: 'last', label: 'Last', x: 1, y: 1 }]} />);
+    try {
+      expect(mount.container.querySelectorAll('svg')).toHaveLength(1);
+      expect(query(mount.container, 'unmeasured-point-first')?.getAttribute('cx')).toBe('0%');
+      expect(query(mount.container, 'unmeasured-point-last')?.getAttribute('cx')).toBe('100%');
+      expect(query(mount.container, 'unmeasured-plot-target')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+  it('keeps the entire scatter dot inside the ink viewport at opposite axes', () => {
+    const mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE} testID="edge-ink"
+      label="Samples" xLabel="Cost" yLabel="Merged" geometry={{ width: 500, height: 320 }}
+      points={[{ id: 'first', label: 'First', x: 0, y: 0 }, { id: 'last', label: 'Last', x: 1, y: 1 }]} />);
+    try {
+      const ink = mount.container.querySelector('svg')!;
+      const first = query(mount.container, 'edge-ink-point-first')!;
+      const last = query(mount.container, 'edge-ink-point-last')!;
+      const radius = Number(first.getAttribute('r'));
+      expect(Number(first.getAttribute('cx'))).toBe(radius);
+      expect(Number(first.getAttribute('cy')) + radius).toBe(Number(ink.getAttribute('height')));
+      expect(Number(last.getAttribute('cx')) + radius).toBe(Number(ink.getAttribute('width')));
+      expect(Number(last.getAttribute('cy'))).toBe(radius);
+      expect(scatterPlotX(first)).toBe(0);
+      expect(Number.parseFloat(getComputedStyle(ink.parentElement!).top) + Number(last.getAttribute('cy'))).toBe(0);
+    } finally { mount.unmount(); }
   });
   it.each(['full', 'tile'] as const)('uses admitted domain precision without changing visible date wording at %s', size => {
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
@@ -49,21 +84,27 @@ describe('neutral intervals and outcomes', () => {
       expect(mount.container.textContent).not.toContain('2026-11-01T12:00:30.125Z');
     } finally { mount.unmount(); }
   });
-  it('keeps dense scatter marks inspectable by pointer without overlapping native selection controls', () => {
+  it('keeps dense scatter marks behind one pointer target while exact values own keyboard access', () => {
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
-      <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{visual}</span>}>
+      <span data-testid={testID} data-placement={datum.placement} title={`${datum.label}: ${datum.value}`}>{visual}</span>}>
       <OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE} testID="dense-scatter" label="Samples" xLabel="Cost" yLabel="Merged"
-        geometry={{ width: 390, height: 180 }} points={[{ id: 'a', label: 'Audit', x: 1, y: 0 }, { id: 'b', label: 'Docs', x: 1, y: 0 }]} />
+        xDomain={[0, 1]} yDomain={[0, 1]} geometry={{ width: 390, height: 180 }}
+        points={[{ id: 'a', label: 'Audit', x: 0, y: 0 }, { id: 'b', label: 'Docs', x: 0, y: 0 }]} />
     </ChartInteractionProvider>);
     try {
-      expect(query(mount.container, 'dense-scatter-mark-a')?.title).toContain('Audit: Cost: 1');
-      expect(query(mount.container, 'dense-scatter-mark-b')?.title).toContain('Docs: Cost: 1');
-      expect(query(mount.container, 'dense-scatter-select-a')).toBeNull();
+      expect(query(mount.container, 'dense-scatter-plot-target')).toBeTruthy();
+      expect(query(mount.container, 'dense-scatter-select')).toBeNull();
+      expect(mount.container.querySelectorAll('[data-testid^="dense-scatter-datum-"]')).toHaveLength(0);
+      const target = query(mount.container, 'dense-scatter-plot-target')!;
+      act(() => target.dispatchEvent(new MouseEvent('pointermove', {
+        bubbles: true, clientX: 1, clientY: Number.parseFloat(target.style.height) - 1,
+      })));
+      expect(query(mount.container, 'dense-scatter-datum-b')?.getAttribute('data-placement')).toBe('top');
     } finally { mount.unmount(); }
   });
   it('binds scatter marks and timeline controls to the host datum without replacing their selection', () => {
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
-      <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{renderTrigger ? renderTrigger({
+      <span data-testid={testID} data-tooltip={datum.label} title={`${datum.label}: ${datum.value}`}>{renderTrigger ? renderTrigger({
         onHoverChange() {}, onFocusChange() {}, onPress() {},
       }) : visual}</span>}>
       <OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE} testID="hover-scatter" label="Runs" xLabel="Tokens" yLabel="Merged"
@@ -73,9 +114,9 @@ describe('neutral intervals and outcomes', () => {
         geometry={{ width: 500, height: 160 }} intervals={[{ id: 'reset', kind: 'point', label: 'Weekly', start: 12, end: 12 }]} />
     </ChartInteractionProvider>);
     try {
-      expect(query(mount.container, 'hover-scatter-datum-a')?.title).toContain('4,186,010');
       expect(query(mount.container, 'hover-time-datum-reset')?.title).toContain('12');
-      act(() => query(mount.container, 'hover-scatter-select-a')!.click());
+      act(() => query(mount.container, 'hover-scatter-select')!.focus());
+      expect(mount.container.querySelector('[data-tooltip="Audit"]')?.getAttribute('title')).toContain('4,186,010');
       act(() => query(mount.container, 'hover-time-select-reset')!.click());
       expect(query(mount.container, 'hover-scatter-readout')?.textContent).toContain('4.2M');
       expect(query(mount.container, 'hover-time-readout')?.textContent).toContain('Weekly');
@@ -537,20 +578,21 @@ describe('neutral intervals and outcomes', () => {
       for (const id of ['min', 'zero', 'max']) {
         const point = query(mount.container, `laboratory-point-${id}`)!;
         expect(point).not.toBeNull();
-        expect(point.style.left).not.toMatch(/NaN|Infinity/u);
-        expect(point.style.top).not.toMatch(/NaN|Infinity/u);
+        expect(point.getAttribute('cx')).not.toMatch(/NaN|Infinity/u);
+        expect(point.getAttribute('cy')).not.toMatch(/NaN|Infinity/u);
       }
-      expect(query(mount.container, 'laboratory-point-min')!.style.left).toBe('0%');
-      expect(query(mount.container, 'laboratory-point-zero')!.style.left).toBe('50%');
-      expect(query(mount.container, 'laboratory-point-max')!.style.left).toBe('100%');
-      const origin = query(mount.container, 'laboratory-select-zero')!;
-      act(() => {
-        origin.focus();
-        origin.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        origin.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
-      });
+      expect(scatterPlotX(query(mount.container, 'laboratory-point-min')!)).toBe(0);
+      // The axis centers span the inner plot after the horizontal ring margins.
+      expect(scatterPlotX(query(mount.container, 'laboratory-point-zero')!)).toBeCloseTo(242);
+      expect(scatterPlotX(query(mount.container, 'laboratory-point-max')!)).toBeCloseTo(484);
+      const origin = query(mount.container, 'laboratory-select')!;
+      expect(origin.getAttribute('aria-label')).toContain('Low, Charge:');
+      act(() => origin.focus());
+      expect(origin.getAttribute('aria-pressed')).toBe('true');
+      act(() => origin.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
       expect(document.activeElement).toBe(origin);
       expect(query(mount.container, 'laboratory-readout')!.textContent).toContain('Charge: 0');
+      expect(query(mount.container, 'laboratory-selected-zero')).not.toBeNull();
       await mount.render(render(390));
       expect(query(mount.container, 'laboratory-readout')!.textContent).toContain('Origin');
       await mount.render(render(150, 'inline'));
@@ -588,17 +630,19 @@ describe('neutral intervals and outcomes', () => {
     try {
       expect(query(mount.container, 'coincident-point-first')).not.toBeNull();
       expect(query(mount.container, 'coincident-point-second')).not.toBeNull();
-      expect(query(mount.container, 'coincident-select-first')).toBeNull();
-      expect(query(mount.container, 'coincident-select-second')).toBeNull();
+      expect(query(mount.container, 'coincident-select')).not.toBeNull();
       expect(mount.container.querySelectorAll('[data-testid^="coincident-values-row-"]')).toHaveLength(0);
       act(() => query(mount.container, 'coincident-values-toggle')!.click());
       expect(mount.container.querySelectorAll('[data-testid^="coincident-values-row-"]')).toHaveLength(3);
-      act(() => query(mount.container, 'coincident-select-isolated')!.click());
+      act(() => query(mount.container, 'coincident-select')!.click());
       expect(query(mount.container, 'coincident-readout')!.textContent).toContain('Third sample');
       await mount.render(render(points.slice(0, 2)));
       expect(query(mount.container, 'coincident-readout')).toBeNull();
-      expect(query(mount.container, 'coincident-point-first')!.style.left).toBe('50%');
-      expect(query(mount.container, 'coincident-point-first')!.style.top).toBe('50%');
+      const first = query(mount.container, 'coincident-point-first')!;
+      const second = query(mount.container, 'coincident-point-second')!;
+      expect(scatterPlotX(first)).toBeCloseTo(187);
+      expect(first.getAttribute('cx')).toBe(second.getAttribute('cx'));
+      expect(first.getAttribute('cy')).toBe(second.getAttribute('cy'));
       await mount.render(render([]));
       expect(query(mount.container, 'coincident-plot')).toBeNull();
       expect(mount.container.querySelectorAll('[role="listitem"]')).toHaveLength(0);

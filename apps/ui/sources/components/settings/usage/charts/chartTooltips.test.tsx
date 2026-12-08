@@ -89,6 +89,16 @@ async function expectRenderedTooltipValue(screen: Awaited<ReturnType<typeof rend
     expect(painted).toContain(value);
 }
 
+async function pressPlot(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string, locationX: number, locationY: number,
+    size?: Readonly<{ width: number; height: number }>) {
+    const plot = screen.findByTestId(testID)!;
+    expect(plot).toBeDefined();
+    if (size) await act(async () => { plot.props.onLayout({ nativeEvent: { layout: size } }); });
+    const targets = plot.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function');
+    expect(targets).toHaveLength(1);
+    await act(async () => { targets[0]!.props.onPress({ nativeEvent: { locationX, locationY } }); });
+}
+
 describe('usage chart tooltips (one ChartTooltip owner across all charts)', () => {
     it.each([true, false])('preserves Human loop figures and Agent series when steering is observed: %s', async (observed) => {
         const agents = [{ id: 'claude', name: 'Claude', color: '#ed702e' }, { id: 'codex', name: 'Codex', color: '#3288ed' }];
@@ -182,36 +192,36 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         await expectRenderedTooltipValue(screen, '1,234');
     });
 
-    describe.each(popoverMarks)('$name', ({ body, name, value }) => {
+    describe.each(popoverMarks)('$name', (fixture) => {
         it('opens the real popover with its exact datum through press', async () => {
+            const { body, name, value } = fixture;
             const screen = await renderChart(<UsageChartInteractions>{body}</UsageChartInteractions>);
-            const pressPlot = async (testID: string, locationX: number, locationY: number) => {
-                const plot = screen.findByTestId(testID)!;
-                const target = plot.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function')[0]!;
-                await act(async () => { target.props.onPress({ nativeEvent: { locationX, locationY } }); });
+            const pressMark = async (testID: string, locationX: number, locationY: number) => {
+                await pressPlot(screen, testID, locationX, locationY);
                 await expectRenderedTooltipValue(screen, value);
             };
+            if ('plotPoint' in fixture && fixture.plotPoint) {
+                const [id, x, y] = fixture.plotPoint;
+                await pressMark(id, x, y);
+                return;
+            }
             if (name.startsWith('Score hour')) {
                 const first = screen.findAllByType(Rect).find(node => Number(node.props.x) > 8)!;
-                await pressPlot('agent-chart.plot', Number(first.props.x) + Number(first.props.width) / 2, Number(first.props.y) + Number(first.props.height) / 2);
+                await pressMark('agent-chart.plot', Number(first.props.x) + Number(first.props.width) / 2, Number(first.props.y) + Number(first.props.height) / 2);
                 return;
             }
             if (name === 'run duration dot') {
                 const dot = screen.findAllByType(Circle).find(node => node.props.r === 1.9)!;
-                await pressPlot('work.plot', Number(dot.props.cx), Number(dot.props.cy));
+                await pressMark('work.plot', Number(dot.props.cx), Number(dot.props.cy));
                 return;
             }
             if (name === 'steering tide hour') {
-                await pressPlot('work.plot', 103, 12);
-                return;
-            }
-            if (name === 'Parallel lanes') {
-                await pressPlot('parallel-lanes.plot', 410, 87);
+                await pressMark('work.plot', 103, 12);
                 return;
             }
             if (name === 'Sky of days') {
                 const star = screen.findAllByType(Circle).find(node => String(node.props.fill).includes('-core-'))!;
-                await pressPlot('sky.plot', Number(star.props.cx), Number(star.props.cy));
+                await pressMark('sky.plot', Number(star.props.cx), Number(star.props.cy));
                 return;
             }
             const tooltip = screen.findAllByType(ChartTooltip).find(node => node.props.value === value);
@@ -242,54 +252,39 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         await expectRenderedTooltipValue(screen, '12.34567%');
     });
 
-    it('heatmap year grid: in-range cells carry tooltip triggers; pressing one shows the exact day value', async () => {
+    it('heatmap year grid: one plot target reveals the pressed day above its mark', async () => {
         const { Heatmap } = await import('@happier-dev/plugin-ui/presentation');
-        const { usageHeatmapPresentation, usageGridTooltip } = await import('../usageGridPresentation');
+        const { usageHeatmapPresentation, usageGridDatum } = await import('../usageGridPresentation');
         const accent = usageSignatureAccent(lightTheme);
+        const grid = usageHeatmapPresentation({ calendarDays: [{ date: '2026-07-10', eventCount: 42 }], mode: 'daily', nowMs: NOW,
+            accentColor: accent, emptyColor: lightTheme.colors.surface.inset });
         const screen = await renderChart(
-            <Heatmap
-                testID="heatmap"
-                theme={projectPluginUiTheme(lightTheme)}
-                {...usageHeatmapPresentation({ calendarDays: [{ date: '2026-07-10', eventCount: 42 }], mode: 'daily', nowMs: NOW,
-                    accentColor: accent, emptyColor: lightTheme.colors.surface.inset })}
-                renderCell={usageGridTooltip(accent, 'usage-heatmap-cell-trigger', 'Calendar')}
-            />,
+            <UsageChartInteractions><Heatmap testID="heatmap" theme={markTheme} {...grid}
+                datumOfCell={usageGridDatum('Calendar')} /></UsageChartInteractions>,
         );
-
-        const triggers = screen.findAllHostsByTestId('usage-heatmap-cell-trigger');
-        expect(triggers.length).toBeGreaterThan(0);
-        expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Calendar · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
-        expect(screen.findAllByType(FloatingOverlay)).toHaveLength(0);
-
-        // Press the trigger for the active day (last week column contains Jul 10).
-        act(() => {
-            pressTestInstance(triggers[triggers.length - 3]!, 'usage-heatmap-cell-trigger');
-        });
+        expect(screen.findAllByType(ChartTooltip)).toHaveLength(0);
+        const cell = grid.cells.find(cell => cell.id === '2026-07-10')!;
+        const column = grid.columns.findIndex(axis => axis.id === cell.column);
+        const row = grid.rows.findIndex(axis => axis.id === cell.row);
+        await pressPlot(screen, 'heatmap.plot', column * 14 + 5, row * 14 + 5);
         await expectRenderedTooltipValue(screen, `${formatHappierDataValue(42)} ${t('usage.events')}`);
+        expect(screen.findAllByType(ChartTooltip)[0]!.props.placement).toBe('top');
     });
 
-    it('heatmap day strip: every day cell carries a tooltip trigger with the exact value', async () => {
+    it('heatmap day strip: the scaled plot target reveals the final day’s exact value', async () => {
         const { Heatmap } = await import('@happier-dev/plugin-ui/presentation');
-        const { usageHeatmapPresentation, usageGridTooltip } = await import('../usageGridPresentation');
+        const { usageHeatmapPresentation, usageGridDatum } = await import('../usageGridPresentation');
         const accent = usageSignatureAccent(lightTheme);
         const screen = await renderChart(
-            <Heatmap
+            <UsageChartInteractions><Heatmap
                 testID="heatmap"
-                theme={projectPluginUiTheme(lightTheme)}
+                theme={markTheme}
                 {...usageHeatmapPresentation({ calendarDays: [{ date: '2026-07-12', eventCount: 7 }], mode: 'daily', days: 7, nowMs: NOW,
                     accentColor: accent, emptyColor: lightTheme.colors.surface.inset })}
-                renderCell={usageGridTooltip(accent, 'usage-heatmap-cell-trigger', 'Calendar')}
-            />,
+                datumOfCell={usageGridDatum('Calendar')}
+            /></UsageChartInteractions>,
         );
-
-        const triggers = screen.findAllHostsByTestId('usage-heatmap-cell-trigger');
-        expect(triggers).toHaveLength(7);
-        expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Calendar · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
-        act(() => {
-            pressTestInstance(triggers[6]!, 'usage-heatmap-cell-trigger');
-        });
+        await pressPlot(screen, 'heatmap.plot', 260, 14, { width: 280, height: 28 });
         await expectRenderedTooltipValue(screen, `${formatHappierDataValue(7)} ${t('usage.events')}`);
     });
 
@@ -314,37 +309,26 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         await expectRenderedTooltipValue(screen, `${formatHappierDataValue(96)} ${t('usage.events')}`);
     });
 
-    it('punch card: every 7×24 cell carries a tooltip trigger; pressing the hottest shows its exact count', async () => {
+    it('punch card: one plot target reveals the hottest weekday and hour with its exact count', async () => {
         const { DotGrid } = await import('@happier-dev/plugin-ui/presentation');
-        const { usageDotGridPresentation, usageGridTooltip } = await import('../usageGridPresentation');
+        const { usageDotGridPresentation, usageGridDatum } = await import('../usageGridPresentation');
         const accent = usageSignatureAccent(lightTheme);
         const cells = Array.from({ length: 7 }, (_value, weekday) =>
             Array.from({ length: 24 }, (_hourValue, hour) => (weekday === 3 && hour === 14 ? 31 : 0)));
         const screen = await renderChart(
-            <DotGrid
+            <UsageChartInteractions><DotGrid
                 appearance="cells"
-                theme={projectPluginUiTheme(lightTheme)}
+                theme={markTheme}
                 {...usageDotGridPresentation({ cells, peak: 31, busiest: { weekday: 3, hour: 14, eventCount: 31 }, total: 31 },
                     accent, lightTheme.colors.border.default)}
-                renderCell={usageGridTooltip(accent, 'usage-punchcard-cell-trigger', 'Weekday and hour')}
+                datumOfCell={usageGridDatum('Weekday and hour')}
                 testID="punch"
-            />,
+            /></UsageChartInteractions>,
         );
-
-        const triggers = screen.findAllHostsByTestId('usage-punchcard-cell-trigger');
-        expect(triggers).toHaveLength(7 * 24);
-        expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Weekday and hour · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
-        // The renderer reorders weekdays for its calendar; address the witnessed cell by identity.
-        const hottest = triggers.find(trigger => {
-            const label = String(trigger.props.accessibilityLabel ?? '');
-            return label.includes('Wednesday') && label.includes(' · 2 PM:');
-        });
-        expect(hottest).toBeDefined();
-        act(() => {
-            pressTestInstance(hottest!, 'usage-punchcard-cell-trigger');
-        });
+        expect(screen.findAllByType(ChartTooltip)).toHaveLength(0);
+        await pressPlot(screen, 'punch.plot', 290, 50, { width: 480, height: 140 });
         await expectRenderedTooltipValue(screen, `${formatHappierDataValue(31)} ${t('usage.events')}`);
+        expect(screen.findAllByType(ChartTooltip)[0]!.props.accessibilityLabel).toContain('Weekday and hour · Wednesday · 2 PM');
     });
 
     it.each(['onHoverIn', 'onFocus', 'onPress'] as const)('compact Efficiency waffle reveals the segment exact value through %s', async (event) => {
