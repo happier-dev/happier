@@ -114,6 +114,11 @@ directory. The example uses Happier Cloud. For a self-hosted Home, set the
 directory first, then add and select the Home using
 [Server profiles](/apps/cli#server-profiles) before signing in.
 
+If your shell already sets any of `HAPPIER_SERVER_URL`,
+`HAPPIER_LOCAL_SERVER_URL`, `HAPPIER_PUBLIC_SERVER_URL`, `HAPPIER_WEBAPP_URL`,
+or `HAPPIER_ACTIVE_SERVER_ID`, unset those variables in the sign-in terminal.
+That lets sign-in use the same saved profile as the MCP entry below.
+
 <Tabs items={['macOS / Linux', 'Windows']}>
 <Tab value="macOS / Linux">
 
