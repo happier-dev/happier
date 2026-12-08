@@ -21,6 +21,7 @@ import {
 export { postgresqlCapabilities } from '../capabilities.js';
 
 export interface PostgresqlConnection {
+    readonly engineVersion?: string;
     execute(input: DatabaseOperationInputV1, signal?: AbortSignal): Promise<DatabaseOperationResultV1>;
     close(): Promise<void>;
 }
@@ -56,7 +57,9 @@ export async function openPostgresqlConnection(connectionString: string, signal?
     let terminalError: unknown;
     let defaultReadOnly = false;
     let standardStrings = false;
+    let engineVersion: string | undefined;
     const connectClient = async (address: string) => {
+        engineVersion = undefined;
         const connection = await openClient(address);
         const { client, transport } = connection;
         const abort = () => { void client.end().catch(() => {}); };
@@ -66,6 +69,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         client.connection.on('parameterStatus', (parameter: { parameterName: string; parameterValue: string }) => {
             if (parameter.parameterName === 'default_transaction_read_only') defaultReadOnly = parameter.parameterValue === 'on';
             if (parameter.parameterName === 'standard_conforming_strings') standardStrings = parameter.parameterValue === 'on';
+            if (parameter.parameterName === 'server_version') engineVersion = parameter.parameterValue.split(/\s/, 1)[0];
         });
         try {
             signal?.throwIfAborted();
@@ -324,6 +328,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         return result.rows[0]?.[0] === 't' ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
     };
     return {
+        ...(engineVersion ? { engineVersion } : {}),
         normalizeStatementShape: sql => normalizePostgresqlStatement(sql).shape,
         execute: (input, operationSignal) => schedule(() => options.runOperation
             ? options.runOperation(() => execute(input, operationSignal), operationSignal)

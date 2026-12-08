@@ -3247,6 +3247,7 @@ describe('Database workbench surfaces', () => {
             expect(request.preparation?.input).toMatchObject({ statement: { sql } });
             return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error', cause: {
               source: 'engine', code: '42601', message: 'syntax error at or near "WHERE"', position: 13, statementIndex: 0,
+              hint: 'Use the column i.due_at.',
             } } };
           }
           if (request.requestId === 'run-unknown-console') {
@@ -3327,6 +3328,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('Line 1: syntax error at or near "WHERE"')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(await fixture.queryByText('42601')).toBeTruthy();
+      expect(document.body.textContent).toContain('Use the column i.due_at.');
       expect(saved).toMatchObject({ history: [{ sql, finishedAt: expect.any(Number), failed: true }] });
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });
@@ -3410,6 +3412,7 @@ describe('Database workbench surfaces', () => {
     const captured = {
       ...descriptor,
       label: 'capture · DATABASE_URL',
+      databaseName: 'capture_db', engineVersion: '16.4',
       origin: { label: 'capture' },
       target: { ...scope, source: { kind: 'service', serviceId, variable: 'DATABASE_URL' } },
     } satisfies DatabaseDescriptorV1;
@@ -3440,6 +3443,7 @@ describe('Database workbench surfaces', () => {
       // Capture has one control owner, the Dev servers capture view: the panel draws no second control set.
       await expect(fixture.queryByText('Local capture')).resolves.toBeUndefined();
       expect(await fixture.getByText('capture · DATABASE_URL')).toBeTruthy();
+      expect(document.body.textContent).toContain('PostgreSQL 16.4 · capture_db');
       expect(readMachineDisplayName).not.toHaveBeenCalled();
       expect(document.body.textContent).not.toContain(serviceId);
       await act(async () => {

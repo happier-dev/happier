@@ -276,7 +276,9 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
     }
     const connectionString = await context.secrets.readSavedSecret(value.savedSecretRef, { signal: context.signal });
     const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal });
-    return { descriptor, connection };
+    const { databaseName, engineVersion } = connection;
+    return { descriptor: { ...descriptor, ...(databaseName ? { databaseName } : {}),
+        ...(engineVersion ? { engineVersion } : {}) }, connection };
 }
 
 export async function updateConnectionAccess(ref: DatabaseConnectionRefV1, agentAccess: DatabaseAgentAccessV1, context: PluginInvocationContext) {

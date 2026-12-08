@@ -141,7 +141,7 @@ it('discovers the selected launched service from prepared originals, isolates cu
         holdProjection = false;
         releaseProjection.resolve();
         const result = await listing;
-        expect(result).toMatchObject({ targets: [{ engine: 'postgresql',
+        expect(result).toMatchObject({ targets: [{ engine: 'postgresql', databaseName: 'selected',
             // Named by the service's own name, never its id (a native service id is a hash).
             label: 'billing-db · CUSTOM_DATABASE', origin: { label: 'billing-db' }, access: { canRead: true, canWrite: true }, target: { ...scope,
             source: { kind: 'service', serviceId: 'postgres', variable: 'CUSTOM_DATABASE' } } }], completeness: { complete: true } });

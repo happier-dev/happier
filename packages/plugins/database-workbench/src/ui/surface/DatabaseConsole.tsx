@@ -458,9 +458,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
                 line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: sql.error.message })
               : sql.error.message}
             details={[nativeErrorCode ?? sql.error.code, sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
-            {...(sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? {} : {
-              description: translate('plugins.database.console.nothingChanged', 'Nothing was changed.'),
-            })}
+            description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
+              : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
         ) : (
           <ConsoleResult result={sql.result} translate={translate} />

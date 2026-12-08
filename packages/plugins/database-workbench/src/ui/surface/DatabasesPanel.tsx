@@ -59,7 +59,7 @@ function targetSubtitle(
     'connected by {name}',
     { name: target.connectedBy },
   );
-  return [target.engineLabel, origin, target.endpointLabel]
+  return [target.engineLabel, target.databaseName, origin, target.endpointLabel]
     .filter(Boolean)
     .join(' · ');
 }

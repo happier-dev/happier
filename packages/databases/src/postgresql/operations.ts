@@ -63,7 +63,11 @@ const relationCatalogFields = [
 export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
     const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
     const position = error instanceof Error && 'position' in error && typeof error.position === 'string' ? Number(error.position) : undefined;
-    return { source: /^[0-9A-Z]{5}$/.test(code) ? 'engine' : 'transport', code,
+    const source = /^[0-9A-Z]{5}$/.test(code) ? 'engine' : 'transport';
+    const hint = source === 'engine' && error instanceof Error && 'hint' in error && typeof error.hint === 'string'
+        ? error.hint : undefined;
+    return { source, code,
+        ...(hint ? { hint } : {}),
         message: error instanceof Error ? error.message : 'The database operation failed',
         ...(position !== undefined && Number.isSafeInteger(position) && position > 0 ? { position } : {}) };
 }

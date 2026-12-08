@@ -120,6 +120,8 @@ export const DatabaseDescriptorV1Schema = z.strictObject({
     target: DatabaseTargetV1Schema, label: z.string(), engine: DatabaseEngineIdV1Schema,
     /** Connection owner projects only the public host and explicit port, never credentials or URL options. */
     endpointLabel: z.optional(z.string().check(z.minLength(1))),
+    databaseName: z.optional(name),
+    engineVersion: z.optional(name),
     /** The managed connection owner reports when TLS cannot verify the server's identity. */
     endpointTrust: z.optional(z.literal('encrypted_unverified')),
     origin: z.strictObject({
@@ -217,6 +219,7 @@ export type DatabaseCellResultV1 = z.infer<typeof DatabaseCellResultV1Schema>;
 export const DatabaseFailureCauseV1Schema = z.strictObject({
     source: z.enum(['engine', 'platform', 'transport']), code: name, message: z.string(),
     position: z.optional(positiveInteger), statementIndex: z.optional(nonnegativeInteger),
+    hint: z.optional(z.string()),
 });
 export type DatabaseFailureCauseV1 = z.infer<typeof DatabaseFailureCauseV1Schema>;
 export const DatabaseFailureV1Schema = z.discriminatedUnion('status', [

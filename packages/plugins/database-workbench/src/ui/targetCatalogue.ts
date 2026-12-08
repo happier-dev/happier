@@ -18,7 +18,8 @@ export async function readTargetCatalogue(
         const targetKey = workbenchTargetKey(descriptor.target);
         descriptors.set(targetKey, descriptor);
         const source = descriptor.target.kind === 'worktree' ? descriptor.target.source : undefined;
-        return { targetKey, target: descriptor.target, name: descriptor.label, engineLabel: databaseEngineName(descriptor.engine),
+        return { targetKey, target: descriptor.target, name: descriptor.label,
+            engineLabel: databaseEngineName(descriptor.engine, descriptor.engineVersion), databaseName: descriptor.databaseName,
             // A service's or an env file's database is already named by its service or file and variable, so its origin
             // would repeat the title (".env · DATABASE_URL · connected by .env").
             facts: databaseFacts(descriptor),
@@ -65,6 +66,7 @@ function equalWorkbenchTarget(previous: WorkbenchTarget, next: WorkbenchTarget):
     return previous.targetKey === next.targetKey
         && previous.name === next.name
         && previous.engineLabel === next.engineLabel
+        && previous.databaseName === next.databaseName
         && previous.facts === next.facts
         && previous.connectedBy === next.connectedBy
         && previous.endpointLabel === next.endpointLabel

@@ -10,14 +10,15 @@ import { builtinDatabaseConnectionEngine, databaseConnectionScheme, parseDatabas
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { openSqliteConnection } from './sqlite.js';
 
-export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1;
+export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
 function selectDatabaseConnection(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1) {
     const scheme = databaseConnectionScheme(connectionString);
     const candidates = databaseEngines?.list().filter(engine => engine.scheme === scheme) ?? [];
     if (candidates.length > 1) throw new PluginError({ code: 'plugin_service_unavailable' });
     const contributed = candidates[0];
-    if (contributed) return { engine: contributed.engineId, capabilities: contributed.capabilities, contributed: true } as const;
+    if (contributed && databaseEngines) return { engine: contributed.engineId, capabilities: contributed.capabilities,
+        contributed: true, service: databaseEngines } as const;
     if (!builtinDatabaseConnectionEngine(connectionString)) return undefined;
     const connection = parseDatabaseConnectionUrl(connectionString);
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
@@ -25,8 +26,12 @@ function selectDatabaseConnection(connectionString: string, databaseEngines?: Da
 
 type DatabaseConnectionDescriptor = Readonly<{
     engine: DatabaseEngineIdV1; capabilities: readonly DatabaseCapabilityV1[];
-    endpointLabel?: string;
+    endpointLabel?: string; databaseName?: string;
 }>;
+
+function publicDatabaseName(connection: ReturnType<typeof parseDatabaseConnectionUrl>) {
+    return connection.engine === 'sqlite' ? undefined : connection.database || undefined;
+}
 
 /** Cold discovery ignores URLs whose schemes have no enabled database engine. */
 export function findDatabaseConnectionDescriptor(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor | undefined {
@@ -37,7 +42,8 @@ export function findDatabaseConnectionDescriptor(connectionString: string, datab
     const { connection } = selected;
     const endpointLabel = connection.hostname
         ? `${connection.hostname}${connection.port === undefined ? '' : `:${connection.port}`}` : undefined;
-    return { engine, capabilities, ...(endpointLabel ? { endpointLabel } : {}) };
+    const databaseName = publicDatabaseName(connection);
+    return { engine, capabilities, ...(endpointLabel ? { endpointLabel } : {}), ...(databaseName ? { databaseName } : {}) };
 }
 
 /** No driver load or connection open is needed to select a contributed scheme. */
@@ -54,19 +60,21 @@ export async function openDatabaseConnection(input: Readonly<{
     input.signal?.throwIfAborted();
     const descriptor = selectDatabaseConnection(input.connectionString, input.databaseEngines);
     if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
-    if (descriptor.contributed && input.databaseEngines) return input.databaseEngines.open(descriptor.engine, {
+    if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
         connectionString: input.connectionString, access: input.access, signal: input.signal,
     });
+    const databaseName = publicDatabaseName(descriptor.connection);
+    const facts = databaseName ? { databaseName } : {};
     const engine = DatabaseBuiltinEngineIdV1Schema.parse(descriptor.engine);
     try {
         switch (engine) {
             case 'postgresql': {
                 const { openPostgresqlConnection } = await import('./postgresql.js');
-                return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+                return { engine, ...facts, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
             }
             case 'mysql': {
                 const { openMysqlConnection } = await import('./mysql.js');
-                return { engine, ...await openMysqlConnection(input.connectionString, input.signal) };
+                return { engine, ...facts, ...await openMysqlConnection(input.connectionString, input.signal) };
             }
             case 'sqlite': return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
         }

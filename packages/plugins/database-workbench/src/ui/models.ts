@@ -45,7 +45,7 @@ export type WorkbenchLocation = Readonly<{
 }>;
 export type WorkbenchAccess = DatabaseAccessReadResultV1;
 export type WorkbenchTarget = Readonly<{
-    targetKey: string; target: DatabaseTargetV1; name: string; engineLabel: string;
+    targetKey: string; target: DatabaseTargetV1; name: string; engineLabel: string; databaseName?: string;
     /** The one facts line under the name (engines.ts `databaseFacts`): the rail tab's picker says what the page header says. */
     facts: string;
     connectedBy: string | null;

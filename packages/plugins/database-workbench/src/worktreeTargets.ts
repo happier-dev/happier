@@ -277,9 +277,10 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             try {
                 const selected = descriptor(target, connectionString, request);
                 if (!selected) return unavailable();
-                return { descriptor: { ...selected, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) },
-                    connection: await openDatabaseConnection({ connectionString, access: request.access,
-                        signal: request.signal, databaseEngines: request.databaseEngines }) };
+                const connection = await openDatabaseConnection({ connectionString, access: request.access,
+                    signal: request.signal, databaseEngines: request.databaseEngines });
+                return { descriptor: { ...selected, ...(connection.engineVersion ? { engineVersion: connection.engineVersion } : {}),
+                    access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) }, connection };
             } catch (error) {
                 if (target.source.kind === 'service') throw error;
                 request.signal?.throwIfAborted();

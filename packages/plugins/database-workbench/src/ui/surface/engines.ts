@@ -5,8 +5,9 @@ const ENGINE_NAMES: Readonly<Record<string, string>> = {
 };
 
 /** The engine as people name it ("PostgreSQL"), never its id; an engine a plugin adds keeps its own id. */
-export function databaseEngineName(engine: string): string {
-  return ENGINE_NAMES[engine] ?? engine;
+export function databaseEngineName(engine: string, version?: string): string {
+  const name = ENGINE_NAMES[engine] ?? engine;
+  return version ? `${name} ${version}` : name;
 }
 
 /** Where a database lives, as people name it: its admitted Environment when the origin names only the managed provider. */
@@ -18,8 +19,8 @@ export function databaseOriginName(origin: Readonly<{ label: string; environment
  * One fact line under a database's name: its engine and where it lives. The page header, the rail tab's picker rows,
  * read setup and the Dev servers row all say it from here.
  */
-export function databaseFacts(descriptor: Readonly<{ engine: string; origin: Readonly<{ label: string; environmentName?: string }> }>): string {
-  return [databaseEngineName(descriptor.engine), databaseOriginName(descriptor.origin)]
+export function databaseFacts(descriptor: Readonly<{ engine: string; engineVersion?: string; origin: Readonly<{ label: string; environmentName?: string }> }>): string {
+  return [databaseEngineName(descriptor.engine, descriptor.engineVersion), databaseOriginName(descriptor.origin)]
     .filter(Boolean)
     .join(' · ');
 }

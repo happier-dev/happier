@@ -23,7 +23,7 @@ export type ConsoleExecution = Readonly<{
     mode: 'read' | 'write'; running: boolean;
     result?: DatabaseOperationResultV1;
     error?: Readonly<{
-        message: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
+        message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
@@ -119,6 +119,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                         const offset = cause?.position && statement ? characters.slice(0, cause.position - 1).join('').length + statement.range.start : undefined;
                         execution.set('run', { mode, running: false, result, error: { code: result.code,
                             message: cause?.message ?? ('reason' in result ? result.reason ?? result.code : result.code),
+                            ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
                             ...(statement ? { statementRange: statement.range } : {}),
                             ...(offset === undefined ? {} : { positionedIn: submittedSql,

@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as databases from '@happier-dev/databases';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import type { DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, type DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 
 const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'account', connectionId: 'selected' };
@@ -23,9 +23,11 @@ afterEach(async () => {
 it('describes database endpoints without loading any network driver modules', async () => {
     const { describeDatabaseConnection } = await import('./connection.js');
     expect(describeDatabaseConnection('postgresql://alice:private@[::1]:5432/billing?token=private'))
-        .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
-    expect(describeDatabaseConnection('mysql://alice:private@db/billing')).toMatchObject({ endpointLabel: 'db' });
-    expect(describeDatabaseConnection('file:///private/billing.sqlite')).not.toHaveProperty('endpointLabel');
+        .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432', databaseName: 'billing' });
+    expect(describeDatabaseConnection('mysql://alice:private@db/billing')).toMatchObject({ endpointLabel: 'db', databaseName: 'billing' });
+    const sqlite = describeDatabaseConnection('file:///private/billing.sqlite');
+    expect(sqlite).not.toHaveProperty('endpointLabel');
+    expect(sqlite).not.toHaveProperty('databaseName');
 
     const loadedNetworkDriverModules = Object.keys(createRequire(import.meta.url).cache)
         .filter(path => /[\\/]node_modules[\\/](pg|mysql2)[\\/]/u.test(path));
@@ -105,6 +107,21 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         if (started) await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-m', 'immediate', '-w', 'stop']);
         if (directory) await rm(directory, { recursive: true, force: true });
     });
+    it('reuses the PostgreSQL startup version without a separate query', async () => {
+        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' });
+        connections.push(connection);
+        expect(connection).toMatchObject({ databaseName: 'postgres', engineVersion: expect.stringMatching(/^\d+(?:\.\d+)+/) });
+    });
+
+    it('preserves a native PostgreSQL hint through the result contract', async () => {
+        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' });
+        connections.push(connection);
+        const result = await connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT i.due_att FROM (VALUES (1)) i(due_at)', parameters: [] } });
+        expect(DatabaseOperationResultV1Schema.parse(result)).toMatchObject({ ok: false, status: 'failed',
+            cause: { source: 'engine', code: '42703', hint: expect.stringContaining('i.due_at') } });
+    });
+
     it('uses the acquired address on its private native connection', async () => {
         const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(connection);
         expect(connection.engine).toBe('postgresql');

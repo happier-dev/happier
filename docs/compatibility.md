@@ -12558,6 +12558,13 @@ strict development readers reject V2 refs. The inspected `../0.2` frontier at
 This closes the existing 0.3 source-selection migration without a new Action kind,
 released wire epoch, persisted format or mixed-development adapter.
 
+Unreleased 0.3 Database Workbench descriptors can include the network database
+name and a version already received from the engine. Cold discovery leaves the
+version absent. Native PostgreSQL failure causes can include the engine hint.
+Older optional-field omissions are accepted. Strict development readers use
+matching Workbench, SDK, database adapter and host builds under the direct cut.
+There is no persisted Account format change or additional database demand.
+
 Unreleased 0.3 per-message model metadata retains the `modelSelectionV1` key but
 accepts the canonical V1/V2 `SessionModelSelection` carrier through its shared
 writer and reader. Retained V1 messages remain readable. V2 Account and Team
