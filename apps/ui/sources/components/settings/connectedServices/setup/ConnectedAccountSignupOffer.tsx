@@ -2,8 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -16,7 +14,6 @@ import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import {
   findServiceOffer,
-  readServiceSignupUrl,
   resolveSignupLink,
 } from '@/sync/domains/providerOffers/signupLink';
 import { t } from '@/text';
@@ -30,24 +27,24 @@ export const ConnectedAccountSignupOffer = React.memo(
   function ConnectedAccountSignupOffer(
     props: Readonly<{
       service: Readonly<{ pluginId: string; localId: string }>;
-      authentication: Pick<
-        PluginConnectedAccountAuthenticationV2,
-        'modes'
-      > | null;
+      signupUrl: string | null;
+      placement?: 'settings';
       /** The brand ("Railway"), as the sheet's title names it. */
       serviceName: string;
     }>,
   ) {
     const { theme } = useUnistyles();
     const { cloudPlans } = usePlanSurfaceVisibility();
-    const signupUrl = readServiceSignupUrl(props.authentication);
+    const { signupUrl } = props;
     const offers = useProviderOffers(cloudPlans && signupUrl !== null);
     const showReferralLinks = useSetting('showReferralLinks');
     if (!cloudPlans || signupUrl === null) return null;
     // The block waits for the first answer instead of switching from the plain link to a referral one.
     if (offers.status === 'loading') return null;
+    const offer = findServiceOffer(offers.offers, props.service);
+    if (props.placement === 'settings' && !offer) return null;
     const link = resolveSignupLink({
-      offer: findServiceOffer(offers.offers, props.service),
+      offer,
       signupUrl,
       showReferralLinks,
       platformMode: readProviderOfferPlatformMode(),
@@ -56,7 +53,7 @@ export const ConnectedAccountSignupOffer = React.memo(
     const plainUrl = link.kind === 'referral' ? link.plainUrl : null;
     const testID = 'connect-sheet:signup';
     return (
-      <View style={styles.block} testID={testID}>
+      <View style={[styles.block, props.placement !== 'settings' && styles.sheetBlock]} testID={testID}>
         <Text variant="label" emphasis="medium" style={styles.title} accessibilityRole="header">
           {t('connectedServicesSetup.signupQuestion')}
         </Text>
@@ -114,15 +111,16 @@ export const ConnectedAccountSignupOffer = React.memo(
 );
 
 const styles = StyleSheet.create((theme) => ({
-  // One full-bleed hairline (the sheet's own separator) with the footer's 24 on both sides of it.
   block: {
+    gap: theme.space.s8,
+  },
+  sheetBlock: {
     marginTop: theme.space.s24 - theme.space.s16,
     marginHorizontal: -theme.space.s24,
     paddingHorizontal: theme.space.s24,
     paddingTop: theme.space.s24,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
-    gap: theme.space.s8,
   },
   createRow: {
     flexDirection: 'row',

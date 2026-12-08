@@ -99,6 +99,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     /** Provenance-bearing credential for composed CLI/daemon/app Account ingress. */
     token?: string;
     serverIdentityId?: string;
+    serverUrl?: string;
     features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
     mode?: 'plain' | 'e2ee';
     sharedEnabled?: boolean;
@@ -123,7 +124,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         ? { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }
         : { token };
     const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : null;
-    const serverUrl = `https://secrets-${crypto.randomUUID()}.example.test`;
+    const serverUrl = options.serverUrl ?? `https://secrets-${crypto.randomUUID()}.example.test`;
     const serverIdentityId = options.serverIdentityId ?? `srv_secret_${crypto.randomUUID()}`;
     const features = options.features ?? createRootLayoutFeaturesResponse({ capabilities: {
         serverIdentity: { serverIdentityId },

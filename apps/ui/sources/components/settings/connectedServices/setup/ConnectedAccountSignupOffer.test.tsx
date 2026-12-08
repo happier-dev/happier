@@ -24,6 +24,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { t } from '@/text';
 
 import { ConnectedAccountSignupOffer } from './ConnectedAccountSignupOffer';
+import { readServiceSignupUrl } from '@/sync/domains/providerOffers/signupLink';
 
 // The system browser is the boundary: the links open outside Happier.
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -117,7 +118,7 @@ describe('ConnectedAccountSignupOffer', () => {
     renderScreen(
       <ConnectedAccountSignupOffer
         service={service}
-        authentication={authentication}
+        signupUrl={readServiceSignupUrl(authentication)}
         serviceName="Railway"
       />,
     );

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 
+import { ConnectedAccountSignupOffer } from '@/components/settings/connectedServices/setup/ConnectedAccountSignupOffer';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -201,6 +202,8 @@ export function BundledConversationSettingsSection(props: Readonly<{
       ...(!credentialSourceVisible ? [settingRef('credentialSource')] : [])], reason: t('settingsVoice.pages.search.select', { choice: tLoose(ownAccount.titleKey), control: t('settingsVoice.pages.conversations.payWithTitle') }), group: true }) : null;
   if (!primarySettingsVisible && visibleLinks.length === 0) return <>{accountLeadOnly}{prerequisite}</>;
 
+  const providerNameKey = providerEntry?.presentation?.resources?.titleKey;
+  const signupUrl = typeof descriptor.links.account === 'string' ? descriptor.links.account : null;
   const credentialControls = <>
       {!credentialSourceVisible || !contribution || !credentialDeclaration || !credentialProviderDeclaration ? null : <VoiceCredentialSourceField
         contribution={contribution}
@@ -230,6 +233,14 @@ export function BundledConversationSettingsSection(props: Readonly<{
         onStatusChanged={onCredentialStatusChanged}
         onChanged={onCredentialChanged}
       />}
+      {credentialSettingsVisible && !credentialUsable && contribution && providerNameKey && signupUrl ? (
+        <ConnectedAccountSignupOffer
+          service={contribution}
+          serviceName={tLoose(providerNameKey)}
+          signupUrl={signupUrl}
+          placement="settings"
+        />
+      ) : null}
   </>;
   const credentialSetting = settingRef('credential');
   const sourceSetting = settingRef('credentialSource');

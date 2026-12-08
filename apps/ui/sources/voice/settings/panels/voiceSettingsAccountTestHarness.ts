@@ -31,7 +31,7 @@ export type VoiceSettingsAccountTestHarness = Omit<
 
 /** Real Account Settings owner; only the Home HTTP transport is synthetic. */
 export async function createVoiceSettingsAccountTestHarness(settings: Settings,
-    options: Pick<NonNullable<Parameters<typeof createSecretSettingsTestHarness>[0]>, 'accountId' | 'features' | 'token' | 'serverIdentityId' | 'mode' | 'rawSettings'> = {}): Promise<VoiceSettingsAccountTestHarness> {
+    options: Pick<NonNullable<Parameters<typeof createSecretSettingsTestHarness>[0]>, 'accountId' | 'features' | 'token' | 'serverIdentityId' | 'serverUrl' | 'mode' | 'rawSettings' | 'handleRequest'> = {}): Promise<VoiceSettingsAccountTestHarness> {
     const account = await createSecretSettingsTestHarness({ ...options, settings, voiceEnabled: true, connectedPurposes: { v: 1, bindings: [] } });
     const request = account.request.getMockImplementation();
     if (!request) throw new Error('Voice Settings Account HTTP boundary missing');

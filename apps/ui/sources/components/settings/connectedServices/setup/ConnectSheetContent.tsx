@@ -29,6 +29,7 @@ import { t } from '@/text';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { ConnectedAccountSignupOffer } from './ConnectedAccountSignupOffer';
+import { readServiceSignupUrl } from '@/sync/domains/providerOffers/signupLink';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
@@ -444,7 +445,7 @@ function ConnectAccountSheetLeaf(
       {mode === 'new' && selectedEntry && target.kind !== 'reconnect' ? (
         <ConnectedAccountSignupOffer
           service={selectedEntry.service}
-          authentication={getConnectedAccountAuthentication(selectedEntry.service)}
+          signupUrl={readServiceSignupUrl(getConnectedAccountAuthentication(selectedEntry.service))}
           serviceName={selectedEntry.entry?.shortName ?? selectedEntry.label}
         />
       ) : null}

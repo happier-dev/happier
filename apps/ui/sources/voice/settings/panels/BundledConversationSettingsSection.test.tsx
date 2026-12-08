@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import 'fake-indexeddb/auto';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
+import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -169,10 +171,22 @@ describe('BundledConversationSettingsSection', () => {
   beforeEach(async ({ task }) => {
     vi.clearAllMocks();
     const cold = task.name.startsWith('finishes cold');
-    account = await createVoiceSettingsAccountTestHarness(settingsParse({ experiments: true, featureToggles: { voice: true }, voiceSettingsV1: voiceWith() }),
+    const withOffer = task.name.startsWith('shows the configured signup offer');
+    account = await createVoiceSettingsAccountTestHarness(settingsParse({
+      experiments: true, featureToggles: { voice: true }, voiceSettingsV1: voiceWith(), showReferralLinks: true,
+    }),
       cold ? { serverIdentityId: 'srv_voice_cold_settings', features: createRootLayoutFeaturesResponse({ features: {
         plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
-      } }) } : {});
+      } }) } : withOffer ? {
+        serverUrl: HAPPIER_CLOUD_SERVER_URL,
+        features: createRootLayoutFeaturesResponse({ features: { plans: { enabled: true } } }),
+        handleRequest: async path => path.startsWith('/v1/provider-offers?') ? Response.json({
+          offers: [{
+            pluginId: contribution.pluginId, descriptorId: contribution.localId, kind: 'affiliate',
+            url: 'https://elevenlabs.io/?affiliate=fixture', validUntil: '2030-01-01T00:00:00Z',
+          }],
+        }) : null,
+      } : {});
     provider = createElevenLabsSettingsRuntimeTestHarness({ cold });
     if (!cold) await provider.register();
     nativeAlert.mockReset();
@@ -181,6 +195,7 @@ describe('BundledConversationSettingsSection', () => {
   });
   afterEach(async () => {
     standardCleanup();
+    resetProviderOffersResourceForTests();
     while (disposals.length) await disposals.pop()?.();
     await act(async () => provider.dispose());
     await account?.dispose();
@@ -217,6 +232,12 @@ describe('BundledConversationSettingsSection', () => {
     });
   }
   function config() { return account.settings.voice.providers[providerId]?.config; }
+  it('shows the configured signup offer, its disclosure and a plain link in ElevenLabs saved-key setup', async () => {
+    const screen = await render();
+    await vi.waitFor(() => expect(screen.findByTestId('connect-sheet:signup:disclosure')).toBeTruthy());
+    expect(screen.findByTestId('connect-sheet:signup:plain')).toBeTruthy();
+    await screen.unmount();
+  });
   it('refuses a resource link before its OS effect when external-link Actions are disabled', async () => {
     const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     const canOpen = vi.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
