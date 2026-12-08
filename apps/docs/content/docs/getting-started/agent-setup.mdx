@@ -67,7 +67,8 @@ says to ask.
   own prompts or the agent vendor's sign-in.
 - **The sign-in link belongs to the person.** `happier auth login` prints a
   one-time approval link. Show it only to the person, and never write it to a
-  file, issue, log or message.
+  file, issue, log or shared conversation. If the person can open a terminal
+  on the computer being set up, give them the sign-in command to run there.
 - **Consent before change.** Inspecting is always fine. Ask before installing,
   updating, changing relays, installing automatic startup, or anything that
   stops or restarts a process.
@@ -229,24 +230,30 @@ and only explains what it needs.
 
 ### Step 5: Sign in
 
-Tell the person you are about to show a one-time approval link. Then run:
+Give the person this command to run in their own terminal on the computer
+being set up:
 
 ```bash
 happier auth login --no-open --method web --wait-timeout 600
 ```
 
-It prints a link and waits up to ten minutes for approval. Show the person the
-link and ask them to open it on their phone or in a browser, then approve. If
-they are not signed in there, the app asks them to sign in or create an account
-first, then returns to the approval. Someone creating a new account should back
-it up afterwards, as [Start here](/getting-started) explains. Do not open the
-link yourself. If your shell tool has a shorter timeout
-than ten minutes, run the command in the background and keep reading its
-output.
+Have the person use the same CLI state directory and relay as the rest of the
+setup. Share any alternate `HAPPIER_HOME_DIR` or relay selection with the
+command so they can use it in their terminal.
+
+It prints a link and uses a ten-minute approval wait timeout. Ask the person
+to copy the link from their terminal and open it on their phone or in a browser.
+If they need help reaching the setup computer, help them open their own
+terminal there so they can run the command and keep the approval link private.
+
+If they are not signed in on the device where they open the link, the app asks
+them to sign in or create an account, then returns to the approval. Someone
+creating a new account should back it up afterwards, as
+[Start here](/getting-started) explains.
 
 When it is approved, the command signs this computer in and registers it as one
-of the person's machines. If the wait runs out, that request is gone: run the
-same command again for a new link. If `happier status` later says the computer
+of the person's machines. If the terminal stops waiting before approval,
+run the same command again for a new link. If `happier status` later says the computer
 is signed in but not registered, run `happier auth login` again. It repairs the
 registration without a new approval.
 
