@@ -1,9 +1,28 @@
 import type { ReactNode } from 'react';
 import { Island } from '../../islands';
 import { LITE_PRICE } from '../data/cloudPlans';
+import { STORE_KINDS, storeKindHint, storeKindHref } from '../storeKinds';
+import { USE_CASES } from '../useCases';
 import { R11Nav } from './R11Nav';
 import { R11Footer } from './R11Footer';
 import { R11World } from './R11World';
+
+// The nav hydrates from these links without importing the article or registry catalogs.
+const useCaseLinks = USE_CASES.map(({ slug, icon, label, hint, featured }) => ({
+    slug,
+    icon,
+    label,
+    hint,
+    featured: featured === true,
+}));
+
+const storeLinks = STORE_KINDS.map((kind) => ({
+    id: kind.id,
+    href: storeKindHref(kind.id),
+    icon: kind.icon,
+    label: kind.label,
+    hint: storeKindHint(kind),
+}));
 
 export type R11LayoutProps = {
     activeSlug?: string;
@@ -21,7 +40,7 @@ export function R11Layout({ activeSlug = '', mood = 'daybreak', pattern = 'horiz
     return (
         <div className={`r11-shell${className ? ` ${className}` : ''}`}>
             <Island name="r11-world" component={R11World} props={{ mood, pattern }} />
-            <Island name="r11-nav" component={R11Nav} props={{ activeSlug, litePrice: LITE_PRICE }} />
+            <Island name="r11-nav" component={R11Nav} props={{ activeSlug, litePrice: LITE_PRICE, useCases: useCaseLinks, storeLinks }} />
             <main>{children}</main>
             <Island name="r11-footer" component={R11Footer} />
         </div>
