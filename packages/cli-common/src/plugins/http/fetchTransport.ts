@@ -1,8 +1,16 @@
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, PluginError } from '../errors.js';
 import type { HttpRequest, HttpStreamResponse } from './contracts.js';
 import type { PluginHttpRuntimeAdapter } from './service.js';
 import { readBoundedPluginHttpResponseBody, readDecodedFetchResponseHeaders } from './responseBody.js';
+
+type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
+let actionExecutionResultModulePromise: Promise<ActionExecutionResultModule> | undefined;
+function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
+    return (actionExecutionResultModulePromise ??= import('@happier-dev/protocol/actions/actionExecutionResult').catch(error => {
+        actionExecutionResultModulePromise = undefined;
+        throw error;
+    }));
+}
 
 type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 type Fetch = (input: string, init?: FetchInit) => Promise<Response>;
@@ -21,6 +29,7 @@ export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAda
             if (isPluginError(error)) throw error;
             // Fetch has no acknowledgement; cancellation after dispatch cannot
             // establish whether the remote request took effect.
+            const { projectActionFailureCauseV1 } = await loadActionExecutionResult();
             throw new PluginError({ code: 'outcome_unknown',
                 failureCause: projectActionFailureCauseV1(error, 'plugin.http.execute') });
         }

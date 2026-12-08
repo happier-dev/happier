@@ -1,12 +1,40 @@
 import { isPluginError, PluginError } from '../errors.js';
-import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
-import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedAccountMaterialization } from '../../connectedAccounts/establishedRuntimeTypes.js';
-import { ConnectedAccountHttpHeadersRequestSchema, type ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
-import { CredentialRequestRedirectError } from '../../homeTarget/index.js';
+import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
+import type { JsonValue as StrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/contributions/strictJsonValue';
+import { CredentialRequestRedirectError } from '../../homeTarget/credentialRequestRedirectPolicy.js';
 import { createProviderRedactionLease, redactPluginHttpResponse } from './redaction.js';
 import { readCredentialRedactionValues } from './credentialRedactionValues.js';
 import { mergeAbortSignals, raceWithAbort, type PluginHttpInvocationSeed, type PluginHttpServiceBinding, type StablePluginHttpPurposeHost, type PluginHttpPurposeInjection } from './service.js';
+
+type FailureAuthorPayloadModule = typeof import('@happier-dev/protocol/plugins/actions/failureAuthorPayload');
+type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
+type ConnectedAccountPurposesModule = typeof import('@happier-dev/protocol/connect/connected-account-purposes');
+
+let failureAuthorPayloadModulePromise: Promise<FailureAuthorPayloadModule> | undefined;
+function loadFailureAuthorPayload(): Promise<FailureAuthorPayloadModule> {
+    return (failureAuthorPayloadModulePromise ??= import('@happier-dev/protocol/plugins/actions/failureAuthorPayload').catch(error => {
+        failureAuthorPayloadModulePromise = undefined;
+        throw error;
+    }));
+}
+
+let actionExecutionResultModulePromise: Promise<ActionExecutionResultModule> | undefined;
+function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
+    return (actionExecutionResultModulePromise ??= import('@happier-dev/protocol/actions/actionExecutionResult').catch(error => {
+        actionExecutionResultModulePromise = undefined;
+        throw error;
+    }));
+}
+
+let connectedAccountPurposesModulePromise: Promise<ConnectedAccountPurposesModule> | undefined;
+function loadConnectedAccountPurposes(): Promise<ConnectedAccountPurposesModule> {
+    return (connectedAccountPurposesModulePromise ??= import('@happier-dev/protocol/connect/connected-account-purposes').catch(error => {
+        connectedAccountPurposesModulePromise = undefined;
+        throw error;
+    }));
+}
 
 function refused(): never {
     throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope',
@@ -37,24 +65,35 @@ export function createConnectedAccountHttpPurposeHost<
         publicFailure: PluginError): never;
 }>): StablePluginHttpPurposeHost<Seed, Binding> {
     type RequestContext = Parameters<StablePluginHttpPurposeHost<Seed, Binding>['request']>[0];
-    const sanitizeFailure = (error: unknown, entered: boolean,
-        containsSensitiveValue: (value: string) => boolean): never => {
+    const sanitizeFailure = async (error: unknown, entered: boolean,
+        containsSensitiveValue: (value: string) => boolean): Promise<never> => {
         if (error instanceof CredentialRequestRedirectError) throw error;
         const pluginFailure = isPluginError(error) ? error : undefined;
         const code = pluginFailure && !containsSensitiveValue(pluginFailure.code)
             ? pluginFailure.code : entered ? 'outcome_unknown' : 'credential_unavailable';
-        const authored = pluginFailure && code === pluginFailure.code
-            ? readPluginActionFailureAuthorPayload(readPluginActionError(pluginFailure)?.data) : {};
+        let projectedData: StrictJsonValue | undefined;
+        if (pluginFailure && code === pluginFailure.code) {
+            try { projectedData = cloneStrictPluginJsonValue(pluginFailure.data, 'value') as StrictJsonValue; }
+            catch { projectedData = undefined; }
+        }
+        const authored = projectedData === undefined
+            ? Promise.resolve({} as Readonly<{ details?: StrictJsonValue; remediation?: PluginError['remediation'] }>)
+            : loadFailureAuthorPayload().then(({ readPluginActionFailureAuthorPayload }) =>
+                readPluginActionFailureAuthorPayload(projectedData));
+        const rawFailureCause = pluginFailure?.data.failureCause === undefined
+            ? Promise.resolve(undefined)
+            : loadActionExecutionResult().then(({ readActionFailureCauseV1 }) =>
+                readActionFailureCauseV1(pluginFailure.data.failureCause));
+        const [resolvedAuthored, resolvedFailureCause] = await Promise.all([authored, rawFailureCause]);
         // Credential registration includes JSON-escaped values. Admit each public
         // field independently; private diagnostics and raw Error causes stay local.
         const safeField = <T>(value: T | undefined): T | undefined => value === undefined
             || containsSensitiveValue(JSON.stringify(value)) ? undefined : value;
         const message = pluginFailure && code === pluginFailure.code && pluginFailure.data.message !== undefined
             && !containsSensitiveValue(pluginFailure.data.message) ? pluginFailure.data.message : undefined;
-        const details = safeField(authored.details);
-        const remediation = safeField(authored.remediation);
-        let failureCause = pluginFailure?.data.failureCause === undefined
-            ? undefined : readActionFailureCauseV1(pluginFailure.data.failureCause);
+        const details = safeField(resolvedAuthored.details);
+        const remediation = safeField(resolvedAuthored.remediation);
+        let failureCause = resolvedFailureCause;
         if (failureCause && 'nativeErrorCode' in failureCause && failureCause.nativeErrorCode !== undefined
             && containsSensitiveValue(failureCause.nativeErrorCode)) {
             const { nativeErrorCode: _nativeErrorCode, ...safeCause } = failureCause;
@@ -75,11 +114,12 @@ export function createConnectedAccountHttpPurposeHost<
     // write-back lease; it cannot refresh this capture after unlink. Expiry is
     // therefore visible and retryable at the next invocation, never a reselection.
     const captures = new WeakMap<Seed, Map<string, Promise<Readonly<Record<string, string>>>>>();
-    const prepare = (input: Omit<RequestContext, 'request' | 'execute'> & Readonly<{
+    const prepare = async (input: Omit<RequestContext, 'request' | 'execute'> & Readonly<{
         request: Pick<RequestContext['request'], 'url' | 'method' | 'headers' | 'credentialBinding'>;
     }>) => {
         const binding = input.request.credentialBinding;
         if (binding?.kind !== 'connectedAccountPurpose') return null;
+        const { ConnectedAccountHttpHeadersRequestSchema } = await loadConnectedAccountPurposes();
         const materialization = ConnectedAccountHttpHeadersRequestSchema.safeParse({ kind: 'httpHeaders',
             origin: binding.origin, headerNames: binding.headerNames });
         if (!materialization.success) return refused();
@@ -125,7 +165,7 @@ export function createConnectedAccountHttpPurposeHost<
     };
     return {
         async request(input) {
-            const admission = prepare(input);
+            const admission = await prepare(input);
             if (!admission) return await input.execute();
             const prepared = await admission.materialize();
             let entered = false;
@@ -134,11 +174,11 @@ export function createConnectedAccountHttpPurposeHost<
                 const response = await input.execute(prepared.injection);
                 if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
                 return redactPluginHttpResponse(response, prepared.lease.redact);
-            } catch (error) { return sanitizeFailure(error, entered, prepared.lease.containsSensitiveValue); }
+            } catch (error) { return await sanitizeFailure(error, entered, prepared.lease.containsSensitiveValue); }
             finally { prepared.lease.close(); }
         },
         async requestStream(input) {
-            const admission = prepare(input);
+            const admission = await prepare(input);
             if (!admission) return await input.execute();
             let prepared: Awaited<ReturnType<typeof admission.materialize>> | undefined;
             let response: Awaited<ReturnType<typeof input.execute>> | undefined;
@@ -167,7 +207,7 @@ export function createConnectedAccountHttpPurposeHost<
                 try {
                     input.seed.signal.throwIfAborted();
                     input.signal?.throwIfAborted();
-                    return sanitizeFailure(error, entered, value => prepared?.lease.containsSensitiveValue(value) ?? false);
+                    return await sanitizeFailure(error, entered, value => prepared?.lease.containsSensitiveValue(value) ?? false);
                 } finally { await dispose(); }
             }
         },

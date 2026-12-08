@@ -1,8 +1,10 @@
 import { tailscaleMembershipPrograms } from './providers/tailscale/membership.js';
 import type { BuiltinAccessProviderDefinition } from './types.js';
-import { AccessProviderSelectionV1Schema, accessProviderRefsEqualV1, type AccessProviderContributionV1,
-    type AccessProviderRefV1, type AccessCredentialPurposeRefV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { AccessProviderSelectionV1Schema, accessProviderRefsEqualV1,
+    type AccessProviderRefV1, type AccessCredentialPurposeRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue,
+    type PluginJsonSchemaValidator } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { RelayAccessConfig, RelayAccessProviderDescriptor, RelayAccessProviderId } from './types.js';
 export type { RelayAccessConfig, RelayAccessProviderDescriptor, RelayAccessProviderId, RelayAccessRemedyId } from './types.js';
 
@@ -131,14 +133,29 @@ export function getRelayAccessProviderDescriptor(provider: AccessProviderRefV1):
 }
 export type AccessProviderCatalogEntry = Readonly<{ provider: AccessProviderRefV1; definition: AccessProviderContributionV1 }>;
 
+const compiledConfigSchemaValidators = new WeakMap<object, PluginJsonSchemaValidator>();
+function getCompiledConfigSchemaValidator(configSchema: AccessProviderContributionV1['configSchema']): PluginJsonSchemaValidator {
+    let validator = compiledConfigSchemaValidators.get(configSchema);
+    if (!validator) {
+        validator = compilePluginJsonSchema(configSchema);
+        compiledConfigSchemaValidators.set(configSchema, validator);
+    }
+    return validator;
+}
+
 /** Structural parsing and closed descriptor config admission have one boundary. */
 export function parseRelayAccessConfig(value: unknown, catalog: readonly AccessProviderCatalogEntry[] = relayAccessProviderDescriptors): RelayAccessConfig | null {
     const selection = AccessProviderSelectionV1Schema.safeParse(value);
     if (!selection.success) return null;
-    const descriptor = catalog.find(entry => accessProviderRefsEqualV1(entry.provider, selection.data.provider));
-    if (!descriptor || !isValidPluginJsonSchemaValue(compilePluginJsonSchema(descriptor.definition.configSchema), selection.data.config)) return null;
-    const purposes = new Set(descriptor.definition.credentialPurposes.map(requirement => requirement.purpose));
-    if (selection.data.credentialRefs.some(ref => !purposes.has(ref.purpose))) return null;
+    const provider = selection.data.provider;
+    const descriptor = catalog === relayAccessProviderDescriptors && 'kind' in provider && provider.kind === 'builtin'
+        ? (Object.hasOwn(relayAccessProviderDescriptorsById, provider.id) ? relayAccessProviderDescriptorsById[provider.id] : undefined)
+        : catalog.find(entry => accessProviderRefsEqualV1(entry.provider, provider));
+    if (!descriptor || !isValidPluginJsonSchemaValue(getCompiledConfigSchemaValidator(descriptor.definition.configSchema), selection.data.config)) return null;
+    if (selection.data.credentialRefs.length > 0) {
+        const purposes = new Set(descriptor.definition.credentialPurposes.map(requirement => requirement.purpose));
+        if (selection.data.credentialRefs.some(ref => !purposes.has(ref.purpose))) return null;
+    }
     return selection.data;
 }
 export function createBuiltinRelayAccessSelection(id: RelayAccessProviderId, config: RelayAccessConfig['config'] = {},
@@ -149,5 +166,5 @@ export function createBuiltinRelayAccessSelection(id: RelayAccessProviderId, con
 }
 /** A native/Home display key never grants installed-plugin authority. */
 export function readBuiltinRelayAccessProviderId(provider: AccessProviderRefV1): string | null {
-    return 'kind' in provider && provider.kind === 'builtin' && relayAccessProviderDescriptorsById[provider.id] ? provider.id : null;
+    return 'kind' in provider && provider.kind === 'builtin' && Object.hasOwn(relayAccessProviderDescriptorsById, provider.id) ? provider.id : null;
 }

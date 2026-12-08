@@ -1,13 +1,13 @@
 import { PluginError } from '../errors.js';
 import type { HttpRequest, HttpResponse } from './contracts.js';
-import { resolveCredentialRequestRedirect, CredentialRequestRedirectError, isCredentialRequestHeader } from '../../homeTarget/index.js';
+import { resolveCredentialRequestRedirect, CredentialRequestRedirectError, isCredentialRequestHeader } from '../../homeTarget/credentialRequestRedirectPolicy.js';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 // Moved from the SDK's unused internal constant: the redirect owner enforces it.
 export const MAX_PLUGIN_FETCH_REDIRECTS = 10;
 
-export { isCredentialRequestHeader as isPluginHttpCredentialHeader } from '../../homeTarget/index.js';
+export { isCredentialRequestHeader as isPluginHttpCredentialHeader } from '../../homeTarget/credentialRequestRedirectPolicy.js';
 
 /** Fetch strips Authorization across origins, but cannot enforce our custom-secret policy. */
 export function canFollowPluginHttpRedirectsNatively(

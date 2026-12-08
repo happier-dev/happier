@@ -1,6 +1,6 @@
 import { PluginError } from '../errors.js';
 import type { HttpRequest } from './contracts.js';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/contributions/strictJsonValue';
 
 // Nested HTTP boundaries share one immutable ingress snapshot.
 const admittedRequests = new WeakSet<object>();
@@ -26,7 +26,7 @@ export function snapshotPluginHttpRequest(input: HttpRequest): HttpRequest {
                     ? { ...credentialBinding, headerNames: Object.freeze([...credentialBinding.headerNames]) }
                     : { ...credentialBinding,
                         provider: Object.freeze({ ...credentialBinding.provider }),
-                        parameters: normalizeStrictJsonValue(credentialBinding.parameters) as typeof credentialBinding.parameters },
+                        parameters: cloneStrictPluginJsonValue(credentialBinding.parameters, 'value') as typeof credentialBinding.parameters },
             ) }),
             ...(body === undefined ? {} : { body: new Uint8Array(body) }),
             ...(timeoutMs === undefined ? {} : { timeoutMs }),

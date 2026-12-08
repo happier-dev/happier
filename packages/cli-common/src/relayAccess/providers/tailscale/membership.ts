@@ -1,8 +1,48 @@
 import type { MachineRecipeTargetFactKeyV1, MachineRecipeV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
-import { defineAccessProviderSchemas } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { defineProtocolObject } from '@happier-dev/protocol/plugins/actions/protocolComposableSchema';
+import { AccessCredentialPurposeRefV1Schema } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
+import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { asProtocolZod, projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocolComposableSchema';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 
-const roles = defineAccessProviderSchemas({ config: defineProtocolObject({}, { policy: 'closed' }) });
+let cachedMembershipInputSchemas: Readonly<{
+    join: MachineRecipeV1['inputSchema'];
+    leave: MachineRecipeV1['inputSchema'];
+}> | undefined;
+
+function readTailscaleMembershipInputSchemas() {
+    if (cachedMembershipInputSchemas) return cachedMembershipInputSchemas;
+    const text = () => z.string().check(z.trim(), z.minLength(1));
+    const port = () => z.number().check(z.int(), z.minimum(1), z.maximum(65_535));
+    const routeSchema = z.strictObject({
+        ownerId: text(),
+        hostname: text(),
+        httpsPort: port(),
+        path: z.string().check(z.startsWith('/')),
+        upstream: text(),
+    });
+    const membershipFactsSchema = z.strictObject({
+        profileId: z.nullable(text()),
+        flags: z.array(asProtocolZod(PluginContributionLocalIdSchema))
+            .check(z.refine(values => new Set(values).size === values.length)),
+    });
+    const membershipInput = {
+        machineId: defineProtocolString({ minLength: 1 }),
+        config: defineProtocolObject({}, { policy: 'closed' }),
+        credentialRefs: projectZodProtocolSchema(z.array(AccessCredentialPurposeRefV1Schema)),
+        route: projectZodProtocolSchema(routeSchema).optional(),
+        membership: projectZodProtocolSchema(membershipFactsSchema).optional(),
+    };
+    cachedMembershipInputSchemas = Object.freeze({
+        join: defineProtocolObject({
+            ...membershipInput,
+            // Host custody binds this materialized path into the exact admitted input.
+            setupCredentialFile: defineProtocolString({ minLength: 1 }).optional(),
+        }, { policy: 'closed' }).jsonSchema,
+        leave: defineProtocolObject(membershipInput, { policy: 'closed' }).jsonSchema,
+    });
+    return cachedMembershipInputSchemas;
+}
 
 const connected = { op: 'and' as const, all: [
     { op: 'eq' as const, path: 'BackendState', value: 'Running' },
@@ -67,7 +107,8 @@ export function createTailscaleJoinSteps(binding: Readonly<{
 
 export const tailscaleMembershipPrograms: Readonly<{ join: MachineRecipeV1; leave: MachineRecipeV1 }> = {
     join: {
-        id: 'tailscale-join', revision: '1', title: 'Join Tailscale', inputSchema: roles.joinInput.jsonSchema,
+        id: 'tailscale-join', revision: '1', title: 'Join Tailscale',
+        get inputSchema() { return readTailscaleMembershipInputSchemas().join; },
         steps: createTailscaleJoinSteps({
             credentialFile: { kind: 'input', path: 'setupCredentialFile' },
             credentialInputPath: 'setupCredentialFile',
@@ -75,7 +116,8 @@ export const tailscaleMembershipPrograms: Readonly<{ join: MachineRecipeV1; leav
         }),
     },
     leave: {
-        id: 'tailscale-leave', revision: '2', title: 'Leave Tailscale', inputSchema: roles.leaveInput.jsonSchema,
+        id: 'tailscale-leave', revision: '2', title: 'Leave Tailscale',
+        get inputSchema() { return readTailscaleMembershipInputSchemas().leave; },
         steps: [{ id: 'tailscale-leave', kind: 'command',
             executable: tailscaleLogoutCommand.executable, args: [...tailscaleLogoutCommand.args],
             review: { title: 'Log out of Tailscale', description: 'Leave the current tailnet. This Machine will need to authenticate to join again.' },
