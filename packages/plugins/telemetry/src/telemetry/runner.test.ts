@@ -45,7 +45,8 @@ it('projects worktree findings in one summary read across healthy traces with no
         ]);
         const emitted: unknown[] = [];
         const emit = (async (_event: string, value: unknown) => { emitted.push(value); }) as BackgroundServiceContext['services']['events']['plugin']['emit'];
-        const publish = createDatabaseFindingPublisher(runtime, { signal: new AbortController().signal, services: { events: { plugin: { emit } } } });
+        const publish = createDatabaseFindingPublisher(runtime, { signal: new AbortController().signal,
+            services: { events: { plugin: { emit } }, logger: { warn() {} } } });
         const start = fixture.statements.length;
         await publish({ source, sourceScope: { serverId: 'home', machineId: 'local' }, partition, traceIds: ids,
             selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, subject]])),
@@ -288,6 +289,59 @@ describe('registered production collector runner', () => {
     });
 });
 
+it.each([true, false])('keeps the original database finding failure when emission fails = %s', async emissionFails => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const runtime = await createCaptureRuntime({ database: fixture.db,
+            normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+        const partition = 'environment:assigned';
+        const traceId = 'trace';
+        const requestId = 'request';
+        await runtime.store.write([
+            { id: requestId, worktree: partition, kind: 'span', source: 'otlp', at: 1, traceId,
+                spanId: requestId, spanKind: 2, endpointRoute: '/orders' },
+            ...['orders', 'items'].flatMap(table => [1, 2, 3].map(at => ({
+                id: `${table}-${at}`, worktree: partition, kind: 'query' as const, source: 'otlp' as const,
+                at, traceId, spanId: `${table}-${at}`, parentSpanId: requestId,
+                shape: `SELECT * FROM ${table} WHERE id = $1`, statementKind: 'select' as const,
+                parameterIdentity: String(at), databaseMemberKey: 'database',
+            }))),
+        ]);
+        const emissionError = Object.assign(new Error('Event transport failed'), { code: 'event_transport_unavailable' });
+        const retainedErrorCode = 'SQLITE_FULL';
+        const warn = vi.fn();
+        let attempted = 0;
+        const services = { logger: { warn }, events: { plugin: {
+            async emit() {
+                if (++attempted === 2) {
+                    fixture.failWrites(retainedErrorCode);
+                    if (emissionFails) throw emissionError;
+                }
+                return { status: 'admitted' as const, sequence: attempted, subscriberCount: 1 };
+            },
+        } } };
+        const publish = createDatabaseFindingPublisher(runtime, { signal: new AbortController().signal, services });
+        const pending = publish({
+            source: { kind: 'environment', serverId: 'home', environmentId: 'assigned' },
+            sourceScope: { serverId: 'home', machineId: 'collector' },
+            partition, traceIds: [traceId],
+            selectSubjects: trace => new Map(trace.repeatedQueries.map(repetition => [repetition, {
+                kind: 'database', serverId: 'home', target: { kind: 'binding', bindingId: 'orders-link' },
+            }])),
+        });
+        if (emissionFails) {
+            await expect(pending).rejects.toBe(emissionError);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), { code: retainedErrorCode });
+        } else {
+            await expect(pending).rejects.toMatchObject({ code: retainedErrorCode });
+            expect(warn).not.toHaveBeenCalled();
+        }
+        expect(attempted).toBe(2);
+        expect(await fixture.db.query('SELECT findingId FROM captureDatabaseFindings')).toEqual([]);
+    } finally { fixture.close(); }
+});
+
 it('upgrades legacy finding rows across multiple migration pages without losing live dedupe', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
@@ -305,10 +359,10 @@ it('upgrades legacy finding rows across multiple migration pages without losing 
         ]);
         expect(await fixture.db.query(`SELECT at FROM captureDatabaseFindings WHERE worktree = 'a'`)).toEqual([{ at: 20 }]);
         const store = createCaptureStore(fixture.db, () => {});
-        expect(await store.hasDatabaseFinding('a', 'first')).toBe(true);
+        expect(await store.existingDatabaseFindings('a', ['first'])).toEqual(new Set(['first']));
         await store.clear('a');
-        expect(await store.hasDatabaseFinding('a', 'first')).toBe(false);
-        expect(await store.hasDatabaseFinding('b', String(findings))).toBe(true);
+        expect(await store.existingDatabaseFindings('a', ['first'])).toEqual(new Set());
+        expect(await store.existingDatabaseFindings('b', [String(findings)])).toEqual(new Set([String(findings)]));
     } finally { fixture.close(); }
 });
 

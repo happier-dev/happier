@@ -86,8 +86,9 @@ describe('production collector assignment lifecycle', () => {
             await database.db.execute('INSERT INTO captureSummaries(id,worktree,kind,source,at) VALUES(?,?,?,?,?)',
                 ['query', JSON.stringify(['account', 'home', 'machine', 'project', `local-${i}`]), 'query', 'wire', 1]);
         }
-        await runtime.store.retainDatabaseFinding('environment:offline-finding-only', 'finding-1', 100);
-        await runtime.store.retainDatabaseFinding('environment:active', 'finding-1', 100);
+        const markers = [{ findingId: 'finding-1', at: 100 }];
+        await runtime.store.retainDatabaseFindings('environment:offline-finding-only', markers);
+        await runtime.store.retainDatabaseFindings('environment:active', markers);
         const firstRead = database.queryRows.length;
         const collector = await startTelemetryCollector({ port: 0, runtime,
             readAssignments: async () => assigned ? [{ environmentId: 'active', tokenHash: hash('token-active') }] : [],
@@ -96,8 +97,8 @@ describe('production collector assignment lifecycle', () => {
         try {
             // Only the two retained production partitions cross the database boundary at startup.
             expect(database.queryRows.slice(firstRead)).toEqual([2]);
-            expect(await runtime.store.hasDatabaseFinding('environment:offline-finding-only', 'finding-1')).toBe(false);
-            expect(await runtime.store.hasDatabaseFinding('environment:active', 'finding-1')).toBe(assigned);
+            expect(await runtime.store.existingDatabaseFindings('environment:offline-finding-only', ['finding-1'])).toEqual(new Set());
+            expect((await runtime.store.existingDatabaseFindings('environment:active', ['finding-1'])).has('finding-1')).toBe(assigned);
             expect(collector.endpoint() !== null).toBe(assigned);
             expect(await runtime.store.list({ worktree: JSON.stringify(['account', 'home', 'machine', 'project', 'local-0']), limit: 1 }))
                 .toEqual([expect.objectContaining({ id: 'query' })]);

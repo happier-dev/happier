@@ -2,6 +2,7 @@ import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput,
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { RepeatedQueryEvidence } from '../analysis/requests.js';
 import { automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, databaseEndpointKey, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
@@ -21,7 +22,10 @@ type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Par
 export type WorktreeFindingSubjects = ReadonlyMap<string, AutomationDatabaseFindingSubjectV1>;
 
 export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context: Pick<BackgroundServiceContext, 'signal'> & {
-    services: { events: Pick<BackgroundServiceContext['services']['events'], 'plugin'> };
+    services: {
+        events: Pick<BackgroundServiceContext['services']['events'], 'plugin'>;
+        logger: Pick<BackgroundServiceContext['services']['logger'], 'warn'>;
+    };
 }) {
     return async (input: Readonly<{
         source: DatabaseCaptureSourceV1;
@@ -57,16 +61,40 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
         }
         async function retain(projected: Awaited<ReturnType<typeof project>>, retained?: ReadonlyMap<string, string>) {
             if (!stillActive()) return;
-            for (const { finding, evidenceIds } of projected) {
-                if (retained && !evidenceIds.every(id => retained.has(id))) continue;
-                const { evidenceIdentity, observedWindow } = finding.observation;
-                // The ingest writer serializes first observation with both replay and Clear.
-                // Workbench forwards the stable identity to Home for Event and Run dedupe.
-                if (!await runtime.store.hasDatabaseFinding(partition, evidenceIdentity)) {
-                    await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
+            const eligible = retained
+                ? projected.filter(({ evidenceIds }) => evidenceIds.every(id => retained.has(id)))
+                : projected;
+            if (eligible.length === 0) return;
+            // Batch marker reads and writes within the store's database limits.
+            const seen = new Set(await runtime.store.existingDatabaseFindings(
+                partition,
+                eligible.map(({ finding }) => finding.observation.evidenceIdentity),
+            ));
+            const toRetain: Array<{ findingId: string; at: number }> = [];
+            const retainMarkers = () => runtime.store.retainDatabaseFindings(partition, toRetain);
+            try {
+                for (const { finding } of eligible) {
+                    const { evidenceIdentity, observedWindow } = finding.observation;
+                    // The ingest writer serializes first observation with both replay and Clear.
+                    // Workbench forwards the stable identity to Home for Event and Run dedupe.
+                    if (!seen.has(evidenceIdentity)) {
+                        await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
+                        seen.add(evidenceIdentity);
+                    }
+                    toRetain.push({ findingId: evidenceIdentity, at: observedWindow.toMs });
                 }
-                await runtime.store.retainDatabaseFinding(partition, evidenceIdentity, observedWindow.toMs);
+            } catch (emissionError) {
+                try {
+                    await retainMarkers();
+                } catch (retentionError) {
+                    context.services.logger.warn('Database Capture finding markers could not be retained', {
+                        code: readUnexpectedActionErrorDiagnosticV1(retentionError).errorCode,
+                    });
+                } finally {
+                    throw emissionError;
+                }
             }
+            await retainMarkers();
         }
         // A newly arrived parent can complete a trace whose query spans were committed earlier.
         const querySource = source.kind === 'environment' ? 'otlp' : 'wire';

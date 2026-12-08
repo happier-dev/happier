@@ -21,6 +21,9 @@ export const productionFindingMigration: DaemonDatabaseMigration = {
 };
 
 export const databaseFindingRetention = { table: 'captureDatabaseFindings', timeColumn: 'at', changeKeyColumn: 'worktree' } as const;
+const retainDatabaseFindingUpsert = captureUpsert(databaseFindingRetention.table, ['worktree', 'findingId', 'at'],
+    'ON CONFLICT(worktree,findingId) DO UPDATE SET at = excluded.at WHERE excluded.at > captureDatabaseFindings.at');
+const existingDatabaseFindingsSql = `SELECT findingId FROM captureDatabaseFindings WHERE worktree = ? AND findingId IN (SELECT value FROM json_each(?))`;
 
 export const databaseFindingMigration: DaemonDatabaseMigration = {
     version: 12,
@@ -62,15 +65,46 @@ export function createProductionFindingStore(
         => Promise<{ rows: readonly T[]; pageSize: number }>,
 ) {
     return {
-        async hasDatabaseFinding(worktree: string, findingId: string): Promise<boolean> {
-            const rows = await db.query(`SELECT 1 FROM captureDatabaseFindings WHERE worktree = ? AND findingId = ?`,
-                [worktree, findingId]);
-            return rows.length > 0;
+        async existingDatabaseFindings(worktree: string, findingIds: readonly string[]): Promise<ReadonlySet<string>> {
+            const unique = [...new Set(findingIds)];
+            if (unique.length === 0) return new Set();
+            const found = new Set<string>();
+            const budget = limits.maximumInputBytes - Buffer.byteLength(existingDatabaseFindingsSql) - Buffer.byteLength(worktree) - 16;
+            let chunk: string[] = [];
+            let bytes = 2;
+            const flush = async () => {
+                if (chunk.length === 0) return;
+                const rows = await db.query<{ findingId: string }>(existingDatabaseFindingsSql, [worktree, JSON.stringify(chunk)]);
+                for (const row of rows) found.add(String(row.findingId));
+                chunk = [];
+                bytes = 2;
+            };
+            for (const id of unique) {
+                const entryBytes = Buffer.byteLength(JSON.stringify(id)) + (chunk.length > 0 ? 1 : 0);
+                if (chunk.length > 0 && (chunk.length >= limits.maximumResultRows || bytes + entryBytes > budget)) {
+                    await flush();
+                }
+                chunk.push(id);
+                bytes += entryBytes;
+            }
+            await flush();
+            return found;
         },
-        async retainDatabaseFinding(worktree: string, findingId: string, at: number) {
-            await db.execute(`INSERT INTO captureDatabaseFindings(worktree,findingId,at) VALUES(?,?,?)
-                ON CONFLICT(worktree,findingId) DO UPDATE SET at = excluded.at
-                WHERE excluded.at > captureDatabaseFindings.at`, [worktree, findingId, at]);
+        async retainDatabaseFindings(worktree: string, findings: readonly Readonly<{ findingId: string; at: number }>[]) {
+            if (findings.length === 0) return;
+            const maxAtById = new Map<string, number>();
+            for (const { findingId, at } of findings) {
+                const previous = maxAtById.get(findingId);
+                if (previous === undefined || at > previous) maxAtById.set(findingId, at);
+            }
+            await db.transaction(async tx => {
+                function* rows() {
+                    for (const [findingId, at] of maxAtById) {
+                        yield [worktree, findingId, at];
+                    }
+                }
+                await writeCaptureRows(tx, retainDatabaseFindingUpsert, rows());
+            });
         },
         async retainProductionFindings(worktree: string, observations: readonly PluginEventObservationV1[]) {
             if (observations.length === 0) return;

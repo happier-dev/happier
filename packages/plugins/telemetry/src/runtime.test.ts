@@ -399,7 +399,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
         const f = await fixture();
         const publisher = createDatabaseFindingPublisher(f.runtime, {
             signal: new AbortController().signal,
-            services: { events: { plugin: {
+            services: { logger: { warn() {} }, events: { plugin: {
                 async emit() { throw new Error('A single request without SQL is not a database finding'); },
                 subscribe() { throw new Error('Finding publication does not subscribe'); },
             } } },
@@ -431,7 +431,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
         const events: unknown[] = [];
         const publisher = createDatabaseFindingPublisher(f.runtime, {
             signal: new AbortController().signal,
-            services: { events: { plugin: {
+            services: { logger: { warn() {} }, events: { plugin: {
                 async emit(_localId, payload) {
                     events.push(payload);
                     return { status: 'admitted', sequence: events.length, subscriberCount: 1 };

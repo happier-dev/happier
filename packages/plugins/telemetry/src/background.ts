@@ -170,7 +170,7 @@ export function createCaptureBackgroundOwner() {
     opening ??= acquireRuntime(context).then(lease => {
      if (plugin && logger) {
       const publishFinding = createDatabaseFindingPublisher(lease.runtime, {
-       signal: context.signal, services: { events: { plugin } },
+       signal: context.signal, services: { events: { plugin }, logger },
       });
       state.publishWorktreeFindings = input => {
        void publishFinding(input).catch(() => {
