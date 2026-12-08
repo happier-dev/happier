@@ -1,5 +1,5 @@
 import { KeyTree, crypto } from 'privacy-kit';
-import { readServerKeyrings, type ServerKeyring } from './serverKeyring';
+import { readLegacyServerSealingSecret, readServerKeyrings, type ServerKeyring } from './serverKeyring';
 
 type SealingKeys = ServerKeyring;
 
@@ -37,9 +37,11 @@ export function hasActiveServerSealingKey(): boolean {
     return activeKey !== null;
 }
 
-export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!, sealingKeys?: SealingKeys, env = process.env) {
-    const { storage: configured } = readServerKeyrings(env, masterSecret, sealingKeys);
-    const nextLegacyTree = new KeyTree(await crypto.deriveSecureKey({ key: masterSecret, usage: 'happy-server-tokens' }));
+export async function initEncrypt(masterSecret?: string, sealingKeys?: SealingKeys, env = process.env) {
+    const legacySecret = masterSecret ?? readLegacyServerSealingSecret(env);
+    if (legacySecret === undefined) throw new Error('Legacy server sealing secret is required');
+    const { storage: configured } = readServerKeyrings(env, legacySecret, sealingKeys);
+    const nextLegacyTree = new KeyTree(await crypto.deriveSecureKey({ key: legacySecret, usage: 'happy-server-tokens' }));
     const nextActive = configured ? {
         id: configured.active.id,
         tree: new KeyTree(await crypto.deriveSecureKey({ key: configured.active.secret, usage: 'happy-server-sealing-v2' })),

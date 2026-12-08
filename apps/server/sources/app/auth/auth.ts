@@ -2,7 +2,7 @@ import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readS
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
-import { createServerAuthPurposeKeyReader, readServerKeyrings } from '@/modules/serverKeyring';
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -593,7 +593,7 @@ class AuthModule {
     }
 
     private requireMasterSecret(env: NodeJS.ProcessEnv): string {
-        const masterSecret = (env.HANDY_MASTER_SECRET ?? "").toString().trim();
+        const masterSecret = readLegacyServerMasterSecret(env);
         if (!masterSecret) {
             throw new Error("HANDY_MASTER_SECRET is required");
         }

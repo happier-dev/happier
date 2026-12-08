@@ -6,6 +6,7 @@ import {
     type BackfilledMigrationStage,
 } from "@/migrations/backfilledMigrationDeployment";
 import { initEncrypt } from "@/modules/encrypt";
+import { readLegacyServerMasterSecret, readLegacyServerSealingSecret } from "@/modules/serverKeyring";
 import { createDbMaintenanceClient, type DbProvider } from "@/storage/db";
 
 import {
@@ -21,11 +22,11 @@ async function initializeMigrationEncryption({ provider, env }: MigrationTarget)
     const keyEnv = { ...env };
     if (provider === "sqlite" || provider === "pglite") {
         await Promise.all([
-            keyEnv.HANDY_MASTER_SECRET?.trim() ? undefined : loadExistingHandyMasterSecret(keyEnv),
+            readLegacyServerMasterSecret(keyEnv) ? undefined : loadExistingHandyMasterSecret(keyEnv),
             loadExistingStorageSealingKeyring(keyEnv),
         ]);
     }
-    const masterSecret = keyEnv.HANDY_MASTER_SECRET;
+    const masterSecret = readLegacyServerSealingSecret(keyEnv);
     if (!masterSecret?.trim()) {
         throw new Error("Sealing Direct Team recipient material requires the Home's existing HANDY_MASTER_SECRET");
     }

@@ -23,8 +23,13 @@ export function parseServerKeyring(value: unknown): ServerKeyring {
     return { active, previous };
 }
 
+/** The original sealing derivation consumed the environment bytes verbatim. */
+export function readLegacyServerSealingSecret(env: NodeJS.ProcessEnv): string | undefined {
+    return env.HANDY_MASTER_SECRET;
+}
+
 export function readLegacyServerMasterSecret(env: NodeJS.ProcessEnv): string | undefined {
-    return env.HANDY_MASTER_SECRET?.trim() || undefined;
+    return readLegacyServerSealingSecret(env)?.trim() || undefined;
 }
 
 export function readServerKeyring(raw: string | undefined): ServerKeyring | undefined {

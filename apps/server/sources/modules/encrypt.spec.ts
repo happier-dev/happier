@@ -3,6 +3,17 @@ import { decryptBytes, encryptBytes, encryptBytesChunks, initEncrypt, readSealed
     symmetricEnvelopeOverheadBytes } from './encrypt';
 
 describe('server sealed storage key rotation', () => {
+    it('opens legacy data using the exact master secret from the supplied Home environment', async () => {
+        const path = ['storage', 'legacy-environment'];
+        const value = new TextEncoder().encode('private value');
+        const legacySecret = 'legacy storage key with trailing space ';
+        await initEncrypt(legacySecret);
+        const sealed = encryptBytes(path, value);
+
+        await initEncrypt(undefined, undefined, { HANDY_MASTER_SECRET: legacySecret });
+        expect(decryptBytes(path, sealed)).toEqual(value);
+    });
+
     it('reads legacy and previous-key values across rotations and seals new values with the active key', async () => {
         const path = ['storage', 'rotation-test'];
         const value = new TextEncoder().encode('private value');
