@@ -13049,6 +13049,21 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         openA11y: 'Browser öffnen',
         openHint: 'Öffnet den Browser.',
         openDisabledA11y: 'Browser nicht verfügbar',
+        targetSwitcher: {
+            userBrowserTitle: 'Deine Chrome-Tabgruppe (Angemeldet)',
+            userBrowserConsequence:
+                'Nutzt deine angemeldeten Tabs in einer farbigen happier-Tabgruppe.',
+            managedTitle: 'Verwalteter Browser (Sauberes Profil)',
+            managedConsequence:
+                'Führt ein isoliertes Browserprofil ohne persönliche Anmeldungen aus.',
+            zeroHostPermissionsFooter:
+                'Keine Host-Berechtigungen — Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
+            agentDriving: 'Agent steuert',
+            youHaveControl: 'Du hast die Kontrolle',
+            takeControl: 'Kontrolle übernehmen',
+            handBack: 'Kontrolle zurückgeben',
+            extensionDisconnected: 'Erweiterung getrennt',
+        },
     },
 
     browserLaunchpad: {

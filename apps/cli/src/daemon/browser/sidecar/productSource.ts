@@ -604,7 +604,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                             browserSessionId: command.browserSessionId, viewId: command.viewId });
                     }
                 },
-                supportsOpenView: (command) => !disposal && command.target.kind === 'externalUrl',
+                supportsOpenView: (command) =>
+                    !disposal && command.target.kind === 'externalUrl' && command.engineOverride !== 'userBrowser',
                 ownsView: (view) => {
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing && Boolean(session?.result?.adapter.ownsView(view));

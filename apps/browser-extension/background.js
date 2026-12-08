@@ -1,0 +1,862 @@
+export const NATIVE_HOST_NAME = 'dev.happier.browser';
+export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
+const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
+const CHUNK_THRESHOLD_BYTES = 900 * 1024;
+const CHUNK_DATA_CHARS = 600 * 1024;
+const MAX_CONSOLE_ERRORS_PER_TAB = 50;
+
+const BLOCKED_CDP_PREFIXES = ['Browser.', 'Target.', 'SystemInfo.'];
+const BLOCKED_CDP_EXACT = new Set([
+  'Network.getCookies',
+  'Network.getAllCookies',
+  'Storage.getCookies',
+]);
+
+export function isAllowedNavigationUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === 'about:blank') return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidCdpMethodShape(method) {
+  if (typeof method !== 'string') return false;
+  const trimmed = method.trim();
+  if (!trimmed || trimmed !== method || /\s/.test(method)) return false;
+  const dotIndex = trimmed.indexOf('.');
+  if (dotIndex <= 0 || dotIndex === trimmed.length - 1) return false;
+  return true;
+}
+
+export function isAllowedCdpCommand(method, params) {
+  if (!isValidCdpMethodShape(method)) {
+    return { allowed: false, code: 'cdp_method_blocked', reason: 'Malformed CDP method.' };
+  }
+  for (const prefix of BLOCKED_CDP_PREFIXES) {
+    if (method.startsWith(prefix)) {
+      return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
+    }
+  }
+  if (BLOCKED_CDP_EXACT.has(method)) {
+    return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
+  }
+  if (method === 'Page.navigate') {
+    const url = params && typeof params === 'object' ? params.url : undefined;
+    if (!isAllowedNavigationUrl(url)) {
+      return { allowed: false, code: 'url_scheme_blocked', reason: 'Only http:, https:, and about:blank URLs are allowed.' };
+    }
+  }
+  return { allowed: true };
+}
+
+/**
+ * In-page closed-ShadowRoot "Happier" agent pointer & click ripple (CSP-safe via adoptedStyleSheets).
+ * Executed on-demand only on actively controlled tabs; removed immediately on detach.
+ */
+function renderHappierAgentPointerInPage(x, y, click) {
+  try {
+    const HOST_ATTR = 'data-happier-agent-pointer';
+    let host = document.querySelector(`[${HOST_ATTR}]`);
+    let state = window.__happierAgentPointerState;
+
+    if (!host || !state) {
+      host = document.createElement('div');
+      host.setAttribute(HOST_ATTR, '1');
+      host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+      const shadow = host.attachShadow({ mode: 'closed' });
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(`
+        .pointer {
+          position: fixed;
+          top: 0;
+          left: 0;
+          transform: translate3d(-100px, -100px, 0);
+          transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          pointer-events: none;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        .dot {
+          width: 12px;
+          height: 12px;
+          border-radius: 999px;
+          background: #d97706;
+          border: 2px solid #fff;
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+        }
+        .pill {
+          background: rgba(24, 24, 27, 0.92);
+          color: #fff;
+          font-size: 11px;
+          font-weight: 600;
+          padding: 2px 7px;
+          border-radius: 999px;
+          letter-spacing: 0.01em;
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+        }
+        .ripple {
+          position: fixed;
+          width: 28px;
+          height: 28px;
+          margin-left: -14px;
+          margin-top: -14px;
+          border-radius: 999px;
+          border: 2px solid #d97706;
+          opacity: 0.9;
+          transform: scale(0.4);
+          transition: transform 320ms ease-out, opacity 320ms ease-out;
+          pointer-events: none;
+        }
+      `);
+      shadow.adoptedStyleSheets = [sheet];
+      const pointer = document.createElement('div');
+      pointer.className = 'pointer';
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      const pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.textContent = 'Happier';
+      pointer.appendChild(dot);
+      pointer.appendChild(pill);
+      shadow.appendChild(pointer);
+      (document.documentElement || document.body).appendChild(host);
+      state = { host, shadow, pointer };
+      window.__happierAgentPointerState = state;
+    }
+
+    state.pointer.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+
+    if (click) {
+      const ripple = document.createElement('div');
+      ripple.className = 'ripple';
+      ripple.style.left = `${Math.round(x)}px`;
+      ripple.style.top = `${Math.round(y)}px`;
+      state.shadow.appendChild(ripple);
+      requestAnimationFrame(() => {
+        ripple.style.transform = 'scale(1.6)';
+        ripple.style.opacity = '0';
+      });
+      setTimeout(() => ripple.remove(), 350);
+    }
+  } catch {
+    // Non-fatal: CSP or custom attachShadow overrides never fail automation steps.
+  }
+}
+
+function removeHappierAgentPointerInPage() {
+  try {
+    const state = window.__happierAgentPointerState;
+    if (state && state.host) {
+      state.host.remove();
+    }
+    delete window.__happierAgentPointerState;
+    const leftover = document.querySelector('[data-happier-agent-pointer]');
+    if (leftover) leftover.remove();
+  } catch {
+    // Non-fatal cleanup.
+  }
+}
+
+function utf8ToBase64(text) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(text, 'utf8').toString('base64');
+  }
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(base64) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(base64, 'base64').toString('utf8');
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+export function createExtensionController(chromeApi) {
+  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, sessionLabel: string, groupId: number, mine: boolean }>} */
+  const attachedTabs = new Map();
+  /** @type {Map<string, number>} */
+  const sessionGroups = new Map();
+  /** @type {Map<string, { total: number, parts: Array<string | undefined>, received: number }>} */
+  const inboundChunks = new Map();
+  /** @type {Map<number, Array<Record<string, unknown>>>} */
+  const tabConsoleErrors = new Map();
+
+  function recordTabConsoleError(tabId, entry) {
+    let list = tabConsoleErrors.get(tabId);
+    if (!list) {
+      list = [];
+      tabConsoleErrors.set(tabId, list);
+    }
+    list.push(entry);
+    if (list.length > MAX_CONSOLE_ERRORS_PER_TAB) {
+      list.splice(0, list.length - MAX_CONSOLE_ERRORS_PER_TAB);
+    }
+  }
+
+  let nativePort = null;
+  let connected = false;
+  let initialized = false;
+
+  const supportsCdpAutomation = Boolean(chromeApi.debugger && chromeApi.tabGroups);
+
+  function formatGroupTitle(sessionLabel) {
+    const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'session';
+    return `happier · ${label}`;
+  }
+
+  async function persistAttachedTabs() {
+    if (!chromeApi.storage?.session) return;
+    const entries = [...attachedTabs.values()];
+    await chromeApi.storage.session.set({ [STORAGE_SESSION_KEY]: entries });
+  }
+
+  async function restoreAttachedTabs() {
+    if (!chromeApi.storage?.session) return;
+    const data = await chromeApi.storage.session.get(STORAGE_SESSION_KEY);
+    const entries = Array.isArray(data?.[STORAGE_SESSION_KEY]) ? data[STORAGE_SESSION_KEY] : [];
+    for (const entry of entries) {
+      if (entry && typeof entry.tabId === 'number') {
+        attachedTabs.set(entry.tabId, entry);
+        if (typeof entry.sessionLabel === 'string' && typeof entry.groupId === 'number') {
+          sessionGroups.set(entry.sessionLabel, entry.groupId);
+        }
+      }
+    }
+    syncKeepaliveAlarm();
+  }
+
+  function syncKeepaliveAlarm() {
+    if (!chromeApi.alarms) return;
+    if (attachedTabs.size > 0) {
+      chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
+    } else {
+      void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
+    }
+  }
+
+  function postToNativeHost(payload) {
+    if (!nativePort) return;
+    const serialized = JSON.stringify(payload);
+    if (new TextEncoder().encode(serialized).length <= CHUNK_THRESHOLD_BYTES) {
+      nativePort.postMessage(payload);
+      return;
+    }
+    const base64 = utf8ToBase64(serialized);
+    const chunkId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const total = Math.ceil(base64.length / CHUNK_DATA_CHARS);
+    for (let index = 0; index < total; index += 1) {
+      const data = base64.slice(index * CHUNK_DATA_CHARS, (index + 1) * CHUNK_DATA_CHARS);
+      nativePort.postMessage({
+        __happierChunk: true,
+        chunkId,
+        index,
+        total,
+        data,
+      });
+    }
+  }
+
+  function ensureNativeConnection() {
+    if (nativePort) return nativePort;
+    if (!chromeApi.runtime?.connectNative) return null;
+    const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
+    nativePort = port;
+    connected = true;
+
+    port.onMessage.addListener((rawMessage) => {
+      const assembled = reassembleChunk(rawMessage);
+      if (assembled !== undefined) {
+        void handleNativeMessage(assembled);
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      nativePort = null;
+      connected = false;
+      inboundChunks.clear();
+    });
+
+    postToNativeHost({
+      kind: 'hello',
+      browser: supportsCdpAutomation ? 'chromium' : 'firefox',
+      capabilities: {
+        cdpAutomation: supportsCdpAutomation,
+        activeTabCapture: true,
+      },
+      extensionVersion: chromeApi.runtime.getManifest?.().version ?? '0.1.0',
+    });
+
+    return port;
+  }
+
+  function reassembleChunk(raw) {
+    if (!raw || typeof raw !== 'object' || raw.__happierChunk !== true) {
+      return raw;
+    }
+    const { chunkId, index, total, data } = raw;
+    if (
+      typeof chunkId !== 'string' ||
+      !chunkId ||
+      !Number.isInteger(index) ||
+      !Number.isInteger(total) ||
+      total <= 0 ||
+      index < 0 ||
+      index >= total ||
+      typeof data !== 'string'
+    ) {
+      return undefined;
+    }
+    let bucket = inboundChunks.get(chunkId);
+    if (!bucket) {
+      bucket = { total, parts: new Array(total), received: 0 };
+      inboundChunks.set(chunkId, bucket);
+    } else if (bucket.total !== total) {
+      return undefined;
+    }
+    if (bucket.parts[index] === undefined) {
+      bucket.parts[index] = data;
+      bucket.received += 1;
+    }
+    if (bucket.received === bucket.total) {
+      inboundChunks.delete(chunkId);
+      try {
+        return JSON.parse(base64ToUtf8(bucket.parts.join('')));
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  async function ensureSessionTabGroup(tabId, sessionLabel) {
+    const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'session';
+    const existingGroupId = sessionGroups.get(label);
+    let groupId;
+    if (typeof existingGroupId === 'number') {
+      try {
+        groupId = await chromeApi.tabs.group({ tabIds: [tabId], groupId: existingGroupId });
+      } catch {
+        groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+      }
+    } else {
+      groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+    }
+    sessionGroups.set(label, groupId);
+    if (chromeApi.tabGroups?.update) {
+      await chromeApi.tabGroups.update(groupId, {
+        title: formatGroupTitle(label),
+        color: 'orange',
+      });
+    }
+    return groupId;
+  }
+
+  async function clearPointerOverlay(tabId) {
+    if (!chromeApi.scripting?.executeScript) return;
+    try {
+      await chromeApi.scripting.executeScript({
+        target: { tabId },
+        func: removeHappierAgentPointerInPage,
+      });
+    } catch {
+      // Tab may already be closed or restricted.
+    }
+  }
+
+  async function showPointerOverlay(tabId, x, y, click) {
+    if (!chromeApi.scripting?.executeScript) return;
+    try {
+      await chromeApi.scripting.executeScript({
+        target: { tabId },
+        func: renderHappierAgentPointerInPage,
+        args: [x, y, Boolean(click)],
+      });
+    } catch {
+      // Non-fatal on restricted pages.
+    }
+  }
+
+  async function attachDebuggerToTab({ tabId, sessionLabel, groupId, mine }) {
+    await chromeApi.debugger.attach({ tabId }, '1.3');
+    try {
+      await chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    } catch {
+      // Non-fatal if browser version does not support focus emulation.
+    }
+    try {
+      await chromeApi.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
+    } catch {
+      // Non-fatal if browser version does not support Runtime.enable.
+    }
+    const targetId = `tab-${tabId}`;
+    const sessionId = `ext-tab-${tabId}`;
+    const record = {
+      tabId,
+      targetId,
+      sessionId,
+      sessionLabel: sessionLabel || 'session',
+      groupId,
+      mine: Boolean(mine),
+    };
+    attachedTabs.set(tabId, record);
+    syncKeepaliveAlarm();
+    await persistAttachedTabs();
+    return record;
+  }
+
+  async function detachTabRecord(tabId, { reason, closeIfMine }) {
+    const record = attachedTabs.get(tabId);
+    if (!record) return { closed: false };
+
+    attachedTabs.delete(tabId);
+    tabConsoleErrors.delete(tabId);
+    syncKeepaliveAlarm();
+    await persistAttachedTabs();
+    await clearPointerOverlay(tabId);
+
+    if (reason !== 'debugger_on_detach') {
+      try {
+        await chromeApi.debugger.detach({ tabId });
+      } catch {
+        // Already detached.
+      }
+    }
+
+    let closed = false;
+    if (closeIfMine && record.mine) {
+      try {
+        await chromeApi.tabs.remove(tabId);
+        closed = true;
+      } catch {
+        // Tab may already be closed.
+      }
+    } else if (closeIfMine && !record.mine) {
+      // Never close a user-owned tab; only ungroup and detach.
+      try {
+        await chromeApi.tabs.ungroup(tabId);
+      } catch {
+        // Already ungrouped.
+      }
+    }
+
+    if (reason) {
+      const lifecycleReason =
+        reason === 'canceled_by_user'
+          ? 'user_revoked'
+          : reason === 'group_exit' || reason === 'tab_closed'
+            ? reason
+            : 'debugger_detached';
+      postToNativeHost({
+        kind: 'tab_lifecycle',
+        event: 'detached',
+        targetId: record.targetId,
+        sessionId: record.sessionId,
+        mine: record.mine,
+        reason: lifecycleReason,
+      });
+    }
+
+    return { closed };
+  }
+
+  function findTabRecordByTargetId(targetId) {
+    for (const record of attachedTabs.values()) {
+      if (record.targetId === targetId) return record;
+    }
+    return null;
+  }
+
+  async function handleNativeMessage(message) {
+    if (!message || typeof message !== 'object') return;
+    const { kind, requestId } = message;
+
+    const replyOk = (result) => {
+      if (requestId) {
+        postToNativeHost({ kind: 'bridge_reply', requestId, ok: true, result });
+      }
+    };
+    const replyError = (errorCode, error) => {
+      if (requestId) {
+        postToNativeHost({ kind: 'bridge_reply', requestId, ok: false, errorCode, error });
+      }
+    };
+
+    try {
+      if (kind === 'open_tab') {
+        if (!supportsCdpAutomation) {
+          replyError('adapter_unavailable', 'Tab-group CDP automation requires a Chromium-based browser.');
+          return;
+        }
+        if (!isAllowedNavigationUrl(message.url)) {
+          replyError('url_scheme_blocked', 'Only http:, https:, and about:blank URLs are allowed.');
+          return;
+        }
+        const tab = await chromeApi.tabs.create({
+          url: message.url,
+          active: Boolean(message.focus),
+        });
+        const groupId = await ensureSessionTabGroup(tab.id, message.sessionLabel);
+        const record = await attachDebuggerToTab({
+          tabId: tab.id,
+          sessionLabel: message.sessionLabel || 'session',
+          groupId,
+          mine: true,
+        });
+        replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: true });
+        return;
+      }
+
+      if (kind === 'attach_tab') {
+        if (!supportsCdpAutomation) {
+          replyError('adapter_unavailable', 'Tab-group CDP automation requires a Chromium-based browser.');
+          return;
+        }
+        const tabId = Number(message.tabId);
+        if (!Number.isInteger(tabId)) {
+          replyError('bridge_command_failed', 'attach_tab requires an integer tabId.');
+          return;
+        }
+        await chromeApi.tabs.get(tabId);
+        const groupId = await ensureSessionTabGroup(tabId, message.sessionLabel);
+        const record = await attachDebuggerToTab({
+          tabId,
+          sessionLabel: message.sessionLabel || 'session',
+          groupId,
+          mine: false,
+        });
+        postToNativeHost({
+          kind: 'tab_lifecycle',
+          event: 'attached',
+          targetId: record.targetId,
+          sessionId: record.sessionId,
+          mine: false,
+        });
+        replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
+        return;
+      }
+
+      if (kind === 'close_tab') {
+        const record = findTabRecordByTargetId(message.targetId);
+        if (!record) {
+          replyOk({ closed: false });
+          return;
+        }
+        const outcome = await detachTabRecord(record.tabId, {
+          reason: null,
+          closeIfMine: true,
+        });
+        replyOk(outcome);
+        return;
+      }
+
+      if (kind === 'detach_all') {
+        for (const tabId of [...attachedTabs.keys()]) {
+          await detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false });
+        }
+        replyOk({ detached: true });
+        return;
+      }
+
+      if (kind === 'cdp_command') {
+        if (!supportsCdpAutomation) {
+          replyError('adapter_unavailable', 'CDP commands require a Chromium-based browser.');
+          return;
+        }
+        const policy = isAllowedCdpCommand(message.method, message.params);
+        if (!policy.allowed) {
+          replyError(policy.code, policy.reason);
+          return;
+        }
+        const record = findTabRecordByTargetId(message.targetId);
+        if (!record) {
+          replyError('debugger_detached', 'Target tab is not attached.');
+          return;
+        }
+        if (
+          message.method === 'Input.dispatchMouseEvent' &&
+          message.params &&
+          typeof message.params.x === 'number' &&
+          typeof message.params.y === 'number'
+        ) {
+          void showPointerOverlay(
+            record.tabId,
+            message.params.x,
+            message.params.y,
+            message.params.type === 'mousePressed',
+          );
+        }
+        const result = await chromeApi.debugger.sendCommand(
+          { tabId: record.tabId },
+          message.method,
+          message.params || {},
+        );
+        replyOk(result ?? {});
+        return;
+      }
+
+      if (kind === 'cdp_browser_command') {
+        const policy = isAllowedCdpCommand(message.method, message.params);
+        if (!policy.allowed) {
+          replyError(policy.code, policy.reason);
+          return;
+        }
+        replyError('cdp_method_blocked', 'Browser-scoped CDP commands are not permitted on the extension bridge.');
+      }
+    } catch (error) {
+      replyError('bridge_command_failed', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function triggerActiveTabCapture({ mode, destination, sessionId }) {
+    ensureNativeConnection();
+    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    const activeTab = tabs[0];
+    if (!activeTab || typeof activeTab.id !== 'number') {
+      return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
+    }
+    if (!chromeApi.scripting?.executeScript) {
+      return { ok: false, errorCode: 'scripting_unavailable', error: 'Scripting API unavailable.' };
+    }
+    const results = await chromeApi.scripting.executeScript({
+      target: { tabId: activeTab.id },
+      files: ['capture.js'],
+    });
+    const captureHelperResult = results?.[0]?.result;
+    let payload = captureHelperResult;
+    if (mode !== 'tab' && chromeApi.scripting.executeScript) {
+      const modeResults = await chromeApi.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        func: (captureMode) =>
+          typeof window.__happierRunActiveTabCapture === 'function'
+            ? window.__happierRunActiveTabCapture(captureMode)
+            : null,
+        args: [mode],
+      });
+      payload = modeResults?.[0]?.result ?? payload;
+    }
+
+    if (payload && typeof payload === 'object' && payload.cancelled === true) {
+      return { ok: false, cancelled: true };
+    }
+
+    const isConsoleCapture = mode === 'console' || mode === 'console_errors';
+    if (isConsoleCapture) {
+      const cdpErrors = tabConsoleErrors.get(activeTab.id) ?? [];
+      const pageErrors =
+        payload && typeof payload === 'object' && Array.isArray(payload.errors) ? payload.errors : [];
+      const combinedErrors = [...cdpErrors, ...pageErrors].slice(-MAX_CONSOLE_ERRORS_PER_TAB);
+      payload = {
+        ...(payload && typeof payload === 'object' ? payload : {}),
+        kind: 'console',
+        url: activeTab.url,
+        title: activeTab.title,
+        errors: combinedErrors,
+        capturedAt: Date.now(),
+      };
+    }
+
+    postToNativeHost({
+      kind: 'capture_submit',
+      mode: isConsoleCapture ? 'console' : mode || 'tab',
+      destination: destination || 'active_session',
+      ...(sessionId ? { sessionId } : {}),
+      url: activeTab.url,
+      title: activeTab.title,
+      payload,
+    });
+    return { ok: true };
+  }
+
+  async function init() {
+    if (initialized) return;
+    initialized = true;
+    await restoreAttachedTabs();
+    ensureNativeConnection();
+
+    if (chromeApi.debugger?.onDetach) {
+      chromeApi.debugger.onDetach.addListener((source, reason) => {
+        if (typeof source?.tabId !== 'number') return;
+        const normalizedReason = reason === 'canceled_by_user' ? 'canceled_by_user' : 'debugger_detached';
+        void detachTabRecord(source.tabId, {
+          reason: normalizedReason,
+          closeIfMine: false,
+        });
+      });
+    }
+
+    if (chromeApi.debugger?.onEvent) {
+      chromeApi.debugger.onEvent.addListener((source, method, params) => {
+        if (typeof source?.tabId !== 'number') return;
+        const record = attachedTabs.get(source.tabId);
+        if (!record) return;
+
+        if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
+          const args = Array.isArray(params.args) ? params.args : [];
+          const text = args
+            .map((arg) => {
+              if (!arg || typeof arg !== 'object') return String(arg ?? '');
+              if (arg.value !== undefined) return String(arg.value);
+              if (typeof arg.description === 'string') return arg.description;
+              return typeof arg.type === 'string' ? `[${arg.type}]` : '';
+            })
+            .filter(Boolean)
+            .join(' ');
+          recordTabConsoleError(source.tabId, {
+            source: 'console',
+            level: 'error',
+            text: text || 'Console error',
+            timestamp: typeof params.timestamp === 'number' ? params.timestamp : Date.now(),
+          });
+        } else if (method === 'Runtime.exceptionThrown') {
+          const details = params?.exceptionDetails;
+          const text =
+            (typeof details?.exception?.description === 'string' && details.exception.description) ||
+            (typeof details?.text === 'string' && details.text) ||
+            'Uncaught exception';
+          recordTabConsoleError(source.tabId, {
+            source: 'exception',
+            level: 'error',
+            text,
+            ...(typeof details?.url === 'string' ? { url: details.url } : {}),
+            ...(typeof details?.lineNumber === 'number' ? { lineNumber: details.lineNumber } : {}),
+            timestamp: typeof params?.timestamp === 'number' ? params.timestamp : Date.now(),
+          });
+        } else if (method === 'Page.frameNavigated' && !params?.frame?.parentId) {
+          tabConsoleErrors.delete(source.tabId);
+        }
+
+        postToNativeHost({
+          kind: 'cdp_event',
+          sessionId: record.sessionId,
+          method,
+          params,
+        });
+      });
+    }
+
+    if (chromeApi.tabs?.onUpdated) {
+      chromeApi.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+        if (changeInfo.status === 'loading' || 'url' in changeInfo) {
+          tabConsoleErrors.delete(tabId);
+        }
+        if (!('groupId' in changeInfo)) return;
+        const newGroupId = changeInfo.groupId;
+        const existing = attachedTabs.get(tabId);
+
+        // Drag-out: user dragged attached tab out of its happier · <session> group
+        if (existing && newGroupId !== existing.groupId) {
+          void detachTabRecord(tabId, { reason: 'group_exit', closeIfMine: false });
+          return;
+        }
+
+        // Drag-in: user dragged an unattached tab into a tracked happier · <session> group
+        if (!existing && typeof newGroupId === 'number' && newGroupId >= 0) {
+          for (const [sessionLabel, trackedGroupId] of sessionGroups.entries()) {
+            if (trackedGroupId === newGroupId) {
+              void attachDebuggerToTab({
+                tabId,
+                sessionLabel,
+                groupId: newGroupId,
+                mine: false,
+              })
+                .then((record) => {
+                  postToNativeHost({
+                    kind: 'tab_lifecycle',
+                    event: 'attached',
+                    targetId: record.targetId,
+                    sessionId: record.sessionId,
+                    mine: false,
+                    url: tab?.url,
+                  });
+                })
+                .catch(() => {
+                  // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.
+                });
+              break;
+            }
+          }
+        }
+      });
+    }
+
+    if (chromeApi.tabs?.onRemoved) {
+      chromeApi.tabs.onRemoved.addListener((tabId) => {
+        tabConsoleErrors.delete(tabId);
+        if (attachedTabs.has(tabId)) {
+          void detachTabRecord(tabId, { reason: 'tab_closed', closeIfMine: false });
+        }
+      });
+    }
+
+    if (chromeApi.alarms?.onAlarm) {
+      chromeApi.alarms.onAlarm.addListener((alarm) => {
+        if (alarm?.name === KEEPALIVE_ALARM_NAME && attachedTabs.size === 0) {
+          void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
+        }
+      });
+    }
+
+    if (chromeApi.runtime?.onMessage) {
+      chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+        if (!msg || typeof msg !== 'object') return false;
+        if (msg.kind === 'popup_status') {
+          sendResponse({
+            connected,
+            supportsCdpAutomation,
+            attachedCount: attachedTabs.size,
+            attachedTabs: [...attachedTabs.values()].map((t) => ({
+              targetId: t.targetId,
+              sessionLabel: t.sessionLabel,
+              mine: t.mine,
+            })),
+          });
+          return false;
+        }
+        if (msg.kind === 'popup_detach_all') {
+          void handleNativeMessage({ kind: 'detach_all' }).then(() => sendResponse({ ok: true }));
+          return true;
+        }
+        if (msg.kind === 'popup_capture') {
+          void triggerActiveTabCapture({
+            mode: msg.mode,
+            destination: msg.destination,
+            sessionId: msg.sessionId,
+          }).then((res) => sendResponse(res));
+          return true;
+        }
+        return false;
+      });
+    }
+  }
+
+  return {
+    init,
+    handleNativeMessage,
+    triggerActiveTabCapture,
+    getAttachedTabs: () => new Map(attachedTabs),
+    isConnected: () => connected,
+  };
+}
+
+if (typeof globalThis.chrome !== 'undefined' && globalThis.chrome?.runtime?.id) {
+  const controller = createExtensionController(globalThis.chrome);
+  void controller.init();
+}

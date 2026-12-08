@@ -233,8 +233,17 @@ export function isProjectAccountRowActionIdV1(actionId: string): actionId is (ty
     return (PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 as readonly string[]).includes(actionId);
 }
 export const DECISION_ACTION_IDS = ['approval.request.decide', 'session.permission.respond'] as const;
-import { BROWSER_EXTENSION_ACTION_IDS, BROWSER_PROFILE_ACTION_IDS, BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS } from './actionIdsBrowser.js';
+import {
+  BROWSER_BRIDGE_ACTION_IDS,
+  BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
+  BROWSER_BRIDGE_CONTROL_ACTION_IDS,
+  BROWSER_EXTENSION_ACTION_IDS,
+  BROWSER_PROFILE_ACTION_IDS,
+  BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS,
+} from './actionIdsBrowser.js';
 export {
+  BROWSER_BRIDGE_ACTION_IDS, BROWSER_BRIDGE_CONTROL_ACTION_IDS, BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
+  isBrowserBridgeActionIdV1, type BrowserBridgeActionIdV1,
   BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS,
   isBrowserExtensionActionIdV1, isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1,
   BROWSER_PROFILE_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS, isBrowserProfileActionIdV1,
@@ -967,6 +976,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   browser_control: [
     ...BROWSER_PROFILE_ACTION_IDS,
     ...BROWSER_EXTENSION_ACTION_IDS,
+    ...BROWSER_BRIDGE_CONTROL_ACTION_IDS,
     'browser.profile.logins.import',
     'browser.view.list',
     'browser.workspace.open',
@@ -1004,6 +1014,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.context.attachToComposer',
     'browser.context.attachToAgentTurn',
     'browser.context.clear',
+    ...BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
   ],
   browser_automation: [
     'browser.automation.status',

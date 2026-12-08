@@ -41,6 +41,10 @@ import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationRequestSchem
   ProcessLaunchNotificationResultSchema, invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { resolveTrackedSessionRunnerIdentity } from './sessions/sessionReportCorrelation';
 import { registerSkillControlRoutes } from '@/prompts/skills/store/controlRoutes';
+import {
+  registerExtensionBridgeControlRoutes,
+  type ExtensionCdpControlTransport,
+} from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
 import { SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
@@ -804,9 +808,11 @@ export function createDaemonControlApp({
   readPluginCatalogProjection,
   isMachineRoleActive,
   withSessionAccountContext,
+  extensionBridge,
 }: {
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
+  extensionBridge?: ExtensionCdpControlTransport;
   trackedSessionsByKey?: TrackedSessionMap;
   getChildren: () => TrackedSession[];
   machineId: string;
@@ -1562,6 +1568,9 @@ export function createDaemonControlApp({
   });
 
   registerSkillControlRoutes(app, { skillStore, skillUsageRecorder, getChildren, trackedSessionsByKey, requireAuth, isShuttingDown: isDaemonQuiescing });
+  if (extensionBridge) {
+    registerExtensionBridgeControlRoutes(app, { requireAuth, bridge: extensionBridge });
+  }
 
 
   // Least-privilege gate for the execution-run connected-services bridge. Accepts only the scoped
@@ -4740,9 +4749,11 @@ export function startDaemonControlServer({
   readPluginCatalogProjection,
   isMachineRoleActive,
   withSessionAccountContext,
+  extensionBridge,
 }: {
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
+  extensionBridge?: ExtensionCdpControlTransport;
   trackedSessionsByKey?: TrackedSessionMap;
   getChildren: () => TrackedSession[];
   machineId: string;
@@ -4879,6 +4890,7 @@ export function startDaemonControlServer({
     const app = createDaemonControlApp({
       skillStore,
       skillUsageRecorder,
+      extensionBridge,
       trackedSessionsByKey,
       getChildren,
       machineId,

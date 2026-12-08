@@ -1,0 +1,265 @@
+import type { BrowserBridgeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  BrowserBridgeAttachTabInputV1Schema,
+  BrowserBridgeCaptureToTargetInputV1Schema,
+  BrowserBridgeDetachAllInputV1Schema,
+  BrowserBridgeInstallHostInputV1Schema,
+  BrowserBridgeStatusInputV1Schema,
+  BrowserBridgeStatusResultV1Schema,
+} from '@happier-dev/protocol/actions/browserBridgeActions';
+
+import { browserCommandScope } from '../control/types';
+import {
+  redactExtensionBridgeCapturePayload,
+  type ExtensionBridgeControlAdapter,
+} from './extensionBridgeBrokerAdapter';
+import {
+  checkExtensionBridgeCustodyAccess,
+  ExtensionBridgeTransportError,
+  type ExtensionBridgeCapturePayload,
+  type ExtensionCdpControlTransport,
+} from './extensionCdpControlTransport';
+import {
+  installNativeHostManifests,
+  SUPPORTED_CHROMIUM_BROWSERS,
+  type NativeHostPlatform,
+  type SupportedChromiumBrowser,
+} from './installNativeHost';
+
+const SUPPORTED_BROWSER_SET = new Set<string>(SUPPORTED_CHROMIUM_BROWSERS);
+
+export type BrowserBridgeActionHandler = Readonly<{
+  execute(
+    actionId: BrowserBridgeActionIdV1,
+    input: unknown,
+    context?: Parameters<typeof browserCommandScope>[0],
+  ): Promise<unknown>;
+  dispose(): void;
+}>;
+
+export type CreateExtensionBridgeActionHandlerInput = Readonly<{
+  bridge: ExtensionCdpControlTransport;
+  custodianAccountId?: string;
+  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'>;
+  hostExecutablePath?: string;
+  defaultExtensionIds?: readonly string[];
+  installHost?: typeof installNativeHostManifests;
+  homeDir?: string;
+  platform?: NativeHostPlatform;
+  onCaptureAccepted?: (
+    capture: ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>,
+  ) => Promise<void> | void;
+}>;
+
+export function createExtensionBridgeActionHandler(
+  options: CreateExtensionBridgeActionHandlerInput,
+): BrowserBridgeActionHandler {
+  const attachedTargetIds = new Set<string>();
+  const installHost = options.installHost ?? installNativeHostManifests;
+
+  const unsubscribeLifecycle = options.bridge.subscribeLifecycle((event) => {
+    if (event.event === 'attached') {
+      attachedTargetIds.add(event.targetId);
+    } else if (event.event === 'detached') {
+      attachedTargetIds.delete(event.targetId);
+    }
+  });
+
+  function checkCustody(context?: Parameters<typeof browserCommandScope>[0]) {
+    const scope = browserCommandScope(context);
+    return {
+      scope,
+      decision: checkExtensionBridgeCustodyAccess({
+        custodianAccountId: options.custodianAccountId,
+        scope,
+      }),
+    };
+  }
+
+  return {
+    async execute(actionId, rawInput, context) {
+      const { scope, decision } = checkCustody(context);
+
+      if (actionId === 'browser.bridge.status') {
+        BrowserBridgeStatusInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return {
+            ok: false,
+            errorCode: 'permission_denied',
+            error: decision.message,
+          };
+        }
+        const connected = options.bridge.isConnected();
+        return BrowserBridgeStatusResultV1Schema.parse({
+          status: connected ? 'connected' : 'disconnected',
+          attachedTabCount: connected ? attachedTargetIds.size : 0,
+        });
+      }
+
+      if (actionId === 'browser.bridge.installHost') {
+        const input = BrowserBridgeInstallHostInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return {
+            status: 'unavailable',
+            code: 'permission_denied',
+            message: decision.message,
+          };
+        }
+        let browsers: SupportedChromiumBrowser[] | undefined;
+        if (input.browsers) {
+          const invalid = input.browsers.filter((b) => !SUPPORTED_BROWSER_SET.has(b));
+          if (invalid.length > 0) {
+            return {
+              status: 'unavailable',
+              code: 'platform_unsupported',
+              message: `Unsupported browser target(s): ${invalid.join(', ')}.`,
+            };
+          }
+          browsers = input.browsers as SupportedChromiumBrowser[];
+        }
+        const extensionIds = input.extensionIds ?? options.defaultExtensionIds ?? [];
+        const hostExecutablePath = options.hostExecutablePath ?? process.execPath;
+        try {
+          const installed = await installHost({
+            hostExecutablePath,
+            extensionIds,
+            ...(browsers ? { browsers } : {}),
+            ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+            ...(options.platform ? { platform: options.platform } : {}),
+          });
+          return {
+            status: 'installed',
+            writtenPaths: installed.written.map((target) => target.manifestPath),
+          };
+        } catch (error) {
+          return {
+            status: 'unavailable',
+            code: 'install_failed',
+            message: error instanceof Error ? error.message : 'Failed to install native messaging host.',
+          };
+        }
+      }
+
+      if (actionId === 'browser.bridge.attachTab') {
+        const input = BrowserBridgeAttachTabInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return {
+            status: 'failed',
+            errorCode: 'permission_denied',
+            message: decision.message,
+          };
+        }
+        try {
+          const handle = await options.bridge.attachTab({
+            ...scope,
+            tabId: input.tabId,
+            ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
+          });
+          attachedTargetIds.add(handle.targetId);
+          return {
+            status: 'attached',
+            targetId: handle.targetId,
+            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+            mine: false as const,
+          };
+        } catch (error) {
+          if (error instanceof ExtensionBridgeTransportError) {
+            const errorCode =
+              error.code === 'permission_denied'
+                ? 'permission_denied'
+                : error.code === 'user_revoked'
+                  ? 'user_revoked'
+                  : error.message.toLowerCase().includes('tab not found')
+                    ? 'tab_not_found'
+                    : 'adapter_unavailable';
+            return {
+              status: 'failed',
+              errorCode,
+              message: error.message,
+            };
+          }
+          return {
+            status: 'failed',
+            errorCode: 'adapter_unavailable',
+            message: error instanceof Error ? error.message : 'Failed to attach browser tab.',
+          };
+        }
+      }
+
+      if (actionId === 'browser.bridge.detachAll') {
+        BrowserBridgeDetachAllInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return {
+            status: 'failed',
+            errorCode: 'permission_denied',
+            message: decision.message,
+          };
+        }
+        const detachedCount = attachedTargetIds.size;
+        try {
+          await options.bridge.detachAll(scope);
+          attachedTargetIds.clear();
+          return {
+            status: 'detached',
+            detachedCount,
+          };
+        } catch (error) {
+          const errorCode =
+            error instanceof ExtensionBridgeTransportError && error.code === 'permission_denied'
+              ? 'permission_denied'
+              : 'adapter_unavailable';
+          return {
+            status: 'failed',
+            errorCode,
+            message: error instanceof Error ? error.message : 'Failed to detach browser extension tabs.',
+          };
+        }
+      }
+
+      if (actionId === 'browser.bridge.captureToTarget') {
+        const input = BrowserBridgeCaptureToTargetInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return {
+            status: 'failed',
+            errorCode: 'permission_denied',
+            message: decision.message,
+          };
+        }
+        const rawCapture: ExtensionBridgeCapturePayload = {
+          mode: input.mode,
+          destination: input.destination,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(input.url ? { url: input.url } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          payload: input.payload,
+        };
+        const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
+        try {
+          await options.onCaptureAccepted?.(redactedCapture);
+          return {
+            status: 'captured',
+            destination: redactedCapture.destination,
+            ...(redactedCapture.sessionId ? { sessionId: redactedCapture.sessionId } : {}),
+            redacted: redactedCapture.redacted,
+          };
+        } catch (error) {
+          return {
+            status: 'failed',
+            errorCode: 'target_unavailable',
+            message: error instanceof Error ? error.message : 'Capture target is unavailable.',
+          };
+        }
+      }
+
+      return {
+        ok: false,
+        errorCode: 'runtime_action_disabled',
+        error: `runtime_action_disabled:browser:unsupported_bridge_action:${String(actionId)}`,
+      };
+    },
+    dispose() {
+      unsubscribeLifecycle();
+      attachedTargetIds.clear();
+    },
+  };
+}

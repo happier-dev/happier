@@ -1,0 +1,395 @@
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+
+import { startDaemonControlServer } from '@/daemon/controlServer';
+import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { createBrowserRoutePublication } from '../control/routePublication';
+import type { BrowserDaemonControlRoutes } from '../control/routes';
+import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
+import {
+  createExtensionCdpControlTransport,
+  type ExtensionBridgeCapturePayload,
+} from './extensionCdpControlTransport';
+import {
+  EXTENSION_BRIDGE_EVENTS_PATH,
+  EXTENSION_BRIDGE_REPLY_PATH,
+} from './nativeHost';
+
+async function readNdjsonStream(
+  response: Response,
+  onFrame: (frame: Record<string, unknown>) => void | Promise<void>,
+): Promise<void> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) {
+          await onFrame(JSON.parse(line) as Record<string, unknown>);
+        }
+        nl = buffer.indexOf('\n');
+      }
+    }
+  } catch {
+    // Stream aborted when disconnecting the simulated extension bridge.
+  }
+}
+
+describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  });
+
+  it('executes all 5 browser.bridge.* actions end-to-end through runtimeActionExecutor with strict custody and capture redaction', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-actions-'));
+    tempDirs.push(tempHome);
+
+    const custodianAccountId = 'acct-custodian-bridge';
+    const guestAccountId = 'acct-guest-bridge';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const controlToken = 'bridge-actions-control-token';
+    const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
+
+    const handler = createExtensionBridgeActionHandler({
+      bridge: extensionBridge,
+      custodianAccountId,
+      hostExecutablePath: '/usr/local/bin/happier',
+      homeDir: tempHome,
+      platform: 'linux',
+      onCaptureAccepted: (capture) => {
+        acceptedCaptures.push(capture);
+      },
+    });
+
+    const execute = createBrowserDaemonRuntimeActionExecutor({
+      bridge: handler,
+      featureGate: { isEnabled: () => true, refresh: async () => {} },
+    });
+
+    const custodianContext = {
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+      },
+    };
+    const guestContext = {
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: guestAccountId,
+        custodianAccountId,
+      },
+    };
+
+    const controlServer = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'machine-bridge-actions',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken,
+      extensionBridge,
+    });
+
+    const streamAbort = new AbortController();
+    try {
+      // 1. browser.bridge.status — disconnected before stream connects, refused for guest
+      expect(
+        await execute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'disconnected',
+        attachedTabCount: 0,
+      });
+
+      expect(
+        await execute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: guestContext,
+        }),
+      ).toMatchObject({
+        ok: false,
+        errorCode: 'permission_denied',
+      });
+
+      // 2. browser.bridge.installHost — writes manifest for custodian, refuses guest
+      const guestInstall = await execute({
+        actionId: 'browser.bridge.installHost',
+        input: { browsers: ['chrome'], extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
+        context: guestContext,
+      });
+      expect(guestInstall).toMatchObject({
+        status: 'unavailable',
+        code: 'permission_denied',
+      });
+
+      const custodianInstall = await execute({
+        actionId: 'browser.bridge.installHost',
+        input: { browsers: ['chrome'], extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
+        context: custodianContext,
+      });
+      expect(custodianInstall).toMatchObject({
+        status: 'installed',
+        writtenPaths: [expect.stringContaining('dev.happier.browser.json')],
+      });
+      const writtenPath = (custodianInstall as { writtenPaths: string[] }).writtenPaths[0]!;
+      const writtenManifest = JSON.parse(await readFile(writtenPath, 'utf8')) as { path: string; allowed_origins: string[] };
+      expect(writtenManifest.path).toBe('/usr/local/bin/happier');
+      expect(writtenManifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
+
+      // Connect simulated extension over live controlServer HTTP routes
+      const baseUrl = `http://127.0.0.1:${controlServer.port}`;
+      const authHeaders = {
+        'x-happier-daemon-token': controlToken,
+        'content-type': 'application/json',
+      };
+      let resolveReady!: () => void;
+      const bridgeReady = new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      });
+      const eventsResponse = await fetch(`${baseUrl}${EXTENSION_BRIDGE_EVENTS_PATH}`, {
+        headers: { 'x-happier-daemon-token': controlToken },
+        signal: streamAbort.signal,
+      });
+      const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
+        if (frame.kind === 'bridge_ready') {
+          resolveReady();
+          return;
+        }
+        if (frame.kind === 'attach_tab' && typeof frame.requestId === 'string') {
+          await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              kind: 'bridge_reply',
+              requestId: frame.requestId,
+              ok: true,
+              result: { targetId: `chrome-tab-${String(frame.tabId)}`, sessionId: 'cdp-sess-attach-1' },
+            }),
+          });
+        } else if (frame.kind === 'detach_all' && typeof frame.requestId === 'string') {
+          await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              kind: 'bridge_reply',
+              requestId: frame.requestId,
+              ok: true,
+              result: { detached: true },
+            }),
+          });
+        }
+      });
+      await bridgeReady;
+
+      // 3. browser.bridge.attachTab — refuses guest, succeeds for custodian and updates status
+      const guestAttach = await execute({
+        actionId: 'browser.bridge.attachTab',
+        input: { browserSessionId: 'sess-bridge-1', tabId: 42 },
+        context: guestContext,
+      });
+      expect(guestAttach).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+
+      const custodianAttach = await execute({
+        actionId: 'browser.bridge.attachTab',
+        input: { browserSessionId: 'sess-bridge-1', tabId: 42, sessionLabel: 'Debug Tab' },
+        context: custodianContext,
+      });
+      expect(custodianAttach).toEqual({
+        status: 'attached',
+        targetId: 'chrome-tab-42',
+        sessionId: 'cdp-sess-attach-1',
+        mine: false,
+      });
+
+      expect(
+        await execute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'connected',
+        attachedTabCount: 1,
+      });
+
+      // 4. browser.bridge.detachAll — refuses guest, succeeds for custodian and clears attached count
+      const guestDetach = await execute({
+        actionId: 'browser.bridge.detachAll',
+        input: {},
+        context: guestContext,
+      });
+      expect(guestDetach).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+
+      const custodianDetach = await execute({
+        actionId: 'browser.bridge.detachAll',
+        input: {},
+        context: custodianContext,
+      });
+      expect(custodianDetach).toEqual({
+        status: 'detached',
+        detachedCount: 1,
+      });
+
+      expect(
+        await execute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'connected',
+        attachedTabCount: 0,
+      });
+
+      // 5. browser.bridge.captureToTarget — refuses guest, redacts sensitive URL/headers/values for custodian
+      const guestCapture = await execute({
+        actionId: 'browser.bridge.captureToTarget',
+        input: {
+          mode: 'tab',
+          destination: 'active_session',
+          sessionId: 'sess-bridge-1',
+          url: 'https://app.example.com/secret?token=super-secret-query#frag',
+          payload: { text: 'leaked' },
+        },
+        context: guestContext,
+      });
+      expect(guestCapture).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+      expect(acceptedCaptures).toHaveLength(0);
+
+      const custodianCapture = await execute({
+        actionId: 'browser.bridge.captureToTarget',
+        input: {
+          mode: 'element',
+          destination: 'side_chat',
+          sessionId: 'sess-bridge-1',
+          url: 'https://app.example.com/billing?token=topsecret123#hash-secret',
+          title: 'Billing',
+          payload: {
+            text: 'Password is my-secret-passphrase in DOM',
+            sensitiveValues: ['my-secret-passphrase'],
+            headers: {
+              authorization: 'Bearer secret-jwt',
+              'x-public': 'ok',
+            },
+          },
+        },
+        context: custodianContext,
+      });
+      expect(custodianCapture).toEqual({
+        status: 'captured',
+        destination: 'side_chat',
+        sessionId: 'sess-bridge-1',
+        redacted: true,
+      });
+      expect(acceptedCaptures).toHaveLength(1);
+      expect(acceptedCaptures[0]?.url).toBe('https://app.example.com/billing');
+      expect(JSON.stringify(acceptedCaptures[0]?.payload)).not.toContain('my-secret-passphrase');
+      expect(JSON.stringify(acceptedCaptures[0]?.payload)).not.toContain('secret-jwt');
+      expect(JSON.stringify(acceptedCaptures[0]?.payload)).toContain('[REDACTED]');
+
+      streamAbort.abort();
+      await streamTask;
+    } finally {
+      streamAbort.abort();
+      handler.dispose();
+      extensionBridge.dispose();
+      await controlServer.stop();
+    }
+  });
+
+  it('publishes browser.bridge.* handler on control routes via createBrowserRoutePublication without managed Chromium', async () => {
+    const custodianAccountId = 'acct-pub-custodian';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const credentials = { token: 'fixture', encryption: null } as const;
+    const features = FeaturesResponseSchema.parse({
+      features: {
+        browser: {
+          enabled: true,
+          viewTargets: { enabled: true },
+          internal: { enabled: true },
+          sidecar: { enabled: false },
+          context: { enabled: true },
+        },
+      },
+    });
+    let publishedControl: BrowserDaemonControlRoutes | null = null;
+    const publication = createBrowserRoutePublication({
+      params: {
+        machineId: 'machine-pub-bridge',
+        credentials,
+        serverBaseUrl: 'http://127.0.0.1:3030',
+        processEnv: {},
+        getApiMachineForSessions: () => null,
+        daemonSessionMutationCustody: createDaemonSessionMutationCustody({ credentials }),
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+      },
+      runtimeActionRouteProviderTarget: {
+        setBrowserDaemonControlRoutesProvider: (provider) => {
+          publishedControl = provider?.() ?? null;
+        },
+      },
+      readSessionAccountId: () => custodianAccountId,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+    });
+    try {
+      await publication.refreshBrowserRouteOwners();
+      expect(publishedControl).not.toBeNull();
+      const execute = createBrowserDaemonRuntimeActionExecutor({
+        resolveControl: () => publishedControl,
+        featureGate: { isEnabled: (id) => id === 'browser.context', refresh: async () => {} },
+      });
+      const statusResult = await execute({
+        actionId: 'browser.bridge.status',
+        input: {},
+        context: {
+          authorization: {
+            kind: 'session.browser',
+            actorAccountId: custodianAccountId,
+            custodianAccountId,
+          },
+        },
+      });
+      expect(statusResult).toEqual({ status: 'disconnected', attachedTabCount: 0 });
+    } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+});

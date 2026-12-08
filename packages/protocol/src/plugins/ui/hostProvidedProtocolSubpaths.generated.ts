@@ -174,6 +174,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/approvalProfiles',
     '@happier-dev/protocol/actions/approvedOperationV1',
     '@happier-dev/protocol/actions/blockingApprovalCoordinator',
+    '@happier-dev/protocol/actions/browserBridgeActions',
     '@happier-dev/protocol/actions/browserExtensionActions',
     '@happier-dev/protocol/actions/browserMachineRole',
     '@happier-dev/protocol/actions/capabilityRulesActionIdsV1',

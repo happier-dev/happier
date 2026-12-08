@@ -2,6 +2,7 @@ import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import { createRecordingActionSpecFamily } from './recording.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS, BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS } from '../browserExtensionActions.js';
+import { BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS, BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS } from '../browserBridgeActions.js';
 import { BrowserProfileLoginsImportV1Schema, BrowserProfileLoginsImportResultV1Schema } from '../../browser/profile/loginsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BrowserProfileV1Schema } from '../../browser/profile/v1.js';
@@ -249,6 +250,11 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.extensions.remove': 'Remove browser extension',
   'browser.extensions.openActionPopup': 'Open extension popup',
   'browser.extensions.openOptions': 'Open extension options',
+  'browser.bridge.status': 'Get browser extension bridge status',
+  'browser.bridge.installHost': 'Install browser extension native host',
+  'browser.bridge.attachTab': 'Attach existing browser tab to session group',
+  'browser.bridge.detachAll': 'Detach all browser extension tabs',
+  'browser.bridge.captureToTarget': 'Capture active browser tab to Session or Side Chat',
   'browser.profile.logins.import': 'Import browser logins',
   'browser.sandbox.install': 'Install managed browser sandbox permission',
   'browser.control.takeControl': 'Yield browser control to the human',
@@ -333,6 +339,11 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.extensions.remove': 'Remove an installed extension from its managed browser profile. Changes apply when the profile restarts.',
   'browser.extensions.openActionPopup': 'Open an installed extension popup as a normal managed browser view.',
   'browser.extensions.openOptions': 'Open an installed extension options page as a normal managed browser view.',
+  'browser.bridge.status': 'Read the connection status and active tab-group summary for the companion browser extension bridge.',
+  'browser.bridge.installHost': 'Write the OS-native messaging host manifest for the companion browser extension bridge.',
+  'browser.bridge.attachTab': 'Move an existing browser tab into the session tab group and attach debugger control (Ask by default; configurable to Allow; custodian-only).',
+  'browser.bridge.detachAll': 'Detach debugger control from all tabs managed by the companion browser extension bridge without closing user-owned tabs.',
+  'browser.bridge.captureToTarget': 'Send a user-triggered activeTab capture (tab, picked element, or console error) through daemon redaction to an Active Session or Side Chat.',
   'browser.profile.logins.import': 'Copy selected logins into a managed browser profile. The Session agent and anyone who can drive this browser can use these logins.',
   'browser.sandbox.install': 'Install an executable-scoped AppArmor userns profile for this machine’s managed Chromium. Approval is required by default; the human must separately authorize sudo on that machine.',
   'browser.control.takeControl': 'Interrupt browser automation and yield control to the human through the existing controller owner.',
@@ -421,6 +432,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.profile.delete': BrowserProfileTargetInputSchema,
   ...browserRecording.inputSchemas,
   ...BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS,
+  ...BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS,
   'browser.profile.logins.import': BrowserProfileLoginsImportV1Schema,
   'browser.sandbox.install': BrowserSandboxInstallInputV1Schema,
   'browser.control.takeControl': BrowserTakeControlCommandV1Schema,
@@ -499,7 +511,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
 
 // Keep declaration emission tied to the named schemas rather than expanding
 // every nested Browser context/diagnostic schema into this lookup's declaration.
-const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS & {
+const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS & typeof BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS & {
   'browser.profile.list': typeof BrowserProfileListResultSchema;
   'browser.profile.create': typeof BrowserProfileCreateResultSchema;
   'browser.profile.select': typeof BrowserProfileSelectResultSchema;
@@ -549,6 +561,7 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.profile.select': BrowserProfileSelectResultSchema,
   'browser.profile.delete': BrowserProfileDeleteResultSchema,
   ...BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS,
+  ...BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS,
   'browser.profile.logins.import': BrowserProfileLoginsImportResultV1Schema,
   'browser.sandbox.install': BrowserSandboxInstallResultV1Schema,
   'browser.control.takeControl': z.union([BrowserCommandDispatchResultV1Schema, BrowserAutomationInterruptedResultV1Schema]),
@@ -705,6 +718,9 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.extensions.enable': { agentDefault: 'authority' },
     'browser.extensions.disable': { agentDefault: 'authority' },
     'browser.extensions.remove': { agentDefault: 'authority' },
+    'browser.bridge.installHost': { agentDefault: 'authority' },
+    'browser.bridge.attachTab': { agentDefault: 'authority' },
+    'browser.bridge.captureToTarget': { agentDefault: 'egress' },
     'browser.profile.logins.import': { agentDefault: 'authority' },
     'browser.view.openDevtools': { agentDefault: 'authority' },
     'browser.workspace.open': { uiConfirmation: 'direct' },

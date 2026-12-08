@@ -1,0 +1,366 @@
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { Readable, Writable } from 'node:stream';
+
+import { readDaemonState } from '@/persistence';
+
+/** Chrome Native Messaging host → extension single-message limit (1 MiB). */
+export const NATIVE_MESSAGING_MAX_FRAME_BYTES = 1024 * 1024;
+
+/** Base64 chunk payload size (600 KiB) so wrapped JSON frames stay safely below 1 MiB. */
+export const NATIVE_MESSAGING_CHUNK_DATA_BYTES = 600 * 1024;
+
+/** Threshold above which outbound frames are split into base64 chunks. */
+const SINGLE_FRAME_CHUNK_THRESHOLD_BYTES = 900 * 1024;
+
+export const EXTENSION_BRIDGE_EVENTS_PATH = '/browser/extension-bridge/events';
+export const EXTENSION_BRIDGE_REPLY_PATH = '/browser/extension-bridge/reply';
+
+type NativeChunkEnvelope = Readonly<{
+  __happierChunk: true;
+  chunkId: string;
+  index: number;
+  total: number;
+  data: string;
+}>;
+
+function isNativeChunkEnvelope(value: unknown): value is NativeChunkEnvelope {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record.__happierChunk === true &&
+    typeof record.chunkId === 'string' &&
+    record.chunkId.length > 0 &&
+    typeof record.index === 'number' &&
+    Number.isInteger(record.index) &&
+    record.index >= 0 &&
+    typeof record.total === 'number' &&
+    Number.isInteger(record.total) &&
+    record.total > 0 &&
+    record.index < record.total &&
+    typeof record.data === 'string'
+  );
+}
+
+export function encodeNativeMessageFrame(payload: unknown): Buffer {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+  if (jsonBytes.length > NATIVE_MESSAGING_MAX_FRAME_BYTES) {
+    throw new Error(
+      `Native messaging frame size (${jsonBytes.length} bytes) exceeds maximum (${NATIVE_MESSAGING_MAX_FRAME_BYTES} bytes).`,
+    );
+  }
+  const frame = Buffer.allocUnsafe(4 + jsonBytes.length);
+  frame.writeUInt32LE(jsonBytes.length, 0);
+  jsonBytes.copy(frame, 4);
+  return frame;
+}
+
+export function encodeChunkedNativeMessages(
+  payload: unknown,
+  chunkDataBytes: number = NATIVE_MESSAGING_CHUNK_DATA_BYTES,
+): readonly Buffer[] {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+  if (jsonBytes.length <= SINGLE_FRAME_CHUNK_THRESHOLD_BYTES) {
+    return [encodeNativeMessageFrame(payload)];
+  }
+
+  const base64 = jsonBytes.toString('base64');
+  const chunkId = randomUUID();
+  const total = Math.ceil(base64.length / chunkDataBytes);
+  const frames: Buffer[] = [];
+
+  for (let index = 0; index < total; index += 1) {
+    const start = index * chunkDataBytes;
+    const data = base64.slice(start, start + chunkDataBytes);
+    const envelope: NativeChunkEnvelope = {
+      __happierChunk: true,
+      chunkId,
+      index,
+      total,
+      data,
+    };
+    frames.push(encodeNativeMessageFrame(envelope));
+  }
+
+  return frames;
+}
+
+export type NativeMessageFrameDecoder = Readonly<{
+  push(chunk: Buffer): void;
+  reset(): void;
+}>;
+
+export function createNativeMessageFrameDecoder(
+  onMessage: (message: unknown) => void,
+  onError?: (error: Error) => void,
+): NativeMessageFrameDecoder {
+  let pendingBuffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  const chunkBuckets = new Map<string, { total: number; parts: Array<string | undefined>; received: number }>();
+
+  function emitError(error: Error): void {
+    if (onError) {
+      onError(error);
+    } else {
+      throw error;
+    }
+  }
+
+  function deliverParsed(parsed: unknown): void {
+    if (!isNativeChunkEnvelope(parsed)) {
+      onMessage(parsed);
+      return;
+    }
+
+    let bucket = chunkBuckets.get(parsed.chunkId);
+    if (!bucket) {
+      bucket = {
+        total: parsed.total,
+        parts: new Array<string | undefined>(parsed.total),
+        received: 0,
+      };
+      chunkBuckets.set(parsed.chunkId, bucket);
+    }
+
+    if (bucket.total !== parsed.total) {
+      chunkBuckets.delete(parsed.chunkId);
+      emitError(new Error('Mismatched chunk total in native messaging stream.'));
+      return;
+    }
+
+    if (bucket.parts[parsed.index] === undefined) {
+      bucket.parts[parsed.index] = parsed.data;
+      bucket.received += 1;
+    }
+
+    if (bucket.received === bucket.total) {
+      chunkBuckets.delete(parsed.chunkId);
+      try {
+        const reassembledBase64 = bucket.parts.join('');
+        const jsonString = Buffer.from(reassembledBase64, 'base64').toString('utf8');
+        const reassembled = JSON.parse(jsonString) as unknown;
+        onMessage(reassembled);
+      } catch (error) {
+        emitError(error instanceof Error ? error : new Error('Failed to decode chunked native message.'));
+      }
+    }
+  }
+
+  return {
+    push(chunk: Buffer): void {
+      pendingBuffer = pendingBuffer.length === 0 ? chunk : Buffer.concat([pendingBuffer, chunk]);
+
+      while (pendingBuffer.length >= 4) {
+        const frameLength = pendingBuffer.readUInt32LE(0);
+        if (frameLength === 0 || frameLength > NATIVE_MESSAGING_MAX_FRAME_BYTES) {
+          pendingBuffer = Buffer.alloc(0);
+          emitError(
+            new Error(
+              `Invalid native messaging frame size (${frameLength} bytes; max ${NATIVE_MESSAGING_MAX_FRAME_BYTES}).`,
+            ),
+          );
+          return;
+        }
+        if (pendingBuffer.length < 4 + frameLength) {
+          return;
+        }
+        const payloadSlice = pendingBuffer.subarray(4, 4 + frameLength);
+        pendingBuffer = pendingBuffer.subarray(4 + frameLength);
+        try {
+          const parsed = JSON.parse(payloadSlice.toString('utf8')) as unknown;
+          deliverParsed(parsed);
+        } catch (error) {
+          emitError(error instanceof Error ? error : new Error('Failed to parse native messaging JSON frame.'));
+          return;
+        }
+      }
+    },
+    reset(): void {
+      pendingBuffer = Buffer.alloc(0);
+      chunkBuckets.clear();
+    },
+  };
+}
+
+export type NativeMessagingHostSession = Readonly<{
+  closed: Promise<void>;
+  close(): void;
+}>;
+
+export async function connectNativeMessagingHostToDaemon(input: Readonly<{
+  daemonPort: number;
+  controlToken: string;
+  stdin: Readable;
+  stdout: Writable;
+  host?: string;
+}>): Promise<NativeMessagingHostSession> {
+  const host = input.host ?? '127.0.0.1';
+  let isClosed = false;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+
+  function writeToExtension(message: unknown): void {
+    if (isClosed || input.stdout.destroyed || !input.stdout.writable) return;
+    const frames = encodeChunkedNativeMessages(message);
+    for (const frame of frames) {
+      input.stdout.write(frame);
+    }
+  }
+
+  async function postToDaemon(message: unknown): Promise<void> {
+    if (isClosed) return;
+    const body = JSON.stringify(message);
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request(
+        {
+          host,
+          port: input.daemonPort,
+          path: EXTENSION_BRIDGE_REPLY_PATH,
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body, 'utf8'),
+            'x-happier-daemon-token': input.controlToken,
+          },
+        },
+        (res) => {
+          res.resume();
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            resolve();
+          } else {
+            reject(new Error(`Daemon bridge reply failed with HTTP ${res.statusCode ?? 'unknown'}`));
+          }
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+  }
+
+  let eventsReq: http.ClientRequest | null = null;
+  let ndjsonBuffer = '';
+
+  function close(): void {
+    if (isClosed) return;
+    isClosed = true;
+    input.stdin.off('data', onStdinData);
+    input.stdin.off('end', onStdinEnd);
+    input.stdin.off('close', onStdinEnd);
+    eventsReq?.destroy();
+    eventsReq = null;
+    resolveClosed();
+  }
+
+  const stdinDecoder = createNativeMessageFrameDecoder(
+    (message) => {
+      void postToDaemon(message).catch(() => {
+        writeToExtension({
+          kind: 'bridge_error',
+          code: 'daemon_unavailable',
+          message: 'Happier daemon control server is unavailable.',
+        });
+      });
+    },
+    () => {
+      close();
+    },
+  );
+
+  function onStdinData(chunk: Buffer): void {
+    stdinDecoder.push(chunk);
+  }
+
+  function onStdinEnd(): void {
+    close();
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request(
+      {
+        host,
+        port: input.daemonPort,
+        path: EXTENSION_BRIDGE_EVENTS_PATH,
+        method: 'GET',
+        headers: {
+          accept: 'application/x-ndjson',
+          'x-happier-daemon-token': input.controlToken,
+        },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`Daemon bridge events rejected with HTTP ${res.statusCode ?? 'unknown'}`));
+          return;
+        }
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          ndjsonBuffer += chunk;
+          let newlineIndex = ndjsonBuffer.indexOf('\n');
+          while (newlineIndex !== -1) {
+            const line = ndjsonBuffer.slice(0, newlineIndex).trim();
+            ndjsonBuffer = ndjsonBuffer.slice(newlineIndex + 1);
+            if (line.length > 0) {
+              try {
+                const parsed = JSON.parse(line) as unknown;
+                writeToExtension(parsed);
+              } catch {
+                // Ignore malformed keepalive/empty lines
+              }
+            }
+            newlineIndex = ndjsonBuffer.indexOf('\n');
+          }
+        });
+        res.on('end', () => close());
+        res.on('close', () => close());
+        resolve();
+      },
+    );
+    eventsReq = req;
+    req.on('error', (err) => {
+      if (!isClosed) {
+        reject(err);
+      }
+    });
+    req.end();
+  });
+
+  input.stdin.on('data', onStdinData);
+  input.stdin.on('end', onStdinEnd);
+  input.stdin.on('close', onStdinEnd);
+
+  return {
+    closed,
+    close,
+  };
+}
+
+export async function runNativeMessagingHostFromDaemonState(options?: Readonly<{
+  stdin?: Readable;
+  stdout?: Writable;
+  readState?: typeof readDaemonState;
+}>): Promise<NativeMessagingHostSession | null> {
+  const stdin = options?.stdin ?? process.stdin;
+  const stdout = options?.stdout ?? process.stdout;
+  const readState = options?.readState ?? readDaemonState;
+
+  const state = await readState();
+  if (!state?.httpPort || !state?.controlToken) {
+    const frames = encodeChunkedNativeMessages({
+      kind: 'bridge_error',
+      code: 'daemon_unavailable',
+      message: 'Happier daemon is not running or has no active control token.',
+    });
+    for (const frame of frames) {
+      stdout.write(frame);
+    }
+    return null;
+  }
+
+  return await connectNativeMessagingHostToDaemon({
+    daemonPort: state.httpPort,
+    controlToken: state.controlToken,
+    stdin,
+    stdout,
+  });
+}

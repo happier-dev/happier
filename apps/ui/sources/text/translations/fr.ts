@@ -13003,6 +13003,21 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     openA11y: 'Ouvrir le navigateur',
     openHint: 'Ouvre le navigateur.',
     openDisabledA11y: 'Navigateur indisponible',
+    targetSwitcher: {
+      userBrowserTitle: 'Votre groupe d’onglets Chrome (Connecté)',
+      userBrowserConsequence:
+        'Utilise vos onglets connectés dans un groupe d’onglets happier coloré.',
+      managedTitle: 'Navigateur géré (Profil propre)',
+      managedConsequence:
+        'Exécute un profil de navigateur isolé sans connexions personnelles.',
+      zeroHostPermissionsFooter:
+        'Aucune autorisation d’hôte — Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
+      agentDriving: 'L’agent pilote',
+      youHaveControl: 'Vous avez le contrôle',
+      takeControl: 'Prendre le contrôle',
+      handBack: 'Rendre le contrôle',
+      extensionDisconnected: 'Extension déconnectée',
+    },
   },
 
   browserLaunchpad: {

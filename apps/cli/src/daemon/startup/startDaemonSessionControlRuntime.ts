@@ -327,6 +327,10 @@ import {
   resolveTrackedAgentRuntimeDaemonServiceAuthority,
   type AgentRuntimeDaemonServiceRoutes,
 } from '../controlServer';
+import {
+  createExtensionCdpControlTransport,
+  type ExtensionCdpControlTransport,
+} from '../browser/extensionBridge/extensionCdpControlTransport';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createOnDaemonSessionStartupFailure } from '../sessions/onHappySessionWebhook';
 import {
@@ -1159,6 +1163,7 @@ export async function startDaemonSessionControlRuntime(
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
     readDoctorResourceVitals?: Parameters<typeof startDaemonControlServer>[0]['readDoctorResourceVitals'];
+    extensionBridge?: ExtensionCdpControlTransport;
     readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     listActionFormConnectedAccountOptions?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
     checkRegistryUpdates?: () => Promise<void>;
@@ -9501,10 +9506,22 @@ export async function startDaemonSessionControlRuntime(
       return machine.prepareNativeOperation(request);
     },
   };
+  const extensionBridgeCustodianAccountId =
+    params.externalActionAccountId ??
+    readPreviewAccountIdFromToken(params.credentials.token) ??
+    undefined;
+  const extensionBridge =
+    params.extensionBridge ??
+    createExtensionCdpControlTransport({
+      ...(extensionBridgeCustodianAccountId
+        ? { custodianAccountId: extensionBridgeCustodianAccountId }
+        : {}),
+    });
   const devicesRoleActivation = createMachineRoleActivationRuntime({
     ...(params.machineRoles ? { roles: params.machineRoles } : {}),
     contexts: { devices: {
-      params, runtimeActionRouteProviderTarget, resolveServerFeaturesSnapshot, computerRequesterHost,
+      params: { ...params, extensionBridge, extensionBridgeCustodianAccountId },
+      runtimeActionRouteProviderTarget, resolveServerFeaturesSnapshot, computerRequesterHost,
       loadDevicePools: async () => {
         const installationId = computerRequesterHost.installationId;
         if (!installationId) return [];
@@ -9767,6 +9784,9 @@ export async function startDaemonSessionControlRuntime(
     // The devices role withdraws its routes and stops its browser, recording, simulator and
     // computer runtimes (and the iOS helper child) with the daemon.
     await devicesRoleActivation.stop();
+    if (!params.extensionBridge) {
+      extensionBridge.dispose();
+    }
     runtimeActionRouteProviderTarget.setLocalServicesRuntimeActionRoutesProvider?.(
       null,
     );
@@ -13120,6 +13140,7 @@ export async function startDaemonSessionControlRuntime(
       isMachineRoleActive: roleId => params.machineRoles?.activeRoles().has(roleId) ?? true,
       skillStore: params.skillStore,
       skillUsageRecorder: params.skillUsageRecorder,
+      extensionBridge,
       onScmDiffSummaryResultUpdated: change => params.getApiMachineForSessions()?.emitScmDiffSummaryResultUpdated(change),
       onSessionActivityChanged: async (sessionId, occurrence, executionRunId, providerInputAdmissionReady, liveWork, executionAuthorizationToken) => {
         if (sessionId && providerInputAdmissionReady !== undefined) {

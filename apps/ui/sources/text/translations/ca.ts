@@ -12359,6 +12359,21 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         openA11y: 'Obre el navegador',
         openHint: 'Obre el navegador.',
         openDisabledA11y: 'Navegador no disponible',
+        targetSwitcher: {
+            userBrowserTitle: 'El teu grup de pestanyes de Chrome (Sessió iniciada)',
+            userBrowserConsequence:
+                'Fa servir les teves pestanyes amb sessió iniciada dins d’un grup de pestanyes de color de happier.',
+            managedTitle: 'Navegador gestionat (Perfil net)',
+            managedConsequence:
+                'Executa un perfil de navegador aïllat sense inicis de sessió personals.',
+            zeroHostPermissionsFooter:
+                'Sense permisos d’amfitrió — Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
+            agentDriving: 'L’agent controla',
+            youHaveControl: 'Tens el control',
+            takeControl: 'Pren el control',
+            handBack: 'Torna el control',
+            extensionDisconnected: 'Extensió desconnectada',
+        },
     },
 
     browserLaunchpad: {

@@ -165,6 +165,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.border.default,
     },
+    headerAccessory: {
+        paddingHorizontal: theme.space.s8,
+        paddingVertical: theme.space.s6,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: theme.colors.border.default,
+    },
     addressFieldSlot: {
         // Priority slot: never collapses below a usable width, so the secondary controls shrink
         // before the address input does.
@@ -391,6 +397,11 @@ export function BrowserShell(props: Readonly<{
     navigationEffect?: BrowserControlCommandEffect | null;
     supplementalDiagnostics?: BrowserDiagnosticsPanelProjection | null;
     searchUrlTemplate?: string;
+    /**
+     * Optional pane-header accessory (e.g., extensionBridge BrowserTargetSwitcher) rendered at the
+     * top of the pane when available; omitted when null/undefined so ordinary panes stay unchanged.
+     */
+    headerAccessory?: React.ReactNode;
     /**
      * Panels that belong to this column (the host's plugin `browserPanel` placements). They render
      * beneath the diagnostics drawer and above the status and bottom bars, and share the column's
@@ -943,6 +954,11 @@ export function BrowserShell(props: Readonly<{
                     {overflowMenu}
                 </View>
             )}
+            {!inViewer && props.headerAccessory ? (
+                <View testID={`${testID}-header-accessory`} style={stylesheet.headerAccessory}>
+                    {props.headerAccessory}
+                </View>
+            ) : null}
             <View style={stylesheet.viewHost}>
                 <View testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar

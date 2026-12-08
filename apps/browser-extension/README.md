@@ -1,0 +1,22 @@
+# Happier Browser Bridge Extension
+
+Thin, zero-host-permission MV3 browser extension for connecting a user's everyday browser to the local Happier daemon via OS-authenticated Native Messaging (`dev.happier.browser`).
+
+## Security & Architecture Guarantees
+
+- **Zero host permissions:** Neither `manifest.json` (Chromium) nor `manifest.firefox.json` (Firefox) requests `<all_urls>` or `*://*/*`. No background `content_scripts` are injected into web pages.
+- **Zero E2EE keys in browser storage:** All session encryption, DOM privacy masking (`snapshotMasking.ts`), and network/console redaction (`redaction.ts`) stay on the local Happier daemon.
+- **Per-session tab-group sandbox (`happier · <session>`):** Automated tabs live inside a visible Chromium tab group with Chrome's native debugging infobar and a closed-ShadowRoot `"Happier"` agent pointer (CSP-safe via `adoptedStyleSheets`).
+- **Tab ownership (`mine`):** Closing a Happier view removes only tabs opened by Happier (`mine = true`). Existing user tabs dragged into the group or attached via `attachTab` (`mine = false`) are only detached and ungrouped—never closed.
+- **Instant revocation:** Clicking Chrome's native **Cancel** debugging bar or dragging a tab out of `happier · <session>` immediately detaches `chrome.debugger`, clears the pointer overlay, and settles in-flight daemon commands with typed `user_revoked`.
+- **Zero idle cost:** `chrome.alarms` keepalive is registered only while at least one tab has an active debugger attachment and cleared immediately when the last tab detaches.
+
+## Loading Unpacked
+
+### Chromium (Chrome, Edge, Brave, Vivaldi, Arc, Chromium)
+1. Register the `dev.happier.browser` Native Messaging host manifest via Happier CLI/Settings.
+2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `apps/browser-extension/`.
+
+### Firefox (Capture-Only Mode)
+1. Copy `manifest.firefox.json` over `manifest.json` in a temporary packaging directory.
+2. Load as a temporary add-on in `about:debugging#/runtime/this-firefox`.

@@ -176,6 +176,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/approvalProfiles': () => import('../../actions/approvalProfiles.js'),
     '@happier-dev/protocol/actions/approvedOperationV1': () => import('../../actions/approvedOperationV1.js'),
     '@happier-dev/protocol/actions/blockingApprovalCoordinator': () => import('../../actions/blockingApprovalCoordinator.js'),
+    '@happier-dev/protocol/actions/browserBridgeActions': () => import('../../actions/browserBridgeActions.js'),
     '@happier-dev/protocol/actions/browserExtensionActions': () => import('../../actions/browserExtensionActions.js'),
     '@happier-dev/protocol/actions/browserMachineRole': () => import('../../actions/browserMachineRole.js'),
     '@happier-dev/protocol/actions/capabilityRulesActionIdsV1': () => import('../../actions/capabilityRulesActionIdsV1.js'),

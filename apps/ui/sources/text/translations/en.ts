@@ -14396,6 +14396,21 @@ const enBrowserSurface = {
   openA11y: 'Open browser',
   openHint: 'Opens the browser.',
   openDisabledA11y: 'Browser unavailable',
+  targetSwitcher: {
+    userBrowserTitle: 'Your Chrome tab group (Signed in)',
+    userBrowserConsequence:
+      'Uses your signed-in tabs inside a coloured happier tab group.',
+    managedTitle: 'Managed browser (Clean profile)',
+    managedConsequence:
+      'Runs an isolated browser profile with no personal logins.',
+    zeroHostPermissionsFooter:
+      'Zero host permissions — Happier only sees tabs inside its group or tabs you explicitly send.',
+    agentDriving: 'Agent driving',
+    youHaveControl: 'You have control',
+    takeControl: 'Take control',
+    handBack: 'Hand back',
+    extensionDisconnected: 'Extension disconnected',
+  },
 };
 
 const enBrowserLaunchpad = {

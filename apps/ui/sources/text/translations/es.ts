@@ -13165,6 +13165,21 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     openA11y: 'Abrir navegador',
     openHint: 'Abre el navegador.',
     openDisabledA11y: 'Navegador no disponible',
+    targetSwitcher: {
+      userBrowserTitle: 'Tu grupo de pestañas de Chrome (Con sesión iniciada)',
+      userBrowserConsequence:
+        'Usa tus pestañas con sesión iniciada dentro de un grupo de pestañas de color de happier.',
+      managedTitle: 'Navegador gestionado (Perfil limpio)',
+      managedConsequence:
+        'Ejecuta un perfil de navegador aislado sin inicios de sesión personales.',
+      zeroHostPermissionsFooter:
+        'Sin permisos de host: Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
+      agentDriving: 'El agente tiene el control',
+      youHaveControl: 'Tú tienes el control',
+      takeControl: 'Tomar el control',
+      handBack: 'Devolver el control',
+      extensionDisconnected: 'Extensión desconectada',
+    },
   },
 
   browserLaunchpad: {

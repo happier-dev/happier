@@ -13021,6 +13021,21 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     openA11y: 'Открыть браузер',
     openHint: 'Открывает браузер.',
     openDisabledA11y: 'Браузер недоступен',
+    targetSwitcher: {
+      userBrowserTitle: 'Ваша группа вкладок Chrome (вход выполнен)',
+      userBrowserConsequence:
+        'Использует ваши вкладки с выполненным входом внутри цветной группы вкладок happier.',
+      managedTitle: 'Управляемый браузер (чистый профиль)',
+      managedConsequence:
+        'Запускает изолированный профиль браузера без личных учётных записей.',
+      zeroHostPermissionsFooter:
+        'Ноль разрешений для сайтов — Happier видит только вкладки в своей группе или те, которые вы явно отправили.',
+      agentDriving: 'Управляет агент',
+      youHaveControl: 'Управление у вас',
+      takeControl: 'Взять управление',
+      handBack: 'Вернуть управление',
+      extensionDisconnected: 'Расширение отключено',
+    },
   },
 
   browserLaunchpad: {

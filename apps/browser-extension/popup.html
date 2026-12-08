@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Happier Browser Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <div class="brand">
+          <span class="dot" id="statusDot"></span>
+          <h1>Happier</h1>
+        </div>
+        <span class="badge" id="statusBadge">Connecting…</span>
+      </header>
+
+      <section class="section">
+        <label class="label" for="destinationSelect">Send capture to</label>
+        <select id="destinationSelect" class="select">
+          <option value="active_session">Active Session</option>
+          <option value="side_chat">New Side Chat</option>
+        </select>
+      </section>
+
+      <section class="actions">
+        <button id="captureTabBtn" class="btn primary" type="button">Send active tab</button>
+        <button id="pickElementBtn" class="btn" type="button">Pick element</button>
+        <button id="captureConsoleBtn" class="btn" type="button">Send console errors</button>
+      </section>
+
+      <section class="sandbox" id="sandboxSection" hidden>
+        <div class="sandbox-row">
+          <span id="sandboxSummary">0 tabs in happier · session</span>
+          <button id="detachAllBtn" class="btn danger" type="button">Detach all</button>
+        </div>
+      </section>
+
+      <p class="feedback" id="feedbackText" role="status" aria-live="polite"></p>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

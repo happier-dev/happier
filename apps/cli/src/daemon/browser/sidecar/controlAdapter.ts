@@ -286,7 +286,9 @@ function supportsOpenViewCommand(
     command: Extract<BrowserCommandV1, { kind: 'openView' }>,
     browserSessionId: string,
 ): boolean {
-    return command.browserSessionId === browserSessionId && command.target.kind === 'externalUrl';
+    return command.browserSessionId === browserSessionId
+        && command.target.kind === 'externalUrl'
+        && command.engineOverride !== 'userBrowser';
 }
 
 export function createBrowserSidecarCdpControlAdapter(

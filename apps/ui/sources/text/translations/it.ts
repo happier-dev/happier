@@ -13390,6 +13390,21 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     openA11y: 'Apri browser',
     openHint: 'Apre il browser.',
     openDisabledA11y: 'Browser non disponibile',
+    targetSwitcher: {
+      userBrowserTitle: 'Il tuo gruppo di schede Chrome (Con accesso)',
+      userBrowserConsequence:
+        'Usa le tue schede con accesso effettuato in un gruppo di schede happier colorato.',
+      managedTitle: 'Browser gestito (Profilo pulito)',
+      managedConsequence:
+        'Esegue un profilo browser isolato senza accessi personali.',
+      zeroHostPermissionsFooter:
+        'Zero permessi host — Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
+      agentDriving: 'L’agente sta guidando',
+      youHaveControl: 'Hai il controllo',
+      takeControl: 'Prendi il controllo',
+      handBack: 'Restituisci il controllo',
+      extensionDisconnected: 'Estensione disconnessa',
+    },
   },
 
   browserLaunchpad: {

@@ -13282,6 +13282,21 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     openA11y: 'Abrir navegador',
     openHint: 'Abre o navegador.',
     openDisabledA11y: 'Navegador indisponível',
+    targetSwitcher: {
+      userBrowserTitle: 'O seu grupo de separadores do Chrome (Sessão iniciada)',
+      userBrowserConsequence:
+        'Usa os seus separadores com sessão iniciada dentro de um grupo de separadores colorido do happier.',
+      managedTitle: 'Navegador gerido (Perfil limpo)',
+      managedConsequence:
+        'Executa um perfil de navegador isolado sem inícios de sessão pessoais.',
+      zeroHostPermissionsFooter:
+        'Zero permissões de host — O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
+      agentDriving: 'Agente a controlar',
+      youHaveControl: 'Tem o controlo',
+      takeControl: 'Assumir controlo',
+      handBack: 'Devolver controlo',
+      extensionDisconnected: 'Extensão desligada',
+    },
   },
 
   browserLaunchpad: {

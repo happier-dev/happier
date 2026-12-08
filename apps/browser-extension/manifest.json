@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Happier Browser Bridge",
+  "version": "0.1.0",
+  "description": "Connect your browser to Happier using sandboxed per-session tab groups and click-triggered capture with zero host permissions.",
+  "permissions": [
+    "debugger",
+    "tabGroups",
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "activeTab",
+    "scripting",
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Happier Browser Bridge"
+  }
+}

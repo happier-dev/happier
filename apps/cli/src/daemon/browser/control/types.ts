@@ -40,12 +40,13 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
 
 export type BrowserDaemonControlAdapterKind = Extract<
   BrowserSemanticAdapterKindV1,
-  'chromiumSidecar' | 'streamedBrowserSurface'
+  'chromiumSidecar' | 'streamedBrowserSurface' | 'userBrowserExtension'
 >;
 
 const BROWSER_DAEMON_CONTROL_ADAPTER_KINDS = new Set<string>([
   'chromiumSidecar',
   'streamedBrowserSurface',
+  'userBrowserExtension',
 ]);
 
 export function isBrowserDaemonControlAdapterKind(input: unknown): input is BrowserDaemonControlAdapterKind {

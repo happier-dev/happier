@@ -1,0 +1,523 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
+
+function createMockChrome() {
+  const storageSession = new Map<string, unknown>();
+  const storageLocal = new Map<string, unknown>();
+  const tabs = new Map<number, { id: number; url: string; title: string; groupId: number; windowId: number }>();
+  const groups = new Map<number, { id: number; title: string; color: string }>();
+  const alarms = new Map<string, { periodInMinutes: number }>();
+  let nextTabId = 10;
+  let nextGroupId = 100;
+
+  const debuggerDetachListeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
+  const debuggerEventListeners: Array<(source: { tabId?: number }, method: string, params?: unknown) => void> = [];
+  const tabUpdatedListeners: Array<(tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void> = [];
+  const tabRemovedListeners: Array<(tabId: number) => void> = [];
+  const nativePortMessageListeners: Array<(msg: unknown) => void> = [];
+  const nativePortDisconnectListeners: Array<() => void> = [];
+  const postedNativeMessages: unknown[] = [];
+
+  const nativePort = {
+    postMessage: vi.fn((msg: unknown) => {
+      postedNativeMessages.push(msg);
+    }),
+    disconnect: vi.fn(),
+    onMessage: {
+      addListener: (fn: (msg: unknown) => void) => nativePortMessageListeners.push(fn),
+    },
+    onDisconnect: {
+      addListener: (fn: () => void) => nativePortDisconnectListeners.push(fn),
+    },
+  };
+
+  const chrome = {
+    runtime: {
+      getManifest: () => ({ version: '0.1.0' }),
+      connectNative: vi.fn(() => nativePort),
+      onMessage: { addListener: vi.fn() },
+      lastError: null as null | { message: string },
+    },
+    tabs: {
+      create: vi.fn(async ({ url }: { url: string; active?: boolean }) => {
+        const id = nextTabId++;
+        const tab = { id, url, title: 'New Tab', groupId: -1, windowId: 1 };
+        tabs.set(id, tab);
+        return tab;
+      }),
+      get: vi.fn(async (tabId: number) => {
+        const tab = tabs.get(tabId);
+        if (!tab) throw new Error(`Tab ${tabId} not found`);
+        return tab;
+      }),
+      group: vi.fn(async ({ tabIds, groupId }: { tabIds: number | number[]; groupId?: number }) => {
+        const gid = groupId ?? nextGroupId++;
+        if (!groups.has(gid)) {
+          groups.set(gid, { id: gid, title: '', color: 'blue' });
+        }
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        for (const id of ids) {
+          const t = tabs.get(id);
+          if (t) t.groupId = gid;
+        }
+        return gid;
+      }),
+      ungroup: vi.fn(async (tabIds: number | number[]) => {
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        for (const id of ids) {
+          const t = tabs.get(id);
+          if (t) t.groupId = -1;
+        }
+      }),
+      remove: vi.fn(async (tabId: number) => {
+        tabs.delete(tabId);
+      }),
+      query: vi.fn(async () => [...tabs.values()]),
+      onUpdated: {
+        addListener: (fn: (tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void) =>
+          tabUpdatedListeners.push(fn),
+      },
+      onRemoved: {
+        addListener: (fn: (tabId: number) => void) => tabRemovedListeners.push(fn),
+      },
+    },
+    tabGroups: {
+      update: vi.fn(async (groupId: number, props: { title?: string; color?: string }) => {
+        const g = groups.get(groupId) ?? { id: groupId, title: '', color: 'blue' };
+        if (props.title !== undefined) g.title = props.title;
+        if (props.color !== undefined) g.color = props.color;
+        groups.set(groupId, g);
+        return g;
+      }),
+    },
+    debugger: {
+      attach: vi.fn(async () => {}),
+      detach: vi.fn(async () => {}),
+      sendCommand: vi.fn(async (_target: { tabId: number }, method: string) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') return {};
+        if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'ok' } };
+        return {};
+      }),
+      onDetach: {
+        addListener: (fn: (source: { tabId?: number }, reason: string) => void) =>
+          debuggerDetachListeners.push(fn),
+      },
+      onEvent: {
+        addListener: (fn: (source: { tabId?: number }, method: string, params?: unknown) => void) =>
+          debuggerEventListeners.push(fn),
+      },
+    },
+    alarms: {
+      create: vi.fn((name: string, info: { periodInMinutes: number }) => {
+        alarms.set(name, info);
+      }),
+      clear: vi.fn(async (name: string) => alarms.delete(name)),
+      onAlarm: { addListener: vi.fn() },
+    },
+    storage: {
+      session: {
+        get: vi.fn(async (key: string) => ({ [key]: storageSession.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) storageSession.set(k, v);
+        }),
+      },
+      local: {
+        get: vi.fn(async (key: string) => ({ [key]: storageLocal.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) storageLocal.set(k, v);
+        }),
+      },
+    },
+    scripting: {
+      executeScript: vi.fn(async () => [{ result: { ok: true } }]),
+    },
+  };
+
+  return {
+    chrome,
+    tabs,
+    groups,
+    alarms,
+    postedNativeMessages,
+    emitNativeMessage: (msg: unknown) => nativePortMessageListeners.forEach((fn) => fn(msg)),
+    emitDebuggerDetach: (tabId: number, reason: string) =>
+      debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
+    emitDebuggerEvent: (tabId: number, method: string, params?: unknown) =>
+      debuggerEventListeners.forEach((fn) => fn({ tabId }, method, params)),
+    emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {
+      const tab = tabs.get(tabId) ?? { id: tabId, url: 'https://example.com', groupId: -1 };
+      tabUpdatedListeners.forEach((fn) => fn(tabId, changeInfo, tab));
+    },
+  };
+}
+
+describe('apps/browser-extension manifests & zero-host-permission contract', () => {
+  it('Chromium manifest.json has exact required permissions and strictly zero host_permissions', () => {
+    const manifest = JSON.parse(readFileSync(join(EXTENSION_DIR, 'manifest.json'), 'utf8')) as Record<string, unknown>;
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.content_scripts).toBeUndefined();
+    expect(new Set(manifest.permissions as string[])).toEqual(
+      new Set(['debugger', 'tabGroups', 'nativeMessaging', 'storage', 'alarms', 'activeTab', 'scripting', 'tabs']),
+    );
+  });
+
+  it('Firefox manifest.firefox.json is capture-only with strictly zero host_permissions', () => {
+    const manifest = JSON.parse(
+      readFileSync(join(EXTENSION_DIR, 'manifest.firefox.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.content_scripts).toBeUndefined();
+    expect(new Set(manifest.permissions as string[])).toEqual(
+      new Set(['nativeMessaging', 'storage', 'activeTab', 'scripting']),
+    );
+  });
+});
+
+describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup & alarms', () => {
+  it('opens mine=true tab in happier · <session>, enables focus emulation, manages alarms only while attached, and closes mine=true tab', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // Zero alarms while idle (0 attached tabs)
+    expect(mock.alarms.size).toBe(0);
+
+    // Open tab via native message
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-1',
+      url: 'https://example.com',
+      focus: false,
+      sessionLabel: 'main',
+    });
+
+    expect(mock.chrome.tabs.create).toHaveBeenCalledWith({ url: 'https://example.com', active: false });
+    expect(mock.chrome.tabGroups.update).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ title: 'happier · main' }),
+    );
+    expect(mock.chrome.debugger.attach).toHaveBeenCalledWith({ tabId: 10 }, '1.3');
+    expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith(
+      { tabId: 10 },
+      'Emulation.setFocusEmulationEnabled',
+      { enabled: true },
+    );
+    // Keepalive alarm active now that attachedTabs.size === 1
+    expect(mock.alarms.size).toBe(1);
+
+    // Close mine=true tab -> removes tab and clears alarm
+    await controller.handleNativeMessage({
+      kind: 'close_tab',
+      requestId: 'req-2',
+      targetId: 'tab-10',
+    });
+
+    expect(mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId: 10 });
+    expect(mock.chrome.tabs.remove).toHaveBeenCalledWith(10);
+    expect(mock.alarms.size).toBe(0);
+  });
+
+  it('attachTab moves existing user tab into happier · <session> with mine=false and close_tab never closes user tab', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(77, { id: 77, url: 'https://bank.example.com', title: 'Account', groupId: -1, windowId: 1 });
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-attach',
+      tabId: 77,
+      sessionLabel: 'review',
+    });
+
+    expect(mock.tabs.get(77)?.groupId).toBeGreaterThanOrEqual(100);
+    expect(mock.chrome.debugger.attach).toHaveBeenCalledWith({ tabId: 77 }, '1.3');
+    expect(mock.alarms.size).toBe(1);
+
+    const attachReply = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).requestId === 'req-attach',
+    ) as Record<string, unknown>;
+    expect(attachReply.ok).toBe(true);
+    expect((attachReply.result as Record<string, unknown>).mine).toBe(false);
+
+    // Closing view on mine=false tab MUST ungroup & detach, NEVER chrome.tabs.remove
+    await controller.handleNativeMessage({
+      kind: 'close_tab',
+      requestId: 'req-close-user-tab',
+      targetId: 'tab-77',
+    });
+
+    expect(mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId: 77 });
+    expect(mock.chrome.tabs.ungroup).toHaveBeenCalledWith(77);
+    expect(mock.chrome.tabs.remove).not.toHaveBeenCalled();
+    expect(mock.tabs.has(77)).toBe(true);
+    expect(mock.alarms.size).toBe(0);
+  });
+
+  it('instant revocation on chrome.debugger.onDetach (Cancel infobar) notifies daemon with user_revoked and clears alarm', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(88, { id: 88, url: 'https://app.example.com', title: 'App', groupId: -1, windowId: 1 });
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-88',
+      tabId: 88,
+      sessionLabel: 'debug',
+    });
+    expect(mock.alarms.size).toBe(1);
+
+    // User clicks Chrome's native Cancel infobar
+    mock.emitDebuggerDetach(88, 'canceled_by_user');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(mock.postedNativeMessages).toContainEqual(
+      expect.objectContaining({
+        kind: 'tab_lifecycle',
+        event: 'detached',
+        targetId: 'tab-88',
+        reason: 'user_revoked',
+      }),
+    );
+    expect(mock.alarms.size).toBe(0);
+  });
+
+  it('chunks outbound native messages by UTF-8 byte length rather than UTF-16 char length', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // 350,000 '€' chars => 350,000 UTF-16 code units (< 900 KiB), but 1,050,000 UTF-8 bytes (> 900 KiB)
+    const multiByteValue = '€'.repeat(350_000);
+    mock.chrome.debugger.sendCommand.mockImplementationOnce(async () => ({})); // Emulation
+    mock.chrome.debugger.sendCommand.mockImplementationOnce(async () => ({})); // Runtime.enable (if called)
+    mock.chrome.debugger.sendCommand.mockImplementation(async (_target: { tabId: number }, method: string) => {
+      if (method === 'Runtime.evaluate') return { result: { type: 'string', value: multiByteValue } };
+      return {};
+    });
+
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-utf8-open',
+      url: 'https://example.com',
+      focus: false,
+      sessionLabel: 'utf8',
+    });
+
+    mock.postedNativeMessages.length = 0;
+    await controller.handleNativeMessage({
+      kind: 'cdp_command',
+      requestId: 'req-utf8-eval',
+      targetId: 'tab-10',
+      method: 'Runtime.evaluate',
+      params: { expression: '1' },
+    });
+
+    const chunkFrames = mock.postedNativeMessages.filter(
+      (m) => (m as Record<string, unknown>).__happierChunk === true,
+    );
+    expect(chunkFrames.length).toBeGreaterThan(1);
+  });
+
+  it('does not send capture_submit and returns { ok: false, cancelled: true } when element picker is cancelled', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(20, { id: 20, url: 'https://example.com', title: 'Example', groupId: -1, windowId: 1 });
+    mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(20)!]);
+    mock.chrome.scripting.executeScript
+      .mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'hi' } }])
+      .mockResolvedValueOnce([{ result: { kind: 'element', cancelled: true } }]);
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    mock.postedNativeMessages.length = 0;
+
+    const outcome = await controller.triggerActiveTabCapture({
+      mode: 'element',
+      destination: 'active_session',
+    });
+
+    expect(outcome).toEqual({ ok: false, cancelled: true });
+    expect(
+      mock.postedNativeMessages.filter((m) => (m as Record<string, unknown>).kind === 'capture_submit'),
+    ).toHaveLength(0);
+  });
+
+  it('collects Runtime.consoleAPICalled (error) and Runtime.exceptionThrown per attached tab (capped at 50, cleared on nav/detach) for console_errors capture', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(30, { id: 30, url: 'https://app.example.com', title: 'App', groupId: -1, windowId: 1 });
+    mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(30)!]);
+    mock.chrome.scripting.executeScript
+      .mockResolvedValue([{ result: { kind: 'console', errors: [] } }]);
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-console-attach',
+      tabId: 30,
+      sessionLabel: 'dbg',
+    });
+
+    // Emit 55 console errors + 1 exception + 1 non-error log (should be ignored)
+    mock.emitDebuggerEvent(30, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ type: 'string', value: 'ignored info log' }],
+    });
+    for (let i = 0; i < 55; i += 1) {
+      mock.emitDebuggerEvent(30, 'Runtime.consoleAPICalled', {
+        type: 'error',
+        args: [{ type: 'string', value: `err-${i}` }],
+        timestamp: 1000 + i,
+      });
+    }
+    mock.emitDebuggerEvent(30, 'Runtime.exceptionThrown', {
+      timestamp: 2000,
+      exceptionDetails: {
+        text: 'Uncaught ReferenceError: boom is not defined',
+        url: 'https://app.example.com/main.js',
+        lineNumber: 42,
+      },
+    });
+
+    mock.postedNativeMessages.length = 0;
+    const res = await controller.triggerActiveTabCapture({
+      mode: 'console_errors',
+      destination: 'active_session',
+    });
+    expect(res).toEqual({ ok: true });
+
+    const submit = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).kind === 'capture_submit',
+    ) as Record<string, unknown>;
+    expect(submit).toBeDefined();
+    const payload = submit.payload as { errors: Array<{ text: string }> };
+    expect(payload.errors).toHaveLength(50);
+    expect(payload.errors[payload.errors.length - 1]?.text).toContain('ReferenceError: boom');
+    expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
+
+    // Navigation clears stored errors
+    mock.emitTabUpdated(30, { status: 'loading' });
+    mock.postedNativeMessages.length = 0;
+    await controller.triggerActiveTabCapture({
+      mode: 'console_errors',
+      destination: 'active_session',
+    });
+    const afterNav = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).kind === 'capture_submit',
+    ) as Record<string, unknown>;
+    expect((afterNav.payload as { errors: unknown[] }).errors).toHaveLength(0);
+  });
+
+  it('catches drag-in attachDebuggerToTab rejection without throwing unhandled rejection', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(40, { id: 40, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
+    mock.tabs.set(41, { id: 41, url: 'chrome://settings', title: 'Settings', groupId: -1, windowId: 1 });
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-40',
+      tabId: 40,
+      sessionLabel: 'drag',
+    });
+    const groupId = mock.tabs.get(40)!.groupId;
+
+    // Make debugger.attach reject for restricted tab 41
+    mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Cannot attach to chrome:// URL'));
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mock.emitTabUpdated(41, { groupId });
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it('enforces strict integer bounds in reassembleChunk and rejects malformed CDP methods with dots/whitespace', async () => {
+    const { isAllowedCdpCommand, createExtensionController } = await import(
+      '../../../../../browser-extension/background.js'
+    );
+
+    expect(isAllowedCdpCommand('Page.navigate', { url: 'https://example.com' }).allowed).toBe(true);
+    expect(isAllowedCdpCommand('.navigate', {}).allowed).toBe(false);
+    expect(isAllowedCdpCommand('Page.', {}).allowed).toBe(false);
+    expect(isAllowedCdpCommand(' Page.navigate', { url: 'https://example.com' }).allowed).toBe(false);
+    expect(isAllowedCdpCommand('Page.navigate ', { url: 'https://example.com' }).allowed).toBe(false);
+    expect(isAllowedCdpCommand('Page. navigate', { url: 'https://example.com' }).allowed).toBe(false);
+
+    const mock = createMockChrome();
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    mock.postedNativeMessages.length = 0;
+
+    // Malformed chunks with invalid total/index bounds must be silently ignored, never throw RangeError
+    expect(() => {
+      mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-1', index: 0, total: -1, data: 'e30=' });
+      mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-2', index: 0, total: 0, data: 'e30=' });
+      mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-3', index: 1.5, total: 2, data: 'e30=' });
+      mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-4', index: -1, total: 2, data: 'e30=' });
+      mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-5', index: 2, total: 2, data: 'e30=' });
+    }).not.toThrow();
+  });
+
+  it('capture.js collects recent performance resource failures (HTTP >= 400) for console_errors when unattached', async () => {
+    const vm = await import('node:vm');
+    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+    const win: Record<string, unknown> = {
+      getSelection: () => '',
+      addEventListener: () => {},
+    };
+    const sandbox = {
+      window: win,
+      document: { title: 'Broken Page', body: { innerText: 'hello' }, addEventListener: () => {} },
+      location: { href: 'https://example.com/broken' },
+      performance: {
+        getEntriesByType: (type: string) =>
+          type === 'resource'
+            ? [
+                { name: 'https://example.com/ok.js', initiatorType: 'script', responseStatus: 200 },
+                { name: 'https://example.com/missing.js', initiatorType: 'script', responseStatus: 404 },
+                { name: 'https://example.com/api/fail', initiatorType: 'fetch', responseStatus: 500 },
+              ]
+            : [],
+      },
+      Date,
+      Array,
+      String,
+    };
+    vm.runInNewContext(source, sandbox);
+    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => {
+      kind: string;
+      errors: Array<{ text: string; status?: number }>;
+    };
+    const result = runCapture('console_errors');
+    expect(result.kind).toBe('console');
+    expect(result.errors).toHaveLength(2);
+    expect(result.errors[0]?.text).toContain('404');
+    expect(result.errors[1]?.text).toContain('500');
+  });
+});

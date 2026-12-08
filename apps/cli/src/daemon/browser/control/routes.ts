@@ -12,6 +12,7 @@ import type { createBrowserProfileCookieImporter } from '../profiles/importCooki
 import type { BrowserProfilePasskeyActivation } from '../profiles/passkeys';
 import type { BrowserProfileLoginsImportResultV1 } from '@happier-dev/protocol/browser/profile/v1';
 import type { BrowserExtensionService } from '../extensions/service';
+import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import { projectBrowserDaemonViews } from './viewDiscovery';
 import type { BrowserProfileStore } from '../profiles/store';
 
@@ -28,6 +29,7 @@ export type BrowserDaemonControlRoutes = Readonly<{
   importPasskeys?: ImportPasskeys;
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
+  bridge?: BrowserBridgeActionHandler;
 }>;
 
 function readCommandId(input: unknown): string {
@@ -45,6 +47,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   importPasskeys?: ImportPasskeys;
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
+  bridge?: BrowserBridgeActionHandler;
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
     return input.broker.dispatchCommand(command, browserCommandScope(context));
@@ -66,6 +69,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     ...(input.importPasskeys ? { importPasskeys: input.importPasskeys } : {}),
     ...(input.extensions ? { extensions: input.extensions } : {}),
     ...(input.profiles ? { profiles: input.profiles } : {}),
+    ...(input.bridge ? { bridge: input.bridge } : {}),
     listViews(browserSessionId, context) {
       return projectBrowserDaemonViews(input.broker.listViews?.(browserSessionId, browserCommandScope(context)) ?? [], input.captureRegistry);
     },

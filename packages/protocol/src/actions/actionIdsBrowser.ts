@@ -29,3 +29,22 @@ export const BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS = [
 export function isBrowserDiagnosticsInteractionActionIdV1(actionId: string): actionId is typeof BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS[number] {
   return (BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS as readonly string[]).includes(actionId);
 }
+
+/** Companion browser extension bridge actions (distinct from managed-profile browser.extensions.*). */
+export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
+  'browser.bridge.status',
+  'browser.bridge.installHost',
+  'browser.bridge.attachTab',
+  'browser.bridge.detachAll',
+] as const;
+export const BROWSER_BRIDGE_CONTEXT_ACTION_IDS = [
+  'browser.bridge.captureToTarget',
+] as const;
+export const BROWSER_BRIDGE_ACTION_IDS = [
+  ...BROWSER_BRIDGE_CONTROL_ACTION_IDS,
+  ...BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
+] as const;
+export type BrowserBridgeActionIdV1 = typeof BROWSER_BRIDGE_ACTION_IDS[number];
+export function isBrowserBridgeActionIdV1(actionId: string): actionId is BrowserBridgeActionIdV1 {
+  return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
+}

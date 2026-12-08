@@ -43,7 +43,7 @@ export const BrowserOpenViewCommandV1Schema = lazyZodSchema(() => z.extend(Brows
   kind: z.literal('openView'),
   target: BrowserViewTargetV1Schema,
   platform: BrowserPlatformV1Schema,
-  engineOverride: z.optional(z.enum(['managed', 'embedded'])),
+  engineOverride: z.optional(z.enum(['managed', 'embedded', 'userBrowser'])),
   currentUrl: z.optional(BrowserHttpUrlV1Schema),
   currentUrlExpiresAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   focus: z._default(z.optional(z.boolean()), true),
@@ -212,7 +212,7 @@ export const BrowserDaemonViewV1Schema = lazyZodSchema(() => z.strictObject({
   sourceOccurrenceId: z.optional(IdSchema),
   target: BrowserViewTargetV1Schema,
   platform: BrowserPlatformV1Schema,
-  adapterKind: z.enum((['chromiumSidecar', 'streamedBrowserSurface'] as const).map((value) => { if (!BrowserSemanticAdapterKindV1Schema.options.includes(value)) throw new Error(`Key ${value} not found in enum`); return value; })),
+  adapterKind: z.enum((['chromiumSidecar', 'streamedBrowserSurface', 'userBrowserExtension'] as const).map((value) => { if (!BrowserSemanticAdapterKindV1Schema.options.includes(value)) throw new Error(`Key ${value} not found in enum`); return value; })),
   events: z.array(BrowserEventV1Schema),
   captureSource: z.optional(MachineLiveStreamCaptureSourceV1Schema),
 }));

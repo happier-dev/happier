@@ -1,4 +1,4 @@
-import { ACTION_ID_FAMILIES_V1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
@@ -10,6 +10,7 @@ import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS, EXISTING_VIEW_BROWSER_CONTROL_A
 import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArgs, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserDaemonControlRoutes } from '../control/routes';
+import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
 import type { BrowserDiagnosticsActionRoutes } from '../diagnostics/actionRoutes';
@@ -64,6 +65,7 @@ export type CreateBrowserDaemonRuntimeActionExecutorInput = Readonly<{
   control?: BrowserDaemonControlRoutes;
   /** Re-read the same route owner after provisioning replaces its routes. */
   resolveControl?: () => BrowserDaemonControlRoutes | null | undefined;
+  bridge?: BrowserBridgeActionHandler;
   context?: BrowserContextRoutes;
   automation?: BrowserAutomationRoutes;
   resolveAutomation?: () => BrowserAutomationRoutes | null | undefined;
@@ -163,6 +165,12 @@ async function executeBrowserControlAction(
     const control = input.control ?? input.resolveControl?.();
     if (!control?.extensions) return { status: 'unavailable', code: 'managed_browser_required' };
     return await control.extensions.execute(args.actionId, args.input as BrowserExtensionActionInputV1, args.context);
+  }
+  if (isBrowserBridgeActionIdV1(args.actionId)) {
+    const control = input.control ?? input.resolveControl?.();
+    const bridge = input.bridge ?? control?.bridge;
+    if (!bridge) return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
+    return await bridge.execute(args.actionId, args.input, args.context);
   }
 
   if (args.actionId === 'browser.view.list') {
@@ -339,7 +347,9 @@ export function createBrowserDaemonRuntimeActionExecutor(
           if (input.uiAutomation && args.context.defaultSessionId) return await input.uiAutomation(args);
         }
       }
-      if ((!isBrowserProfileActionIdV1(args.actionId) || args.actionId === 'browser.profile.select') && !featureGate.isEnabled('browser.sidecar')) {
+      if ((!isBrowserProfileActionIdV1(args.actionId) || args.actionId === 'browser.profile.select')
+        && !isBrowserBridgeActionIdV1(args.actionId)
+        && !featureGate.isEnabled('browser.sidecar')) {
         return browserRuntimeActionDisabledResult('browser_sidecar_disabled');
       }
       if (sessionBrowserMismatch) return sessionAccessDeniedResult;
@@ -366,6 +376,11 @@ export function createBrowserDaemonRuntimeActionExecutor(
     if (BROWSER_CONTEXT_ACTION_IDS.has(args.actionId)) {
       if (!featureGate.isEnabled('browser.context')) {
         return browserRuntimeActionDisabledResult('browser_context_route_unavailable');
+      }
+      if (args.actionId === 'browser.bridge.captureToTarget') {
+        const bridge = input.bridge ?? control?.bridge;
+        if (!bridge) return browserRuntimeActionDisabledResult('browser_context_route_unavailable');
+        return await bridge.execute(args.actionId, args.input, args.context);
       }
       return await executeBrowserContextAction(args, input.context);
     }

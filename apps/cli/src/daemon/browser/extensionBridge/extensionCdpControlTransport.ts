@@ -1,0 +1,542 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+
+import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
+import type {
+  BrowserSidecarCdpCommandScope,
+  BrowserSidecarCdpEventCapableTransport,
+  BrowserSidecarCdpEventNotification,
+  BrowserSidecarCdpEventSubscriber,
+  BrowserSidecarCdpPageHandle,
+} from '../sidecar/controlAdapter';
+import type { BrowserCommandScope } from '../control/types';
+import {
+  assertAllowedExtensionNavigationUrl,
+  assertExtensionCdpCommandAllowed,
+} from './cdpPolicy';
+import {
+  EXTENSION_BRIDGE_EVENTS_PATH,
+  EXTENSION_BRIDGE_REPLY_PATH,
+} from './nativeHost';
+
+export type ExtensionBridgeErrorCode =
+  | 'adapter_unavailable'
+  | 'user_revoked'
+  | 'debugger_detached'
+  | 'permission_denied'
+  | 'request_timeout'
+  | 'request_aborted'
+  | 'bridge_command_failed';
+
+export class ExtensionBridgeTransportError extends Error {
+  readonly code: ExtensionBridgeErrorCode;
+
+  constructor(code: ExtensionBridgeErrorCode, message: string) {
+    super(message);
+    this.name = 'ExtensionBridgeTransportError';
+    this.code = code;
+  }
+}
+
+export type ExtensionBridgeCustodyDecision =
+  | Readonly<{ allowed: true }>
+  | Readonly<{ allowed: false; code: 'permission_denied'; message: string }>;
+
+/**
+ * Strict cross-person custody floor for the user's personal browser extension bridge.
+ * A non-custodian Account requester in a shared Session is ALWAYS refused, even if
+ * `attachTab` is configured to `Allow`.
+ */
+export function checkExtensionBridgeCustodyAccess(input: Readonly<{
+  custodianAccountId?: string;
+  scope?: BrowserCommandScope;
+}>): ExtensionBridgeCustodyDecision {
+  const expectedCustodian = input.custodianAccountId?.trim() || input.scope?.requester?.custodianAccountId?.trim();
+  const actorAccountId = input.scope?.requester?.actorAccountId?.trim();
+
+  if (!expectedCustodian) {
+    return {
+      allowed: false,
+      code: 'permission_denied',
+      message: 'User browser extension access requires a configured Machine custodianAccountId.',
+    };
+  }
+
+  if (!actorAccountId || actorAccountId !== expectedCustodian) {
+    return {
+      allowed: false,
+      code: 'permission_denied',
+      message: 'User browser extension access requires the Machine custodian account (actorAccountId must match custodianAccountId).',
+    };
+  }
+
+  return { allowed: true };
+}
+
+export type ExtensionBridgeTabLifecycleEvent = Readonly<{
+  event: 'attached' | 'detached';
+  targetId: string;
+  sessionId?: string;
+  mine?: boolean;
+  reason?: 'user_revoked' | 'debugger_detached' | 'group_exit' | 'tab_closed';
+}>;
+
+export type ExtensionBridgeCapturePayload = Readonly<{
+  mode: 'tab' | 'element' | 'console';
+  destination: 'active_session' | 'side_chat';
+  sessionId?: string;
+  url?: string;
+  title?: string;
+  payload: unknown;
+}>;
+
+export type ExtensionBridgeAttachedTabHandle = BrowserSidecarCdpPageHandle & Readonly<{
+  mine: false;
+}>;
+
+type PendingBridgeRequest = Readonly<{
+  requestId: string;
+  targetId?: string;
+  resolve(result: unknown): void;
+  reject(error: Error): void;
+  cleanup(): void;
+}>;
+
+export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTransport & Readonly<{
+  isConnected(): boolean;
+  waitForConnection(timeoutMs?: number): Promise<void>;
+  attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
+    tabId: number;
+    sessionLabel?: string;
+  }>): Promise<ExtensionBridgeAttachedTabHandle>;
+  closeTab(input: BrowserSidecarCdpCommandScope & Readonly<{
+    targetId: string;
+  }>): Promise<Readonly<{ closed: boolean }>>;
+  detachAll(scope?: BrowserSidecarCdpCommandScope): Promise<void>;
+  subscribeLifecycle(listener: (event: ExtensionBridgeTabLifecycleEvent) => void): () => void;
+  subscribeCaptures(listener: (capture: ExtensionBridgeCapturePayload) => void): () => void;
+  /** Internal ingress called by the authenticated controlServer.ts route. */
+  attachBridgeWriter(writer: (frame: Record<string, unknown>) => void): () => void;
+  handleIncomingBridgeMessage(message: unknown): void;
+  dispose(): void;
+}>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+export function createExtensionCdpControlTransport(options?: Readonly<{
+  custodianAccountId?: string;
+}>): ExtensionCdpControlTransport {
+  const pending = new Map<string, PendingBridgeRequest>();
+  const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
+  const lifecycleListeners = new Set<(event: ExtensionBridgeTabLifecycleEvent) => void>();
+  const captureListeners = new Set<(capture: ExtensionBridgeCapturePayload) => void>();
+  const connectionWaiters = new Set<() => void>();
+
+  let activeWriter: ((frame: Record<string, unknown>) => void) | null = null;
+  let disposed = false;
+  let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
+  const closed = new Promise<BrowserSidecarCdpTransportError>((resolve) => {
+    settleClosed = resolve;
+  });
+
+  function assertCustody(scope?: BrowserCommandScope): void {
+    const decision = checkExtensionBridgeCustodyAccess({
+      custodianAccountId: options?.custodianAccountId,
+      scope,
+    });
+    if (!decision.allowed) {
+      throw new ExtensionBridgeTransportError('permission_denied', decision.message);
+    }
+  }
+
+  function rejectPending(req: PendingBridgeRequest, error: Error): void {
+    if (!pending.delete(req.requestId)) return;
+    req.cleanup();
+    req.reject(error);
+  }
+
+  function resolvePending(req: PendingBridgeRequest, result: unknown): void {
+    if (!pending.delete(req.requestId)) return;
+    req.cleanup();
+    req.resolve(result);
+  }
+
+  function rejectPendingForTarget(targetId: string, error: Error): void {
+    for (const req of [...pending.values()]) {
+      if (req.targetId === targetId) {
+        rejectPending(req, error);
+      }
+    }
+  }
+
+  function rejectAllPending(error: Error): void {
+    for (const req of [...pending.values()]) {
+      rejectPending(req, error);
+    }
+  }
+
+  async function sendBridgeRequest(
+    frame: Record<string, unknown>,
+    scope?: BrowserSidecarCdpCommandScope & Readonly<{ targetId?: string }>,
+  ): Promise<unknown> {
+    if (disposed || !activeWriter) {
+      throw new ExtensionBridgeTransportError(
+        'adapter_unavailable',
+        'Browser extension bridge is not connected.',
+      );
+    }
+    if (scope?.signal?.aborted) {
+      throw new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.');
+    }
+    if (scope?.deadlineMs !== undefined && scope.deadlineMs <= Date.now()) {
+      throw new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.');
+    }
+
+    const requestId = randomUUID();
+    const writer = activeWriter;
+
+    return await new Promise<unknown>((resolve, reject) => {
+      let timeout: NodeJS.Timeout | undefined;
+      const onAbort = () =>
+        rejectPending(
+          req,
+          new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.'),
+        );
+      const req: PendingBridgeRequest = {
+        requestId,
+        targetId: scope?.targetId,
+        resolve,
+        reject,
+        cleanup() {
+          if (timeout !== undefined) clearTimeout(timeout);
+          scope?.signal?.removeEventListener('abort', onAbort);
+        },
+      };
+      pending.set(requestId, req);
+      scope?.signal?.addEventListener('abort', onAbort, { once: true });
+      if (scope?.deadlineMs !== undefined) {
+        timeout = setTimeout(
+          () =>
+            rejectPending(
+              req,
+              new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.'),
+            ),
+          Math.max(0, scope.deadlineMs - Date.now()),
+        );
+      }
+      try {
+        writer({ ...frame, requestId });
+      } catch {
+        rejectPending(
+          req,
+          new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
+        );
+      }
+    });
+  }
+
+  function handleIncomingBridgeMessage(message: unknown): void {
+    if (disposed || !isRecord(message)) return;
+    const kind = message.kind;
+
+    if (kind === 'hello') {
+      for (const resolve of [...connectionWaiters]) {
+        connectionWaiters.delete(resolve);
+        resolve();
+      }
+      return;
+    }
+
+    if (kind === 'bridge_reply' && typeof message.requestId === 'string') {
+      const req = pending.get(message.requestId);
+      if (!req) return;
+      if (message.ok === true) {
+        resolvePending(req, message.result);
+      } else {
+        const rawCode = typeof message.errorCode === 'string' ? message.errorCode : 'bridge_command_failed';
+        const code: ExtensionBridgeErrorCode =
+          rawCode === 'user_revoked' ||
+          rawCode === 'debugger_detached' ||
+          rawCode === 'permission_denied' ||
+          rawCode === 'adapter_unavailable'
+            ? rawCode
+            : 'bridge_command_failed';
+        const msg =
+          typeof message.error === 'string' && message.error.length > 0
+            ? message.error
+            : 'Browser extension command failed.';
+        rejectPending(req, new ExtensionBridgeTransportError(code, msg));
+      }
+      return;
+    }
+
+    if (kind === 'tab_lifecycle' && typeof message.targetId === 'string') {
+      const event = message.event === 'attached' ? 'attached' : 'detached';
+      const reason =
+        message.reason === 'user_revoked' ||
+        message.reason === 'debugger_detached' ||
+        message.reason === 'group_exit' ||
+        message.reason === 'tab_closed'
+          ? message.reason
+          : 'debugger_detached';
+
+      if (event === 'detached') {
+        const errorCode: ExtensionBridgeErrorCode =
+          reason === 'user_revoked' ? 'user_revoked' : 'debugger_detached';
+        rejectPendingForTarget(
+          message.targetId,
+          new ExtensionBridgeTransportError(
+            errorCode,
+            reason === 'user_revoked'
+              ? 'User revoked browser debugger access.'
+              : `Browser debugger detached (${reason}).`,
+          ),
+        );
+      }
+
+      const lifecycleEvent: ExtensionBridgeTabLifecycleEvent = {
+        event,
+        targetId: message.targetId,
+        ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
+        ...(typeof message.mine === 'boolean' ? { mine: message.mine } : {}),
+        ...(event === 'detached' ? { reason } : {}),
+      };
+      for (const listener of [...lifecycleListeners]) {
+        try {
+          listener(lifecycleEvent);
+        } catch {
+          // Never break bridge processing on listener throw.
+        }
+      }
+      return;
+    }
+
+    if (kind === 'cdp_event' && typeof message.method === 'string') {
+      const notification: BrowserSidecarCdpEventNotification = {
+        method: message.method,
+        ...(isRecord(message.params) ? { params: message.params } : {}),
+        ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
+      };
+      for (const listener of [...cdpEventListeners]) {
+        try {
+          listener(notification);
+        } catch {
+          // Diagnostics listeners never break transport correlation.
+        }
+      }
+      return;
+    }
+
+    if (kind === 'capture_submit') {
+      const mode =
+        message.mode === 'element' || message.mode === 'console' ? message.mode : 'tab';
+      const destination = message.destination === 'side_chat' ? 'side_chat' : 'active_session';
+      const capture: ExtensionBridgeCapturePayload = {
+        mode,
+        destination,
+        ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
+        ...(typeof message.url === 'string' ? { url: message.url } : {}),
+        ...(typeof message.title === 'string' ? { title: message.title } : {}),
+        payload: message.payload,
+      };
+      for (const listener of [...captureListeners]) {
+        try {
+          listener(capture);
+        } catch {
+          // Never break bridge processing on listener throw.
+        }
+      }
+    }
+  }
+
+  return {
+    closed,
+    isConnected: () => !disposed && activeWriter !== null,
+    async waitForConnection(timeoutMs = 5_000): Promise<void> {
+      if (activeWriter) return;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          connectionWaiters.delete(onConnect);
+          reject(new ExtensionBridgeTransportError('adapter_unavailable', 'Timed out waiting for browser extension connection.'));
+        }, timeoutMs);
+        const onConnect = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        connectionWaiters.add(onConnect);
+      });
+    },
+    async openPage(input) {
+      assertCustody(input);
+      assertAllowedExtensionNavigationUrl(input.url);
+      const result = await sendBridgeRequest(
+        {
+          kind: 'open_tab',
+          url: input.url,
+          focus: input.focus,
+        },
+        input,
+      );
+      if (!isRecord(result) || typeof result.targetId !== 'string') {
+        throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension open_tab returned malformed targetId.');
+      }
+      return {
+        targetId: result.targetId,
+        ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+      };
+    },
+    async attachTab(input) {
+      assertCustody(input);
+      const result = await sendBridgeRequest(
+        {
+          kind: 'attach_tab',
+          tabId: input.tabId,
+          ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
+        },
+        input,
+      );
+      if (!isRecord(result) || typeof result.targetId !== 'string') {
+        throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
+      }
+      return {
+        targetId: result.targetId,
+        ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+        mine: false,
+      };
+    },
+    async closeTab(input) {
+      assertCustody(input);
+      const result = await sendBridgeRequest(
+        {
+          kind: 'close_tab',
+          targetId: input.targetId,
+        },
+        { ...input, targetId: input.targetId },
+      );
+      const closedTab = isRecord(result) && result.closed === true;
+      return { closed: closedTab };
+    },
+    async detachAll(scope) {
+      assertCustody(scope);
+      await sendBridgeRequest({ kind: 'detach_all' }, scope);
+    },
+    async dispatchPageCommand(input) {
+      assertCustody(input);
+      assertExtensionCdpCommandAllowed({ method: input.method, params: input.params });
+      return await sendBridgeRequest(
+        {
+          kind: 'cdp_command',
+          targetId: input.targetId,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          method: input.method,
+          ...(input.params ? { params: input.params } : {}),
+        },
+        { ...input, targetId: input.targetId },
+      );
+    },
+    async dispatchBrowserCommand(input) {
+      assertCustody(input);
+      assertExtensionCdpCommandAllowed({ method: input.method, params: input.params });
+      return await sendBridgeRequest(
+        {
+          kind: 'cdp_browser_command',
+          method: input.method,
+          ...(input.params ? { params: input.params } : {}),
+        },
+        input,
+      );
+    },
+    subscribeCdpEvents(listener) {
+      cdpEventListeners.add(listener);
+      return () => {
+        cdpEventListeners.delete(listener);
+      };
+    },
+    subscribeLifecycle(listener) {
+      lifecycleListeners.add(listener);
+      return () => {
+        lifecycleListeners.delete(listener);
+      };
+    },
+    subscribeCaptures(listener) {
+      captureListeners.add(listener);
+      return () => {
+        captureListeners.delete(listener);
+      };
+    },
+    attachBridgeWriter(writer) {
+      activeWriter = writer;
+      for (const resolve of [...connectionWaiters]) {
+        connectionWaiters.delete(resolve);
+        resolve();
+      }
+      return () => {
+        if (activeWriter === writer) {
+          activeWriter = null;
+          rejectAllPending(
+            new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'),
+          );
+        }
+      };
+    },
+    handleIncomingBridgeMessage,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      activeWriter = null;
+      const err = new BrowserSidecarCdpTransportError(
+        'cdp_transport_disposed',
+        'Browser extension CDP transport was disposed.',
+      );
+      settleClosed(err);
+      rejectAllPending(
+        new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension CDP transport was disposed.'),
+      );
+    },
+  };
+}
+
+export function registerExtensionBridgeControlRoutes(
+  app: FastifyInstance,
+  options: Readonly<{
+    requireAuth: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    bridge: ExtensionCdpControlTransport;
+  }>,
+): void {
+  app.get(
+    EXTENSION_BRIDGE_EVENTS_PATH,
+    { preHandler: options.requireAuth },
+    async (request, reply) => {
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'content-type': 'application/x-ndjson',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready' })}\n`);
+
+      const detach = options.bridge.attachBridgeWriter((frame) => {
+        if (!reply.raw.destroyed && reply.raw.writable) {
+          reply.raw.write(`${JSON.stringify(frame)}\n`);
+        }
+      });
+
+      const onClose = () => {
+        detach();
+      };
+      request.raw.once('close', onClose);
+      reply.raw.once('close', onClose);
+    },
+  );
+
+  app.post(
+    EXTENSION_BRIDGE_REPLY_PATH,
+    { preHandler: options.requireAuth },
+    async (request, reply) => {
+      options.bridge.handleIncomingBridgeMessage(request.body);
+      return reply.code(200).send({ ok: true });
+    },
+  );
+}

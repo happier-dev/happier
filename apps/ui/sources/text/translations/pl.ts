@@ -12998,6 +12998,21 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     openA11y: 'Otwórz przeglądarkę',
     openHint: 'Otwiera przeglądarkę.',
     openDisabledA11y: 'Przeglądarka niedostępna',
+    targetSwitcher: {
+      userBrowserTitle: 'Twoja grupa kart Chrome (zalogowano)',
+      userBrowserConsequence:
+        'Korzysta z Twoich zalogowanych kart w kolorowej grupie kart happier.',
+      managedTitle: 'Zarządzana przeglądarka (czysty profil)',
+      managedConsequence:
+        'Uruchamia odizolowany profil przeglądarki bez osobistych logowań.',
+      zeroHostPermissionsFooter:
+        'Zero uprawnień do witryn — Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
+      agentDriving: 'Steruje agent',
+      youHaveControl: 'Masz kontrolę',
+      takeControl: 'Przejmij kontrolę',
+      handBack: 'Oddaj kontrolę',
+      extensionDisconnected: 'Rozszerzenie rozłączone',
+    },
   },
 
   browserLaunchpad: {

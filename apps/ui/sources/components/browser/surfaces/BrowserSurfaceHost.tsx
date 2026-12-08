@@ -82,6 +82,7 @@ import {
 } from './browserSurfaceLifecycle';
 import { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
 import { BrowserSurfaceFallback, type BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
+import { BrowserTargetSwitcher, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
 import {
@@ -257,6 +258,7 @@ type BrowserSurfaceHostProps = Readonly<{
         sessionId?: string | null;
     }>;
     simulatorPreviewRuntime?: SimulatorPreviewSurfaceRuntime | null;
+    targetSwitcher?: BrowserTargetSwitcherProps | null;
     /**
      * A3 (PATCH-01/MC-6): the daemon-command sink for daemon-authoritative views (chromiumSidecar /
      * streamedBrowserSurface). When a navigate/close/setTarget command targets such a view the
@@ -1051,6 +1053,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 browserProfile={productModels?.browserProfile}
                 navigationEffect={surfaceState.navigationEffect}
                 supplementalDiagnostics={policy.diagnosticsEnabled ? productModels?.supplementalDiagnostics : null}
+                headerAccessory={props.targetSwitcher ? <BrowserTargetSwitcher {...props.targetSwitcher} /> : null}
                 panels={(
                     <BrowserPluginSurfacePlacements
                         browserSessionId={props.browserSessionId}

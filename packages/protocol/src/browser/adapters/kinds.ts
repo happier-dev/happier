@@ -18,5 +18,6 @@ export const BrowserSemanticAdapterKindV1Schema = lazyZodSchema(() => z.enum([
   'chromiumSidecar',
   'streamedBrowserSurface',
   'simulatorPreview',
+  'userBrowserExtension',
 ]));
 export type BrowserSemanticAdapterKindV1 = z.infer<typeof BrowserSemanticAdapterKindV1Schema>;

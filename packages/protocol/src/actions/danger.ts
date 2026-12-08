@@ -10,6 +10,7 @@ import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } fro
 export const RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set<RuntimeActionIdV1>([
   ...BROWSER_EXTENSION_MUTATION_ACTION_IDS,
   ...BROWSER_PROFILE_MUTATION_ACTION_IDS,
+  'browser.bridge.installHost',
   'browser.profile.logins.import',
   'projects.service.relocate',
   'browser.sandbox.install',
@@ -45,6 +46,7 @@ export const RUNTIME_DANGER_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set
   'browser.goForward',
   'browser.stop',
   'browser.view.open',
+  'browser.bridge.attachTab',
   'browser.workspace.open',
   'browser.view.close',
   'browser.automation.navigate',

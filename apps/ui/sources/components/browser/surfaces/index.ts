@@ -5,6 +5,12 @@ export {
 export { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
 export { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
 export { BrowserSurfaceOpenButton } from './BrowserSurfaceOpenButton';
+export { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
+export type {
+    BrowserTargetChoice,
+    BrowserTargetControlOwner,
+    BrowserTargetSwitcherProps,
+} from './BrowserTargetSwitcher';
 export {
     BrowserDetailsSurface,
     createBrowserViewDetailsSurfaceRenderer,

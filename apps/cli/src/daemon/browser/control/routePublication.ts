@@ -9,6 +9,10 @@ import { createBrowserDiagnosticsInteractionTransport } from "@/daemon/browser/d
 import { createBrowserDiagnosticsDaemonStore } from "@/daemon/browser/diagnostics/store";
 import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broker";
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
+import type { BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
+import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
+import { createExtensionBridgeActionHandler } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
+import type { ExtensionCdpControlTransport } from "@/daemon/browser/extensionBridge/extensionCdpControlTransport";
 import { createBrowserContextRoutes, type BrowserContextRoutes } from "@/daemon/browser/context/routes";
 import { createUnavailableBrowserContextSource, type BrowserContextSource } from "@/daemon/browser/context/source";
 import { createSidecarCdpBrowserContextSource } from "@/daemon/browser/context/cdp/productSource";
@@ -104,6 +108,8 @@ desktopBrowserRecordingNativeViewCaptureInvoke?: DesktopBrowserRecordingFrameCap
 onBrowserStoragePurgeOwnerReady?: (
       owner: DaemonBrowserStoragePurgeOwner,
     ) => void;
+extensionBridge?: ExtensionCdpControlTransport;
+extensionBridgeCustodianAccountId?: string;
 processEnv: NodeJS.ProcessEnv;
 }>;
   runtimeActionRouteProviderTarget: Readonly<{
@@ -187,6 +193,163 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     null;
   let browserDiagnosticsActionRoutesHasInteraction = false;
   const browserControlBroker = createBrowserDaemonControlBroker();
+  const extensionBridgeControlAdapter = params.extensionBridge
+    ? createExtensionBridgeControlAdapter({
+        bridge: params.extensionBridge,
+        ...(params.extensionBridgeCustodianAccountId
+          ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
+          : {}),
+      })
+    : null;
+  const extensionBridgeActionHandler = params.extensionBridge
+    ? createExtensionBridgeActionHandler({
+        bridge: params.extensionBridge,
+        ...(params.extensionBridgeCustodianAccountId
+          ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
+          : {}),
+        ...(extensionBridgeControlAdapter
+          ? { adapter: extensionBridgeControlAdapter }
+          : {}),
+      })
+    : null;
+  const unregisterExtensionBridgeControlAdapter = extensionBridgeControlAdapter
+    ? browserControlBroker.registerAdapter(extensionBridgeControlAdapter)
+    : null;
+  let browserSidecarContextCapture: BrowserSidecarContextCaptureSurface | null =
+    null;
+  const getActiveContextCaptureSurfaces =
+    (): readonly BrowserSidecarContextCaptureSurface[] => {
+      const surfaces: BrowserSidecarContextCaptureSurface[] = [];
+      if (browserSidecarContextCapture) surfaces.push(browserSidecarContextCapture);
+      if (extensionBridgeControlAdapter?.contextCapture) {
+        surfaces.push(extensionBridgeControlAdapter.contextCapture);
+      }
+      return surfaces;
+    };
+  const contextCaptureTargetOwners = new Map<
+    string,
+    BrowserSidecarContextCaptureSurface
+  >();
+  const compositeContextCapture: BrowserSidecarContextCaptureSurface = {
+    get interactions() {
+      return getActiveContextCaptureSurfaces().find(
+        (surface) => surface.interactions,
+      )?.interactions;
+    },
+    transport: {
+      dispatchPageCommand: (cmd) => {
+        const owner =
+          contextCaptureTargetOwners.get(cmd.targetId) ??
+          getActiveContextCaptureSurfaces()[0];
+        if (!owner) {
+          return Promise.reject(
+            new Error('No browser context capture transport is available.'),
+          );
+        }
+        return owner.transport.dispatchPageCommand(cmd);
+      },
+      dispatchBrowserCommand: (cmd) => {
+        const owner = getActiveContextCaptureSurfaces().find(
+          (surface) => surface.transport.dispatchBrowserCommand,
+        );
+        if (!owner?.transport.dispatchBrowserCommand) {
+          return Promise.reject(
+            new Error('No browser CDP transport supports browser commands.'),
+          );
+        }
+        return owner.transport.dispatchBrowserCommand(cmd);
+      },
+      openPage: (cmd) => {
+        const owner = getActiveContextCaptureSurfaces().find(
+          (surface) => surface.transport.openPage,
+        );
+        if (!owner?.transport.openPage) {
+          return Promise.reject(
+            new Error('No browser CDP transport supports openPage.'),
+          );
+        }
+        return owner.transport.openPage(cmd);
+      },
+    },
+    resolvePageHandle: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const handle = surface.resolvePageHandle(view);
+        if (handle) {
+          contextCaptureTargetOwners.set(handle.targetId, surface);
+          return handle;
+        }
+      }
+      return null;
+    },
+    resolveProfile: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const profile = surface.resolveProfile?.(view);
+        if (profile) return profile;
+      }
+      return null;
+    },
+    resolveViewportOwner: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const owner = surface.resolveViewportOwner?.(view);
+        if (owner) return owner;
+      }
+      return undefined;
+    },
+    resolveNativeObservation: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const observation = surface.resolveNativeObservation?.(view);
+        if (observation) return observation;
+      }
+      return undefined;
+    },
+    getNavigationEvent: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const event = surface.getNavigationEvent?.(view);
+        if (event) return event;
+      }
+      return null;
+    },
+    getNavigationState: (view) => {
+      for (const surface of getActiveContextCaptureSurfaces()) {
+        const state = surface.getNavigationState?.(view);
+        if (state) return state;
+      }
+      return null;
+    },
+    subscribeCdpEvents: (listener) => {
+      const unsubscribers = getActiveContextCaptureSurfaces()
+        .map((surface) => surface.subscribeCdpEvents?.(listener))
+        .filter((unsub): unsub is () => void => Boolean(unsub));
+      return () => {
+        for (const unsub of unsubscribers) unsub();
+      };
+    },
+    subscribeViewLifecycle: (listener) => {
+      const unsubscribers = getActiveContextCaptureSurfaces()
+        .map((surface) => surface.subscribeViewLifecycle?.(listener))
+        .filter((unsub): unsub is () => void => Boolean(unsub));
+      return () => {
+        for (const unsub of unsubscribers) unsub();
+      };
+    },
+    subscribeBrowserEvents: (listener) => {
+      const unsubscribers = getActiveContextCaptureSurfaces()
+        .map((surface) => surface.subscribeBrowserEvents?.(listener))
+        .filter((unsub): unsub is () => void => Boolean(unsub));
+      return () => {
+        for (const unsub of unsubscribers) unsub();
+      };
+    },
+  };
+  const brokerAutomationAdapter: BrowserDaemonControlAdapter = {
+    adapterKind: 'chromiumSidecar',
+    ownsView: (view) => browserControlBroker.ownsView(view),
+    listViews: (browserSessionId, scope) =>
+      browserControlBroker.listViews(browserSessionId, scope),
+    supportsOpenView: () => false,
+    dispatchCommand: (command, scope) =>
+      browserControlBroker.dispatchCommand(command, scope),
+  };
   const browserViewDiscovery = createBrowserDaemonViewDiscovery({ broker: browserControlBroker,
     captureRegistry: params.liveStreamCaptureRegistry });
   const browserAutomationOwners = createBrowserAutomationOwnerRegistry();
@@ -358,6 +521,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             browserSidecarControlAdapterResult.dispose ?? null;
           stopBrowserSidecarSession = browserSidecarControlAdapterResult.stopSession;
           renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
+          browserSidecarContextCapture =
+            browserSidecarControlAdapterResult.contextCapture ?? null;
           if (browserControlBroker.hasExecutableAdapters()) {
             if (browserSidecarControlAdapterResult.contextCapture) {
               browserProfilePasskeys = createBrowserProfilePasskeyAuthenticator({
@@ -369,6 +534,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               profiles: browserProfileStore,
               extensions: createBrowserExtensionService({ profileStore: browserProfileStore,
                 runtime: browserSidecarControlAdapterResult.extensions }),
+              ...(extensionBridgeActionHandler ? { bridge: extensionBridgeActionHandler } : {}),
               importCookies: createBrowserProfileCookieImporter(browserSidecarControlAdapterResult.contextCapture, {
                 getNativeClient: params.getApiMachineForSessions,
               }),
@@ -383,121 +549,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             });
             browserControlRoutesPublished = false;
           }
-          if (
-            browserControlBroker.hasExecutableAdapters() &&
-            browserDaemonFeatureGate.isEnabled('browser.context') &&
-            !browserContextRoutes
-          ) {
-            const browserContextSource = params.browserContextSourceFactory
-              ? params.browserContextSourceFactory({
-                  machineId: params.machineId,
-                })
-              : browserSidecarControlAdapterResult.contextCapture
-                ? createSidecarCdpBrowserContextSource({
-                    contextCapture:
-                      browserSidecarControlAdapterResult.contextCapture,
-                    resolveInputControl: resolveBrowserInputControl,
-                    prepareObservation: async (view) => {
-                      await browserAutomationOwners.tryReleaseConfidentiality(
-                        view,
-                      );
-                    },
-                    readFocusedCredentialTarget: (view) =>
-                      browserAutomationCdpTransport?.readFocusedCredentialTarget?.(
-                        view,
-                      ) ?? Promise.resolve(undefined),
-                    workingDirectory: configuration.happyHomeDir,
-                    screenshotMediaStorage: 'daemon',
-                    pathAllowanceRegistry:
-                      createTransferPathAllowanceRegistry(),
-                    diagnosticsSummarySource:
-                      browserContextDiagnosticsSummarySource,
-                  })
-                : createUnavailableBrowserContextSource();
-            browserContextRoutes = createBrowserContextRoutes({
-              ownerAccountId: params.machineId,
-              source: browserContextSource,
-              resolveInputControl: resolveBrowserInputControl,
-              // Recheck the live feature and active bound profile. The capture source
-              // supplies privacy facts to the shared Protocol export decision.
-              resolveGate: (view) => {
-                const profile =
-                  browserSidecarControlAdapterResult.contextCapture?.resolveProfile?.(
-                    view,
-                  );
-                return {
-                  featureEnabled:
-                    browserDaemonFeatureGate.isEnabled('browser.context'),
-                  // Profile access is admitted by the control broker; persistent
-                  // profiles are valid context sources for their admitted Session.
-                  policyAllowed: profile?.lifecycleState === 'active',
-                  runtimeAvailable: Boolean(
-                    browserSidecarControlAdapterResult.contextCapture?.resolvePageHandle(
-                      view,
-                    ),
-                  ),
-                };
-              },
-            });
-          }
-          // Human sidecar commands can mutate a page while agent automation is disabled.
-          // They share the same input authority and drain as automation and streamed human input.
-          if (
-            browserControlBroker.hasExecutableAdapters() &&
-            !browserAutomationServiceForCapture
-          ) {
-            const browserSidecarContextCapture =
-              browserSidecarControlAdapterResult.contextCapture;
-            browserAutomationCdpTransport =
-              createControlAdapterAutomationTransport({
-                adapter: browserSidecarControlAdapterResult.adapter,
-                summarizeDiagnostics: (view) => {
-                  const consoleSummary =
-                    browserContextDiagnosticsSummarySource.summarize({
-                      ...view,
-                      kind: 'browserConsoleSummary',
-                    });
-                  const networkSummary =
-                    browserContextDiagnosticsSummarySource.summarize({
-                      ...view,
-                      kind: 'browserNetworkSummary',
-                    });
-                  if (!consoleSummary && !networkSummary) return null;
-                  return {
-                    summary: [consoleSummary?.summary, networkSummary?.summary]
-                      .filter(Boolean)
-                      .join('\n'),
-                    ...(consoleSummary?.truncated || networkSummary?.truncated
-                      ? { truncated: true }
-                      : {}),
-                  };
-                },
-                ...(browserContextRoutes
-                  ? { browserContext: browserContextRoutes }
-                  : {}),
-                ...(browserSidecarContextCapture
-                  ? { contextCapture: browserSidecarContextCapture }
-                  : {}),
-              });
-            const browserAutomationService =
-              createBrowserAutomationDaemonService({
-                owners: browserAutomationOwners,
-                adapter: createBrowserAutomationCdpAdapter({
-                  transport: browserAutomationCdpTransport,
-                }),
-                ...(browserSidecarContextCapture?.subscribeViewLifecycle
-                  ? {
-                      subscribeViewLifecycle:
-                        browserSidecarContextCapture.subscribeViewLifecycle,
-                    }
-                  : {}),
-              });
-            disposeBrowserAutomationService = () =>
-              browserAutomationService.dispose();
-            browserAutomationServiceForCapture = browserAutomationService;
-          }
-          const browserSidecarContextCapture =
-            browserSidecarControlAdapterResult.contextCapture;
           browserSidecarContextCaptureForRecording =
             browserSidecarContextCapture ?? null;
           if (
@@ -607,6 +658,113 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             },
           );
         }
+      }
+      if (
+        browserControlBroker.hasExecutableAdapters() &&
+        browserDaemonFeatureGate.isEnabled('browser.context') &&
+        !browserContextRoutes
+      ) {
+        const hasContextCaptureSurface =
+          getActiveContextCaptureSurfaces().length > 0;
+        const browserContextSource = params.browserContextSourceFactory
+          ? params.browserContextSourceFactory({
+              machineId: params.machineId,
+            })
+          : hasContextCaptureSurface
+            ? createSidecarCdpBrowserContextSource({
+                contextCapture: compositeContextCapture,
+                resolveInputControl: resolveBrowserInputControl,
+                prepareObservation: async (view) => {
+                  await browserAutomationOwners.tryReleaseConfidentiality(view);
+                },
+                readFocusedCredentialTarget: (view) =>
+                  browserAutomationCdpTransport?.readFocusedCredentialTarget?.(
+                    view,
+                  ) ?? Promise.resolve(undefined),
+                workingDirectory: configuration.happyHomeDir,
+                screenshotMediaStorage: 'daemon',
+                pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+                diagnosticsSummarySource:
+                  browserContextDiagnosticsSummarySource,
+              })
+            : createUnavailableBrowserContextSource();
+        browserContextRoutes = createBrowserContextRoutes({
+          ownerAccountId: params.machineId,
+          source: browserContextSource,
+          resolveInputControl: resolveBrowserInputControl,
+          // Recheck the live feature and active bound profile (or extension bridge view ownership).
+          // The capture source supplies privacy facts to the shared Protocol export decision.
+          resolveGate: (view) => {
+            const isExtensionView = Boolean(
+              extensionBridgeControlAdapter?.ownsView(view),
+            );
+            const profile = compositeContextCapture.resolveProfile?.(view);
+            return {
+              featureEnabled:
+                browserDaemonFeatureGate.isEnabled('browser.context'),
+              // Extension bridge views are strictly custody-checked by the extension bridge
+              // adapter and do not carry a managed sidecar profile; sidecar views require an active profile.
+              policyAllowed: isExtensionView
+                ? true
+                : profile?.lifecycleState === 'active',
+              runtimeAvailable: Boolean(
+                compositeContextCapture.resolvePageHandle(view),
+              ),
+            };
+          },
+        });
+      }
+      // Human commands can mutate a page while agent automation is disabled.
+      // They share the same input authority and drain as automation and streamed human input.
+      if (
+        browserControlBroker.hasExecutableAdapters() &&
+        !browserAutomationServiceForCapture
+      ) {
+        const hasContextCaptureSurface =
+          getActiveContextCaptureSurfaces().length > 0;
+        browserAutomationCdpTransport = createControlAdapterAutomationTransport(
+          {
+            adapter: brokerAutomationAdapter,
+            summarizeDiagnostics: (view) => {
+              const consoleSummary =
+                browserContextDiagnosticsSummarySource.summarize({
+                  ...view,
+                  kind: 'browserConsoleSummary',
+                });
+              const networkSummary =
+                browserContextDiagnosticsSummarySource.summarize({
+                  ...view,
+                  kind: 'browserNetworkSummary',
+                });
+              if (!consoleSummary && !networkSummary) return null;
+              return {
+                summary: [consoleSummary?.summary, networkSummary?.summary]
+                  .filter(Boolean)
+                  .join('\n'),
+                ...(consoleSummary?.truncated || networkSummary?.truncated
+                  ? { truncated: true }
+                  : {}),
+              };
+            },
+            ...(browserContextRoutes
+              ? { browserContext: browserContextRoutes }
+              : {}),
+            ...(hasContextCaptureSurface
+              ? { contextCapture: compositeContextCapture }
+              : {}),
+          },
+        );
+        const browserAutomationService = createBrowserAutomationDaemonService({
+          owners: browserAutomationOwners,
+          adapter: createBrowserAutomationCdpAdapter({
+            transport: browserAutomationCdpTransport,
+          }),
+          subscribeViewLifecycle: (listener) =>
+            compositeContextCapture.subscribeViewLifecycle!(listener),
+        });
+        disposeBrowserAutomationService = () =>
+          browserAutomationService.dispose();
+        browserAutomationServiceForCapture = browserAutomationService;
       }
       if (
         browserAutomationServiceForCapture &&
@@ -736,6 +894,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   browserControlRoutes = createBrowserDaemonControlRoutes({
     profiles: browserProfileStore,
     extensions: createBrowserExtensionService({ profileStore: browserProfileStore }),
+    ...(extensionBridgeActionHandler ? { bridge: extensionBridgeActionHandler } : {}),
     broker: browserControlBroker,
     captureRegistry: params.liveStreamCaptureRegistry,
     automation: () => browserAutomationServiceForCapture,
@@ -877,6 +1036,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     browserSidecarDiagnosticsRuntime?.dispose();
     browserSidecarDiagnosticsRuntime = null;
     unregisterBrowserSidecarControlAdapter?.();
+    unregisterExtensionBridgeControlAdapter?.();
+    extensionBridgeControlAdapter?.dispose();
+    extensionBridgeActionHandler?.dispose();
+    contextCaptureTargetOwners.clear();
     await browserCdpScreencastProducer?.dispose().catch((error: unknown) => {
       logger.debug(
         '[DAEMON RUN] Failed to stop browser screencast producer',

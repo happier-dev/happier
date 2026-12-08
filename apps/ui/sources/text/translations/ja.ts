@@ -13465,6 +13465,21 @@ localTailscale: {
     openA11y: 'ブラウザーを開く',
     openHint: 'ブラウザーを開きます。',
     openDisabledA11y: 'ブラウザーは利用できません',
+    targetSwitcher: {
+      userBrowserTitle: '自分の Chrome タブグループ（ログイン済み）',
+      userBrowserConsequence:
+        '色付きの happier タブグループ内でログイン済みのタブを使用します。',
+      managedTitle: 'マネージドブラウザー（クリーンプロファイル）',
+      managedConsequence:
+        '個人ログインを含まない分離されたブラウザープロファイルで実行します。',
+      zeroHostPermissionsFooter:
+        'ホスト権限ゼロ — Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
+      agentDriving: 'エージェントが操作中',
+      youHaveControl: 'あなたが操作中',
+      takeControl: '操作を引き継ぐ',
+      handBack: '操作を戻す',
+      extensionDisconnected: '拡張機能が未接続',
+    },
   },
 
   browserLaunchpad: {

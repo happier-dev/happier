@@ -10828,6 +10828,21 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         openA11y: '開啟瀏覽器',
         openHint: '開啟瀏覽器。',
         openDisabledA11y: '瀏覽器不可用',
+        targetSwitcher: {
+            userBrowserTitle: '你的 Chrome 分頁群組（已登入）',
+            userBrowserConsequence:
+                '在彩色的 happier 分頁群組中使用你已登入的分頁。',
+            managedTitle: '受管瀏覽器（乾淨設定檔）',
+            managedConsequence:
+                '執行隔離的瀏覽器設定檔，不含個人登入資訊。',
+            zeroHostPermissionsFooter:
+                '零主機權限 — Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',
+            agentDriving: '代理程式操作中',
+            youHaveControl: '由你控制',
+            takeControl: '接管控制',
+            handBack: '交回控制',
+            extensionDisconnected: '擴充功能已中斷連線',
+        },
     },
 
     browserLaunchpad: {
