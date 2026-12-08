@@ -148,12 +148,14 @@ function shareSheetHTML(k) {
     <div class="tss__foot"><span>${A.icon('globe', 15)}Copy link</span><b>Done</b></div>`;
 }
 
+// The sheet keeps the height of its longest kind (engines/reserve.js), so picking another kind never resizes the demo; a
+// shorter sheet keeps its Copy link and Done row at the bottom.
 function shareCatalogHTML() {
   const groups = SHARE_GROUPS.map((g) => `<li class="tsc__grp"><p class="tsc__gt">${esc(g.title)}</p><ul class="tsc__items">${g.items.map((k) => `<li><button type="button" class="tsc__it" role="tab" aria-selected="${k.id === 'session'}" tabindex="${k.id === 'session' ? 0 : -1}" aria-controls="tsc-sheet" data-tsc="${k.id}">${A.icon(k.g, 17)}<span><b>${esc(k.name)}</b><small>${esc(k.levels)}</small></span></button></li>`).join('')}</ul></li>`).join('');
   return `<div class="tsc" data-tsc-root>
     <ol class="tsc__list" role="tablist" aria-label="What you can share">${groups}</ol>
     <div class="ed-plate tsc__stage" data-palette="sand" data-disc="0.62,0.22,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="aui tss" id="tsc-sheet" role="tabpanel" aria-live="polite" data-tsc-sheet>${shareSheetHTML(SHARE_ALL[0])}</div>
+      <div class="tss-hold ed-reserve"><div class="aui tss" id="tsc-sheet" role="tabpanel" aria-live="polite" data-tsc-sheet>${shareSheetHTML(SHARE_ALL[0])}</div>${reserveHTML(SHARE_ALL.map((k) => `<div class="aui tss">${shareSheetHTML(k)}</div>`), 'div')}</div>
     </div>
   </div>`;
 }
@@ -217,7 +219,7 @@ function grantsHTML() {
       <div class="tgr__hrow"><span class="tgr__ch tgr__ch--thing">What is shared</span>${headCells}</div>
       <ul class="tgr__rows">${rows}</ul>
     </div>
-    <p class="tgr__say" aria-live="polite" data-tgr-say>${esc(GRANT_PEOPLE[1].say)}</p>
+    <p class="tgr__say ed-reserve"><span aria-live="polite" data-tgr-say>${esc(GRANT_PEOPLE[1].say)}</span>${reserveHTML(GRANT_PEOPLE.map((p) => esc(p.say)))}</p>
   </div>`;
 }
 
@@ -258,21 +260,35 @@ const TOG_PEOPLE = [
   { id: 'ben', ini: 'BE', tone: 'azure', name: 'Ben Okafor', short: 'Ben', level: 'Can view', via: 'Through the Mobile Group' },
 ];
 
-function togAsk(viewer, delegated) {
+// The approval card's actions and the composer change with the seat. Each keeps the height of its tallest variant
+// (engines/reserve.js), so switching seats never resizes the demo on any width.
+function togAskBody(viewer, delegated) {
   const can = viewer === 'maya' || (viewer === 'jules' && delegated);
   const who = delegated ? 'Maya or Jules' : 'Maya';
+  return can
+    ? `<div class="ttg__btns"><span class="ttg__b ttg__b--go">Allow once</span><span class="ttg__b">Always allow</span><span class="ttg__b">Deny</span></div>`
+    : `<p class="ttg__wait">${A.icon('shield', 14)}<span>Waiting for ${who} to approve. You can keep reading and ${viewer === 'jules' ? 'queue a follow-up' : 'follow along'}.</span></p>`;
+}
+
+function togComposerBody(viewer) {
+  if (viewer === 'ben') return `<div class="ttg__locked"><span>${A.icon('eye', 15)}You can view this session</span><span class="ttg__b">Request Can steer</span></div>`;
+  return A.composer({ placeholder: viewer === 'jules' ? 'Queue a follow-up for Claude Code…' : 'Reply to Claude Code…', chips: [{ g: 'm:claude', label: 'Claude Sonnet' }, { g: 'shield', label: 'Ask first' }] });
+}
+
+const TOG_SEATS = ['maya', 'jules', 'ben'];
+
+function togAsk(viewer, delegated) {
+  const can = viewer === 'maya' || (viewer === 'jules' && delegated);
+  const every = TOG_SEATS.flatMap((v) => [false, true].map((d) => togAskBody(v, d)));
   return `<div class="ttg__ask" data-can="${can}">
     <p class="ttg__ah">${A.icon('terminal', 15)}<b>Run a command</b><span>Claude Code is waiting</span></p>
     <code>pnpm test checkout --retries=3</code>
-    ${can
-      ? `<div class="ttg__btns"><span class="ttg__b ttg__b--go">Allow once</span><span class="ttg__b">Always allow</span><span class="ttg__b">Deny</span></div>`
-      : `<p class="ttg__wait">${A.icon('shield', 14)}<span>Waiting for ${who} to approve. You can keep reading and ${viewer === 'jules' ? 'queue a follow-up' : 'follow along'}.</span></p>`}
+    <div class="ed-reserve">${togAskBody(viewer, delegated)}${reserveHTML(every, 'div')}</div>
   </div>`;
 }
 
 function togComposer(viewer) {
-  if (viewer === 'ben') return `<div class="ttg__locked"><span>${A.icon('eye', 15)}You can view this session</span><span class="ttg__b">Request Can steer</span></div>`;
-  return A.composer({ placeholder: viewer === 'jules' ? 'Queue a follow-up for Claude Code…' : 'Reply to Claude Code…', chips: [{ g: 'm:claude', label: 'Claude Sonnet' }, { g: 'shield', label: 'Ask first' }] });
+  return `<div class="ed-reserve ttg__comp">${togComposerBody(viewer)}${reserveHTML(TOG_SEATS.map(togComposerBody), 'div')}</div>`;
 }
 
 function togWindowHTML(viewer, delegated) {
@@ -307,7 +323,7 @@ export function togetherHTML() {
         </aside>
       </div>
     </div>
-    <p class="ttg__status" aria-live="polite" data-ttg-status>${esc(TOG_SAY.maya(false))}</p>
+    <p class="ttg__status ed-reserve"><span aria-live="polite" data-ttg-status>${esc(TOG_SAY.maya(false))}</span>${reserveHTML(TOG_PEOPLE.flatMap((p) => [false, true].map((d) => esc(TOG_SAY[p.id](d)))))}</p>
   </div>`;
 }
 
@@ -502,9 +518,16 @@ function followSummary(cfg, ev, levels) {
 const tflCount = (levels) => `Shared with ${levels.length} · ${levels.filter((l) => l !== 'off').length} following`;
 function followTeamHTML(cfg) {
   const events = cfg.events.map((e, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tfl-ev="${e.id}">${esc(e.seg)}</button>`).join('');
-  const nodes = (on) => cfg.followers.map((f, i) => ((f.level !== 'off') === on ? tflNode(f, i, cfg.events[0]) : '')).join('');
   const levels0 = cfg.followers.map((f) => f.level);
-  const following = levels0.filter((l) => l !== 'off').length;
+  // The two groups at some levels; `live` keeps the mount's hooks. Moving a row between the groups never resizes the
+  // demo: the fan keeps the height of its tallest arrangement (engines/reserve.js), every row following, none, or one off.
+  const fan = (levels, live) => {
+    const nodes = (on) => cfg.followers.map((f, i) => ((levels[i] !== 'off') === on ? tflNode({ ...f, level: levels[i] }, i, cfg.events[0]) : '')).join('');
+    const html = `<section class="tfl__grp" aria-label="Following"><p class="tfl__h"><b>Following</b><small>Each hears it at their own level</small></p><ul class="tfl__nodes" data-tfl-grp="on">${nodes(true)}</ul></section>
+          <section class="tfl__grp tfl__grp--off"${levels.every((l) => l !== 'off') ? ' data-empty' : ''} aria-label="Can open it, not following"><p class="tfl__h"><b>Can open it, not following</b><small>Shared without a single notification</small></p><ul class="tfl__nodes" data-tfl-grp="off">${nodes(false)}</ul></section>`;
+    return `<div class="tfl__fan-in">${live ? html : html.replace(/ data-tfl-[a-z]+(="[^"]*")?/g, '')}</div>`;
+  };
+  const arrangements = [levels0.map(() => 'important'), levels0.map(() => 'off'), ...levels0.map((_, j) => levels0.map((l, i) => (i === j ? 'off' : l === 'off' ? 'important' : l)))];
   return `<div class="tfl" data-tfl>
     <div class="tfl__top" data-quiet>
       <div class="seg tfl__events" role="radiogroup" aria-label="${esc(cfg.label)}">${events}</div>
@@ -518,10 +541,7 @@ function followTeamHTML(cfg) {
           <div class="efl__event tfl__event" data-tfl-card>${cfg.events[0].card}</div>
           <p class="tfl__shared" data-tfl-count>${tflCount(levels0)}</p>
         </figure>
-        <div class="tfl__fan">
-          <section class="tfl__grp" aria-label="Following"><p class="tfl__h"><b>Following</b><small>Each hears it at their own level</small></p><ul class="tfl__nodes" data-tfl-grp="on">${nodes(true)}</ul></section>
-          <section class="tfl__grp tfl__grp--off"${following === levels0.length ? ' data-empty' : ''} aria-label="Can open it, not following"><p class="tfl__h"><b>Can open it, not following</b><small>Shared without a single notification</small></p><ul class="tfl__nodes" data-tfl-grp="off">${nodes(false)}</ul></section>
-        </div>
+        <div class="tfl__fan ed-reserve">${fan(levels0, true)}${reserveHTML(arrangements.map((l) => fan(l, false)), 'div')}</div>
       </div>
     </div>
     <div class="tfl__foot" data-quiet><p class="tfl__status ed-reserve"><span aria-live="polite" data-tfl-status>${esc(followSummary(cfg, cfg.events[0], levels0))}</span>${reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, cfg.followers.map((f) => f.level)))))}</p><p class="tfl__note">${esc(cfg.note)}</p></div>
@@ -893,12 +913,14 @@ function tsuPanelHTML(r, prevTitles) {
     </aside>`;
 }
 
+// The panel keeps the height of its tallest role, finished run and suggested task included (engines/reserve.js), so neither
+// switching roles nor Set up resizes the demo. The ghosts mark every row as changed, the role's tallest wording.
 function teamSetupHTML() {
   const tabs = SETUP_ROLES.map((r, i) => `<li role="presentation"><button type="button" class="tsu__tab" role="tab" id="tsu-t-${r.id}" aria-controls="tsu-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tsu-tab="${r.id}">${dotIcon(r.icon, 18)}<span class="tsu__tabtxt"><b>${esc(r.label)}</b><small>${esc(r.tag)}</small></span></button></li>`).join('');
   return `<div class="tsu" data-tsu>
     <ol class="tsu__rail" role="tablist" aria-label="New teammate">${tabs}</ol>
     <div class="ed-plate tsu__stage" data-palette="moss" data-disc="0.45,0.18,1.1"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tsu__grid" data-tsu-panel role="tabpanel" id="tsu-panel" aria-labelledby="tsu-t-${SETUP_ROLES[0].id}">${tsuPanelHTML(SETUP_ROLES[0], null)}</div>
+      <div class="tsu__hold ed-reserve"><div class="tsu__grid" data-tsu-panel role="tabpanel" id="tsu-panel" aria-labelledby="tsu-t-${SETUP_ROLES[0].id}">${tsuPanelHTML(SETUP_ROLES[0], null)}</div>${reserveHTML(SETUP_ROLES.map((r) => `<div class="tsu__grid">${tsuPanelHTML(r, new Set()).replace(' data-tsu-task hidden', '').replace(' data-tsu-answer hidden', '').replace(/ data-tsu-[a-z]+/g, '')}</div>`), 'div')}</div>
     </div>
   </div>`;
 }
@@ -1310,7 +1332,7 @@ export default {
       id: 'follow',
       eyebrow: 'Follow levels & updates',
       title: 'Share a session without forcing notifications on anyone',
-      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#question-chain">See orchestrator sessions →</a>',
+      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#orchestrate">See orchestrator sessions →</a>',
       html: followTeamHTML(FOLLOW_TEAM),
       mount: (sec) => mountFollowTeam(sec, FOLLOW_TEAM),
     },

@@ -52,29 +52,30 @@ const FEATURE = (slug) => `/features/${slug}`;
 
 /* ── The fleet, as a living diagram (r10/explore/diagram engine). Your devices and your agent reach four servers through one
       end-to-end encrypted private path; each server carries its own workload to its right. Board 1000 × 600; the phone board
-      is 360 × 640 in the same three columns (people and paths · servers · workloads). A step's `ask` replaces its fields on
+      is 360 × 520 in the same three columns (people and paths · servers · workloads), its rows just far enough apart for
+      a name, its line and a chip, so the whole walkthrough fits one phone screen. A step's `ask` replaces its fields on
       the "Ask me first" path, so one model shows both truths. Chips accumulate across steps, so each step clears the ones it
       no longer means. ─────────────────────────────────────────────────────────────────────────────────────────────────── */
 const fleet = {
   title: 'Your fleet, end to end',
   note: 'Six steps across four servers. Pick a step, or choose what an agent may change on its own.',
   disc: '0.3,0.97,1.3',
-  narrow: { w: 360, h: 540 },
+  narrow: { w: 360, h: 520 },
   modes: [{ id: 'auto', label: 'On its own' }, { id: 'ask', label: 'Ask me first' }],
   modeLabel: 'When an agent changes your fleet',
   actors: {
-    you: { fig: 'person:you@happier', size: 56, sizeN: 34, at: [90, 150], atN: [48, 330], label: 'Your devices', labelN: 'You', sub: 'phone · laptop · web', subN: 'any device' },
-    agent: { fig: 'mark:claude', size: 50, sizeN: 32, at: [90, 470], atN: [48, 165], label: 'Claude Code', labelN: 'Claude', sub: 'your agent', subN: 'agent' },
-    cloud: { fig: 'icon:cloud', size: 46, sizeN: 30, at: [330, 40], atN: [48, 55], label: 'Hetzner · DigitalOcean', labelN: 'Cloud', sub: 'your own accounts', subN: 'yours' },
-    tun: { fig: 'icon:lock', size: 50, sizeN: 32, at: [330, 300], atN: [48, 445], label: 'Private path', labelN: 'Private', sub: 'E2EE · no inbound ports', subN: 'E2EE' },
-    shop: { fig: 'icon:server', size: 46, sizeN: 32, at: [600, 40], atN: [188, 55], label: 'shop-prod', sub: 'Hetzner · CX32', subN: 'Hetzner' },
-    db: { fig: 'icon:database', size: 46, sizeN: 30, at: [600, 210], atN: [188, 185], label: 'db-primary', sub: 'Postgres 17', subN: 'Postgres' },
-    dev: { fig: 'icon:server', size: 46, sizeN: 30, at: [600, 380], atN: [188, 315], label: 'dev-box', sub: 'DigitalOcean', subN: 'DO' },
-    home: { fig: 'icon:homes', size: 46, sizeN: 30, at: [600, 550], atN: [188, 445], label: 'home-vps', sub: 'your Linux VPS', subN: 'Linux VPS' },
-    apps: { fig: 'icon:apps', size: 40, sizeN: 28, at: [870, 40], atN: [312, 55], label: 'web · worker', labelN: 'Apps', sub: 'Docker + Caddy', subN: 'Docker', from: 1 },
-    backup: { fig: 'icon:clock', size: 40, sizeN: 28, at: [870, 210], atN: [312, 185], label: 'Backups', sub: 'restic · restorable', subN: 'restic', from: 1 },
-    sess: { fig: 'mark:codex', size: 40, sizeN: 28, at: [870, 380], atN: [312, 315], label: 'Agent sessions', labelN: 'Sessions', sub: 'as happier-agent', subN: 'no sudo', from: 2 },
-    brokers: { fig: 'icon:key', size: 40, sizeN: 28, at: [870, 550], atN: [312, 445], label: 'Service brokers', labelN: 'Brokers', sub: 'for your team', subN: 'team', from: 3 },
+    you: { fig: 'person:you@happier', size: 56, sizeN: 34, at: [90, 150], atN: [48, 278], label: 'Your devices', labelN: 'You', sub: 'phone · laptop · web', subN: 'any device' },
+    agent: { fig: 'mark:claude', size: 50, sizeN: 32, at: [90, 470], atN: [48, 163], label: 'Claude Code', labelN: 'Claude', sub: 'your agent', subN: 'agent' },
+    cloud: { fig: 'icon:cloud', size: 46, sizeN: 30, at: [330, 40], atN: [48, 48], label: 'Hetzner · DigitalOcean', labelN: 'Cloud', sub: 'your own accounts', subN: 'yours' },
+    tun: { fig: 'icon:lock', size: 50, sizeN: 32, at: [330, 300], atN: [48, 393], label: 'Private path', labelN: 'Private', sub: 'E2EE · no inbound ports', subN: 'E2EE' },
+    shop: { fig: 'icon:server', size: 46, sizeN: 32, at: [600, 40], atN: [188, 48], label: 'shop-prod', sub: 'Hetzner · CX32', subN: 'Hetzner' },
+    db: { fig: 'icon:database', size: 46, sizeN: 30, at: [600, 210], atN: [188, 163], label: 'db-primary', sub: 'Postgres 17', subN: 'Postgres' },
+    dev: { fig: 'icon:server', size: 46, sizeN: 30, at: [600, 380], atN: [188, 278], label: 'dev-box', sub: 'DigitalOcean', subN: 'DO' },
+    home: { fig: 'icon:homes', size: 46, sizeN: 30, at: [600, 550], atN: [188, 393], label: 'home-vps', sub: 'your Linux VPS', subN: 'Linux VPS' },
+    apps: { fig: 'icon:apps', size: 40, sizeN: 28, at: [870, 40], atN: [312, 48], label: 'web · worker', labelN: 'Apps', sub: 'Docker + Caddy', subN: 'Docker', from: 1 },
+    backup: { fig: 'icon:clock', size: 40, sizeN: 28, at: [870, 210], atN: [312, 163], label: 'Backups', sub: 'restic · restorable', subN: 'restic', from: 1 },
+    sess: { fig: 'mark:codex', size: 40, sizeN: 28, at: [870, 380], atN: [312, 278], label: 'Agent sessions', labelN: 'Sessions', sub: 'as happier-agent', subN: 'no sudo', from: 2 },
+    brokers: { fig: 'icon:key', size: 40, sizeN: 28, at: [870, 550], atN: [312, 393], label: 'Service brokers', labelN: 'Brokers', sub: 'for your team', subN: 'team', from: 3 },
   },
   links: {
     lya: { a: 'you', b: 'agent', bend: 0.05, bendN: 0 },
@@ -94,7 +95,7 @@ const fleet = {
   },
   steps: [
     { id: 'provision', label: 'Provision', icon: 'cloud', title: 'A server from one sentence',
-      say: 'Ask for “a Hetzner box for the shop”. You allowed agents to create servers, so Claude picks the size, creates shop-prod in your own Hetzner account and enrolls it over the private path.',
+      say: 'Ask for “a Hetzner box for the shop”. Agents may create servers, so Claude sizes shop-prod, creates it in your own Hetzner account and enrolls it over the private path.',
       focus: ['you', 'agent', 'cloud', 'shop', 'tun'],
       flows: [
         { link: 'lya', dir: 1, kind: 'talk', at: 0.2, label: 'a server for the shop', shift: -0.2, shiftN: -0.35 },
@@ -103,7 +104,7 @@ const fleet = {
         { link: 'lts', dir: -1, kind: 'ok', at: 3.4, label: 'enrolled', shiftN: 0.2 },
       ],
       states: [{ at: 1.2, actor: 'agent', set: { chip: 'Working' } }, { at: 3.8, actor: 'shop', set: { chip: 'Online', tone: 'ok' } }],
-      shot: { ...READY, crop: '960,140,1660,1140', mcrop: [960, 145, 800, 400], alt: 'vps-1 is ready: added in 1 min 12 s, Happier runs as its own user, and next steps to secure it, watch a service or start a session.' },
+      shot: { ...READY, crop: '960,140,1660,1140', mcrop: [960, 145, 800, 320], alt: 'vps-1 is ready: added in 1 min 12 s, Happier runs as its own user, and next steps to secure it, watch a service or start a session.' },
       cap: 'A new server, enrolled, with what to do next.',
       ask: {
         title: 'It asks before it bills you',
@@ -120,10 +121,10 @@ const fleet = {
           { at: 1.9, actor: 'you', set: { chip: 'Create?', tone: 'need' } }, { at: 3.1, actor: 'you', set: { chip: 'Created', tone: '' } },
           { at: 5.5, actor: 'shop', set: { chip: 'Online', tone: 'ok' } },
         ],
-        shot: { ...CREATE_IN_SESSION, narrow: { ...CREATE, mcrop: [1065, 790, 920, 460], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein.' }, alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, a monthly price, Falkenstein, the Secure web host setup, with Deny and Create.' },
+        shot: { ...CREATE_IN_SESSION, narrow: { ...CREATE, mcrop: [1065, 790, 920, 368], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein.' }, alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, a monthly price, Falkenstein, the Secure web host setup, with Deny and Create.' },
         cap: 'Size, place, setup and price, before anything is billed.',
       } },
-    { id: 'apps', label: 'Apps & DBs', icon: 'database', title: 'Apps and databases on servers you own',
+    { id: 'apps', label: 'Apps & DBs', icon: 'database', title: 'Apps and databases on your servers',
       say: 'shop-prod gets web and worker in Docker behind Caddy with HTTPS. db-primary runs Postgres 17 on a protected volume that only shop-prod reaches, backed up with restic.',
       focus: ['tun', 'shop', 'apps', 'db', 'backup'],
       flows: [
@@ -139,7 +140,7 @@ const fleet = {
         { at: 2.6, actor: 'db', set: { chip: 'Online', tone: 'ok' } },
         { at: 3.2, actor: 'backup', set: { chip: 'Verified' } },
       ],
-      shot: { ...STORAGE, crop: '740,270,1680,1050', mcrop: [770, 280, 800, 400], alt: 'Storage on shop-prod: 19 GB free of 80; Docker images, volumes, deployments and Happier, with 11.3 GB that can go.' },
+      shot: { ...STORAGE, crop: '740,270,1680,1050', mcrop: [770, 280, 800, 320], alt: 'Storage on shop-prod: 19 GB free of 80; Docker images, volumes, deployments and Happier, with 11.3 GB that can go.' },
       cap: 'What each server runs, down to the database volume.',
       ask: {
         say: 'Deploying to Production asks first: you read the image, ports and volumes for each app, then press Deploy.',
@@ -159,8 +160,8 @@ const fleet = {
           { at: 4.6, actor: 'backup', set: { chip: 'Verified' } },
         ],
       } },
-    { id: 'sessions', label: 'Agent Sessions', icon: 'agent', title: 'Agent sessions off your laptop',
-      say: 'Start Codex or Claude on dev-box from your phone. Sessions run as the unprivileged happier-agent user, with no sudo and no docker group, and stream back end-to-end encrypted.',
+    { id: 'sessions', label: 'Sessions', icon: 'agent', title: 'Agent sessions off your laptop',
+      say: 'Start Codex or Claude on dev-box from your phone. Sessions run as the unprivileged happier-agent user, no sudo or docker group, and stream back end-to-end encrypted.',
       focus: ['you', 'tun', 'dev', 'sess'],
       flows: [
         { link: 'lyt', dir: 1, kind: 'talk', at: 0.2, label: 'start a session', shift: 0.25 },
@@ -173,10 +174,10 @@ const fleet = {
         { at: 2.4, actor: 'sess', set: { chip: 'Running', tone: 'ok' } },
         { at: 2.8, actor: 'dev', set: { chip: 'No sudo' } },
       ],
-      shot: { ...APPROVALS, crop: '926,333,1722,1271', mcrop: [940, 340, 800, 400], alt: 'Who may run Apply Machine setup: Ask first for Agents, Voice and CLI and MCP, with shop-prod set to Ask first and the vps-1 development server set to Allowed.' },
+      shot: { ...APPROVALS, crop: '926,333,1722,1271', mcrop: [940, 340, 800, 320], alt: 'Who may run Apply Machine setup: Ask first for Agents, Voice and CLI and MCP, with shop-prod set to Ask first and the vps-1 development server set to Allowed.' },
       cap: 'Each Action has a rule, and each server can override it.',
       ask: {
-        title: 'Administrator power, one operation at a time',
+        title: 'Admin power for one operation',
         say: 'The agent never runs sudo. It asks Happier to install OS updates; your phone asks for the administrator password for that one operation, and it is never stored.',
         flows: [
           { link: 'lyt', dir: 1, kind: 'talk', at: 0.2 },
@@ -191,7 +192,7 @@ const fleet = {
           { at: 4.8, actor: 'dev', set: { chip: 'Not stored' } },
         ],
       } },
-    { id: 'home', label: 'Brokers & Home', icon: 'homes', title: 'Your own Home, keys your team never sees',
+    { id: 'home', label: 'Your Home', icon: 'homes', title: 'Your own Home, no raw keys shared',
       say: 'home-vps runs your self-hosted Happier Home. Its Connected Service brokers lend your team’s agent sessions the accounts they need, so nobody copies a raw API key.',
       focus: ['tun', 'home', 'brokers', 'sess'],
       flows: [
@@ -205,10 +206,10 @@ const fleet = {
         { at: 1.8, actor: 'brokers', set: { chip: '3 services' } },
         { at: 3.0, actor: 'sess', set: { chip: 'Signed in', tone: 'ok' } },
       ],
-      shot: { ...READY, crop: '926,100,1722,738', mcrop: [1040, 360, 800, 400], alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
+      shot: { ...READY, crop: '926,100,1722,738', mcrop: [1040, 360, 800, 320], alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
       cap: 'Reached through your Home; SSH is no longer used.' },
-    { id: 'updates', label: 'Updates & Guard', icon: 'gauge', title: 'Updates and Guard, fleet-wide',
-      say: 'A new Happier rolls out to every online server. Only Happier’s own daemon restarts, so the shop and its database keep serving. On dev-box, where you turned Guard on, it frees memory from idle work and says why.',
+    { id: 'updates', label: 'Updates', icon: 'gauge', title: 'Updates and Guard, fleet-wide',
+      say: 'A new Happier rolls out to every online server; only its own daemon restarts, so the shop keeps serving. On dev-box, where Guard is on, it frees idle memory and says why.',
       focus: ['tun', 'shop', 'db', 'dev', 'home', 'apps'],
       flows: [
         { link: 'lts', dir: 1, kind: 'fix', at: 0.2, label: 'update' },
@@ -224,7 +225,7 @@ const fleet = {
         { at: 2.6, actor: 'dev', set: { chip: 'Guard freed RAM', chipN: 'Guard', tone: 'ok' } },
         { at: 2.8, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
       ],
-      shot: { ...UPDATES, crop: '918,84,1738,1520', mcrop: [930, 105, 800, 400], alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
+      shot: { ...UPDATES, crop: '918,84,1738,1520', mcrop: [930, 105, 800, 320], alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
       cap: 'The shop and database keep running during the update.',
       ask: {
         say: 'Fleet updates ask first: you see which servers take the new version and what restarts, then roll it out. If you turned Guard on, it still frees memory under real pressure on its own.',
@@ -246,8 +247,8 @@ const fleet = {
           { at: 4.5, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
         ],
       } },
-    { id: 'breaks', label: 'Something breaks', icon: 'bell', title: 'You hear about the 502 first',
-      say: 'shop-prod fails its health check, and your phone gets one Inbox item, not a flood. Investigate hands Claude the redacted logs; it finds the missing setting, opens a fix PR, and the redeploy turns the check green.',
+    { id: 'breaks', label: 'Incident', icon: 'bell', title: 'You hear about the 502 first',
+      say: 'shop-prod fails its health check: one Inbox item, not a flood. Investigate hands Claude the redacted logs; it opens a fix PR and the redeploy turns the check green.',
       focus: ['you', 'agent', 'tun', 'shop', 'apps'],
       flows: [
         { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
@@ -268,11 +269,11 @@ const fleet = {
         { at: 5.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
         { at: 5.4, actor: 'agent', set: { chip: '' } },
       ],
-      shot: { ...SERVICES, crop: '1746,246,1116,1329', mcrop: [1760, 410, 800, 400], alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
+      shot: { ...SERVICES, crop: '1746,246,1116,1329', mcrop: [1760, 410, 800, 320], alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
       cap: 'From the failing check straight to redacted logs.',
       ask: {
         title: 'Rolling back Production waits for you',
-        say: 'Claude reads the logs and the deployment on its own, then asks before it touches Production: “Roll back to #42?” on your phone. Once you allow it, the check turns green and the Inbox item resolves itself.',
+        say: 'Claude reads the logs on its own, then asks before touching Production: “Roll back to #42?” Once you allow it, the check turns green and the Inbox item resolves.',
         flows: [
           { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
           { link: 'lts', dir: -1, kind: 'alert', at: 0.9 },
@@ -294,7 +295,7 @@ const fleet = {
           { at: 6.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
           { at: 6.4, actor: 'agent', set: { chip: '' } },
         ],
-        shot: { ...ROLLED, crop: '1030,778,1426,792', mcrop: [1040, 1180, 800, 400], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
+        shot: { ...ROLLED, crop: '1030,778,1426,792', mcrop: [1040, 1180, 800, 320], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
         cap: 'The cause, a fix PR, and a rollback you allowed.',
       } },
   ],
@@ -372,6 +373,12 @@ const simSum = (srv, n) => `When Claude or Codex asks on ${SIM_SERVERS[srv].name
    runs; render() draws the same rows from simDecide. */
 const SIM_FIRST = Object.fromEntries(SIM_ACTIONS.map((a) => [a.id, simDecide(a, 'prod', SIM_SERVERS.prod.admin)]));
 const SIM_FIRST_N = Object.values(SIM_FIRST).reduce((n, [tone]) => ({ ...n, [tone]: n[tone] + 1 }), { ok: 0, ask: 0, block: 0 });
+/* Every server × administrator access the reader can pick, so the hint, the summary and each row's reason keep the height of
+   their longest state (engines/reserve.js) and choosing never moves the page. */
+const SIM_STATES = Object.keys(SIM_SERVERS).flatMap((srv) => SIM_ADMIN.map(([admin]) => ({
+  srv, admin,
+  n: SIM_ACTIONS.reduce((n, a) => { const [tone] = simDecide(a, srv, admin); return { ...n, [tone]: n[tone] + 1 }; }, { ok: 0, ask: 0, block: 0 }),
+})));
 const simHTML = `<div class="as" data-as>
   <div class="as__ctl" data-quiet>
     <p class="as__k" id="as-srv-l">Server and its override</p>
@@ -380,12 +387,12 @@ const simHTML = `<div class="as" data-as>
     </div>
     <p class="as__k" id="as-adm-l">Administrator access on <b data-as-name>${SIM_SERVERS.prod.name}</b></p>
     <div class="seg as__seg" role="radiogroup" aria-labelledby="as-adm-l">${SIM_ADMIN.map(([id, label]) => `<button type="button" role="radio" data-adm="${id}" aria-checked="${id === SIM_SERVERS.prod.admin}" tabindex="${id === SIM_SERVERS.prod.admin ? 0 : -1}">${label}</button>`).join('')}</div>
-    <p class="as__hint" data-as-hint>${simEsc(SIM_ADMIN.find(([id]) => id === SIM_SERVERS.prod.admin)[2])}</p>
+    <p class="as__hint ed-reserve"><span data-as-hint>${simEsc(SIM_ADMIN.find(([id]) => id === SIM_SERVERS.prod.admin)[2])}</span>${reserveHTML(SIM_ADMIN.map(([, , hint]) => simEsc(hint)))}</p>
   </div>
   <div class="as__out">
-    <div class="as__head"><span class="as__who"><canvas data-mark="claude" data-size="22" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="22" aria-hidden="true"></canvas></span><p data-as-sum aria-live="polite">${simEsc(simSum('prod', SIM_FIRST_N))}</p></div>
+    <div class="as__head"><span class="as__who"><canvas data-mark="claude" data-size="22" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="22" aria-hidden="true"></canvas></span><p class="ed-reserve"><span data-as-sum aria-live="polite">${simEsc(simSum('prod', SIM_FIRST_N))}</span>${reserveHTML(SIM_STATES.map(({ srv, n }) => simEsc(simSum(srv, n))))}</p></div>
     <ul class="as__list">${SIM_ACTIONS.map((a) => `
-      <li class="as__row" data-act="${a.id}">${simIcon(a.icon, 28)}<div class="as__txt"><b>${a.title}</b><p data-why>${simEsc(SIM_FIRST[a.id][1])}</p></div><span class="as__badge" data-badge data-tone="${SIM_FIRST[a.id][0]}"><i aria-hidden="true"></i><span>${SIM_TONE[SIM_FIRST[a.id][0]]}</span></span></li>`).join('')}
+      <li class="as__row" data-act="${a.id}">${simIcon(a.icon, 28)}<div class="as__txt"><b>${a.title}</b><p class="ed-reserve"><span data-why>${simEsc(SIM_FIRST[a.id][1])}</span>${reserveHTML(SIM_STATES.map(({ srv, admin }) => simEsc(simDecide(a, srv, admin)[1])))}</p></div><span class="as__badge" data-badge data-tone="${SIM_FIRST[a.id][0]}"><i aria-hidden="true"></i><span>${SIM_TONE[SIM_FIRST[a.id][0]]}</span></span></li>`).join('')}
     </ul>
   </div>
 </div>`;
@@ -535,6 +542,14 @@ const RECIPES = [
 ];
 // How Happier applies recipes, on the shared step rail as a read-only progress rail (it follows the run; nothing to pick).
 const RC_STEPS = [{ label: 'Inspect', icon: 'search' }, { label: 'Review the diff', icon: 'review' }, { label: 'Apply', icon: 'check' }];
+// The status line's words at each moment of a run; the line keeps the height of the longest (engines/reserve.js).
+const RC_READ = {
+  pick: 'Pick the recipes you want. Happier inspects the server first, so nothing already running gets overwritten.',
+  inspect: 'Inspecting vps-1: running services, open ports, what is already installed…',
+  diff: (n) => `Every package, firewall rule, open port and script line for ${n} recipe${n === 1 ? '' : 's'}, shown before a single command runs.`,
+  apply: (title) => `Applying ${title}…`,
+  done: 'Done, inside Happier. The full diff stays in the server’s activity, and you can save this as a Machine Preset for the next box.',
+};
 
 const recipeHTML = `<div class="sv-rc sv-sheet" data-rc>
   <article class="sv-rc__box sv-glass" data-side="before">
@@ -555,7 +570,7 @@ const recipeHTML = `<div class="sv-rc sv-sheet" data-rc>
     <div class="sv-rc__host"><span class="sv-rc__shield">${SV_SVG.shield}</span><span><b>vps-1</b><small data-rc-sub>Waiting for Apply</small></span></div>
     <ul class="sv-rc__list">${RECIPES.map((r) => `<li data-after="${r.id}" data-state="">${svIco('check')}<span>${esc(r.after)}</span></li>`).join('')}</ul>
   </article>
-  <p class="sv-rc__read" role="status" aria-live="polite" data-rc-read>Pick the recipes you want. Happier inspects the server first, so nothing already running gets overwritten.</p>
+  <p class="sv-rc__read ed-reserve"><span role="status" aria-live="polite" data-rc-read>${esc(RC_READ.pick)}</span>${reserveHTML([RC_READ.pick, RC_READ.inspect, RC_READ.diff(RECIPES.length), ...RECIPES.map((r) => RC_READ.apply(r.title)), RC_READ.done].map(esc))}</p>
 </div>`;
 
 function mountRecipe(sec) {
@@ -595,13 +610,13 @@ function mountRecipe(sec) {
     boxes.forEach((b) => { b.disabled = true; });
     go.disabled = true;
     RECIPES.filter((r) => !ids.includes(r.id)).forEach((r) => { root.querySelector(`[data-after="${r.id}"]`).dataset.state = 'skip'; });
-    step(0); read.textContent = 'Inspecting vps-1: running services, open ports, what is already installed…'; sub.textContent = 'Inspecting';
-    at(() => { step(1); read.textContent = `Every package, firewall rule, open port and script line for ${ids.length} recipe${ids.length === 1 ? '' : 's'}, shown before a single command runs.`; sub.textContent = 'Diff ready for review'; }, 1100);
+    step(0); read.textContent = RC_READ.inspect; sub.textContent = 'Inspecting';
+    at(() => { step(1); read.textContent = RC_READ.diff(ids.length); sub.textContent = 'Diff ready for review'; }, 1100);
     ids.forEach((id, k) => {
       at(() => {
         step(2); sub.textContent = 'Applying';
         root.querySelector(`[data-recipe="${id}"]`).dataset.state = 'run';
-        read.textContent = `Applying ${RECIPES.find((r) => r.id === id).title}…`;
+        read.textContent = RC_READ.apply(RECIPES.find((r) => r.id === id).title);
       }, 2300 + k * 700);
       at(() => {
         root.querySelector(`[data-recipe="${id}"]`).dataset.state = 'done';
@@ -612,14 +627,14 @@ function mountRecipe(sec) {
     at(() => {
       step(3); root.dataset.phase = 'done';
       sub.textContent = ids.length === RECIPES.length ? 'Hardened · watched · ready for apps' : `${ids.length} of ${RECIPES.length} recipes applied`;
-      read.textContent = 'Done, inside Happier. The full diff stays in the server’s activity, and you can save this as a Machine Preset for the next box.';
+      read.textContent = RC_READ.done;
       go.disabled = false; go.textContent = 'Run again';
     }, 2300 + ids.length * 700 + 300);
   };
 
   boxes.forEach((b) => b.addEventListener('change', label));
   go.addEventListener('click', run);
-  reset.addEventListener('click', () => { clear(); read.textContent = 'Pick the recipes you want. Happier inspects the server first, so nothing already running gets overwritten.'; });
+  reset.addEventListener('click', () => { clear(); read.textContent = RC_READ.pick; });
   label();
 }
 

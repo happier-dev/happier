@@ -15,6 +15,7 @@ import {
   btn as auiBtn,
   icon as auiIcon,
 } from '../engines/aui.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 const M = '/r11/media/profiles/';
 const esc = (s) =>
@@ -240,6 +241,14 @@ const ppSays = (state) => {
   return `Visitors see ${ppList(shown)}.${hidden.length ? ` ${hidden.join(' ')}` : ''}${prs}`;
 };
 
+/** The line keeps the height of its longest wording (engines/reserve.js): every preset with every mix of public items is
+ *  64 lines, so the page ships the few longest, which are the ones that wrap furthest. */
+const ppLongestSays = () => {
+  const subsets = FIELDS.reduce((acc, f) => acc.flatMap((xs) => [xs, [...xs, f.id]]), [[]]);
+  const all = PRESETS.flatMap((p) => subsets.map((xs) => ppSays({ preset: p.id, fields: new Set(xs) })));
+  return [...new Set(all)].sort((a, b) => b.length - a.length).slice(0, 4);
+};
+
 const TRY_HTML = `<div class="pp-try" data-pp>
   <div class="pp-try__stage">
     <div class="win pp-win pp-try__win">
@@ -271,7 +280,7 @@ const TRY_HTML = `<div class="pp-try" data-pp>
         }),
       ],
     })}
-    <p class="pp-say" data-pp-say aria-live="polite">${ppSays(ppFirstState())}</p>
+    <p class="pp-say ed-reserve"><span data-pp-say aria-live="polite">${ppSays(ppFirstState())}</span>${reserveHTML(ppLongestSays())}</p>
   </div></div>
 </div>`;
 
@@ -440,10 +449,10 @@ const GALLERY_HTML = `<div class="pp-gal" data-pp-gal>
     (t, i) =>
       `<button type="button" role="tab" id="pp-tab-${t.id}" aria-controls="pp-panel-${t.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-pp-tab="${t.id}">${esc(t.label)}</button>`,
   ).join('')}</div>
-  ${GALLERY.map(
+  <div class="pp-gal__stage">${GALLERY.map(
     (t, i) =>
-      `<div class="pp-gal__panel" role="tabpanel" id="pp-panel-${t.id}" aria-labelledby="pp-tab-${t.id}"${i === 0 ? '' : ' hidden'}>${t.items.map(galleryItem).join('')}</div>`,
-  ).join('')}
+      `<div class="pp-gal__panel" role="tabpanel" id="pp-panel-${t.id}" aria-labelledby="pp-tab-${t.id}"${i === 0 ? ' data-on' : ''}>${t.items.map(galleryItem).join('')}</div>`,
+  ).join('')}</div>
 </div>`;
 
 function mountGallery(sec) {
@@ -457,7 +466,7 @@ function mountGallery(sec) {
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
     });
-    panels.forEach((p) => (p.hidden = p.id !== `pp-panel-${id}`));
+    panels.forEach((p) => p.toggleAttribute('data-on', p.id === `pp-panel-${id}`));
   };
   tabs.forEach((t, i) => {
     t.addEventListener('click', () => pick(t.dataset.ppTab));
@@ -535,7 +544,7 @@ const EMBED_HTML = `<div class="pp-emb" data-pp-emb>
       ([k, l], i) =>
         `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-pp-syntax="${k}">${esc(l)}</button>`,
     ).join('')}</div>
-    <div class="ed-code pp-emb__code"><div class="ed-code__bar"><span data-pp-snippet-title>Badges and card</span><button type="button" data-copy="${esc(snippet('markdown'))}" aria-label="Copy snippet"><span class="label">Copy</span></button></div><pre><code data-pp-snippet>${esc(snippet('markdown'))}</code></pre></div>
+    <div class="ed-code pp-emb__code"><div class="ed-code__bar"><span data-pp-snippet-title>Badges and card</span><button type="button" data-copy="${esc(snippet('markdown'))}" aria-label="Copy snippet"><span class="label">Copy</span></button></div><pre class="ed-reserve"><code data-pp-snippet>${esc(snippet('markdown'))}</code>${reserveHTML(SYNTAXES.map(([k]) => esc(snippet(k))), 'code')}</pre></div>
   </div>
 </div>`;
 
