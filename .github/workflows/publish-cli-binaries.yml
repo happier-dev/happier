@@ -669,16 +669,10 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Enable Corepack
-        uses: ./.github/actions/enable-corepack-yarn
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
-      - name: Install dependencies
-        env:
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-        uses: ./.github/actions/install-yarn-dependencies
-        with:
-          args: --frozen-lockfile --ignore-engines
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download unsigned candidate matrix
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

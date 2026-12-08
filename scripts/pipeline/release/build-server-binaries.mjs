@@ -13,6 +13,7 @@ import {
   packagePreparedTargetBinary,
   parseArgs,
   parseCsv,
+  prepareUiWebDist,
   readVersionFromPackageJson,
   resolveRepoRoot,
   resolveTargets,
@@ -58,18 +59,24 @@ async function main() {
     process.env.HAPPIER_BUILD_DB_PROVIDERS ?? process.env.HAPPY_BUILD_DB_PROVIDERS ?? 'all',
   ).trim() || 'all';
 
+  // Export and precompress the channel-specific UI once for all target archives.
+  const uiWebDistPath = await prepareUiWebDist({
+    repoRoot,
+    env: { ...process.env, ...resolveUiWebBuildEnvForChannel(channel, process.env) },
+  });
+
   const artifacts = [];
   for (const target of targets) {
     const stageDir = join(tempDir, `happier-server-v${version}-${target.os}-${target.arch}`);
     await buildServerBinaryArtifactPayload({
       repoRoot,
       payloadDir: stageDir,
+      uiWebDistPath,
       target,
       serverComponent,
       entrypoint,
       externals,
       buildDbProviders,
-      // The embedded ui-web/current must match the server's channel (#846).
       env: { ...process.env, ...resolveUiWebBuildEnvForChannel(channel, process.env) },
     });
     const artifact = await packagePreparedTargetBinary({

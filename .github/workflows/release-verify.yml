@@ -156,12 +156,7 @@ jobs:
 
       - name: Install trusted verification dependencies
         working-directory: .release-control
-        env:
-          YARN_PRODUCTION: 'false'
-          npm_config_production: 'false'
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: '0'
-        run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
+        run: node scripts/pipeline/release/install-signing-dependencies.mjs
 
       - name: Install minisign from trusted control bytes
         uses: ./.release-control/.github/actions/bootstrap-minisign
