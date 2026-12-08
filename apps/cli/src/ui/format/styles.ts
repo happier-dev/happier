@@ -134,6 +134,10 @@ export function compactHomePath(absolutePath: string | null | undefined): string
   const path = windowsPath ? win32 : posix;
   if (!path.isAbsolute(p)) return p;
 
+  // relative() collapses parent segments, which can resolve differently after a symlink.
+  const segmentSeparator = windowsPath ? /[\\/]/ : '/';
+  if (p.split(segmentSeparator).includes('..') || home.split(segmentSeparator).includes('..')) return p;
+
   const relativePath = path.relative(home, p);
   if (!relativePath) return '~';
   if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return p;
