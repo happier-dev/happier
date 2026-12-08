@@ -10,22 +10,21 @@ const SessionRunnerSessionIdV2Schema = lazyZodSchema(() => z.string().check(z.tr
 const SessionRunnerIdentityV2Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const SessionRunnerPidV2Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
-/**
- * Additive, recovery-only restart contract. V1 remains the predecessor-exact
- * ordinary restart wire and must not gain these fields or reason values.
- */
-export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => z.strictObject({
+/** Process-attested restart on current peers. V1 retains its exact predecessor wire. */
+export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => {
+  const identity = {
     v: z.literal(2),
     sessionId: SessionRunnerSessionIdV2Schema,
-    mode: z.literal('force_current_cli'),
-    reason: z.literal('provider_binding_change_recovery'),
     expectedRunnerPid: SessionRunnerPidV2Schema,
     expectedProcessCommandHash: SessionRunnerIdentityV2Schema,
     expectedRunnerEntrypointIdentity: SessionRunnerIdentityV2Schema,
     expectedRunnerProcessIdentity: SessionRunnerProcessIdentityV2Schema,
-    providerBindingSecurityChangeConfirmationV1:
-      z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema),
-  }).check(z.superRefine((value, ctx) => {
+  };
+  return z.discriminatedUnion('mode', [
+    z.strictObject({ ...identity, mode: z.literal('if_stale'), reason: z.literal('ui_stale_runner_banner') }),
+    z.strictObject({ ...identity, mode: z.literal('force_current_cli'), reason: z.literal('provider_binding_change_recovery'),
+      providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema) }),
+  ]).check(z.superRefine((value, ctx) => {
     if (value.expectedRunnerPid !== value.expectedRunnerProcessIdentity.pid) {
       ctx.addIssue({
         code: "custom",
@@ -33,6 +32,7 @@ export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => z.strictO
         message: 'Expected runner process identity must match the guarded runner PID',
       });
     }
+    if (value.mode !== 'force_current_cli') return;
     const confirmation = value.providerBindingSecurityChangeConfirmationV1;
     if (confirmation && confirmation.sessionId !== value.sessionId) {
       ctx.addIssue({
@@ -41,7 +41,8 @@ export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => z.strictO
         message: 'Provider binding confirmation must target the restarted session',
       });
     }
-  })));
+  }));
+});
 export type RestartSessionRunnerRequestV2 = z.infer<typeof RestartSessionRunnerRequestV2Schema>;
 
 /** The public Action keeps ordinary stale refresh as its default operation. */
@@ -60,12 +61,17 @@ export const SessionRunnerRuntimeRefreshActionInputV1Schema = lazyZodSchema(() =
 })));
 export type SessionRunnerRuntimeRefreshActionInputV1 = z.infer<typeof SessionRunnerRuntimeRefreshActionInputV1Schema>;
 
-/** Both Action hosts use the same exact-process recovery request. Binding continuity stays at spawn admission. */
-export function buildSessionRunnerProviderBindingRestartRequestV2(input: Readonly<{
+type SessionRunnerRestartObservationV2 = Readonly<{
   runtimeState: SessionRunnerRuntimeStateV1;
   runnerProcessIdentity: SessionRunnerProcessIdentityV2 | null;
-  providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
-}>): RestartSessionRunnerRequestV2 | RestartSessionRunnerResultV1 {
+}>;
+
+function readSessionRunnerRestartIdentityGuardV2(input: SessionRunnerRestartObservationV2): Readonly<{
+  expectedRunnerPid: number;
+  expectedProcessCommandHash: string;
+  expectedRunnerEntrypointIdentity: string;
+  expectedRunnerProcessIdentity: SessionRunnerProcessIdentityV2;
+}> | RestartSessionRunnerResultV1 {
   const guard = readSessionRunnerRestartIdentityGuardV1(input.runtimeState);
   if ('ok' in guard) return guard;
   if (!input.runnerProcessIdentity) return { ok: false, sessionId: input.runtimeState.sessionId,
@@ -73,15 +79,30 @@ export function buildSessionRunnerProviderBindingRestartRequestV2(input: Readonl
   if (guard.expectedRunnerPid !== input.runnerProcessIdentity.pid) {
     return { ok: false, sessionId: input.runtimeState.sessionId, status: 'runner_identity_changed' };
   }
+  return { ...guard, expectedRunnerProcessIdentity: input.runnerProcessIdentity };
+}
+
+export function buildSessionRunnerRuntimeRefreshRequestV2(input: SessionRunnerRestartObservationV2): RestartSessionRunnerRequestV2 | RestartSessionRunnerResultV1 {
+  const guard = readSessionRunnerRestartIdentityGuardV2(input);
+  if ('ok' in guard) return guard;
+  return RestartSessionRunnerRequestV2Schema.parse({ v: 2, sessionId: input.runtimeState.sessionId,
+    mode: 'if_stale', reason: 'ui_stale_runner_banner', ...guard });
+}
+
+/** Both Action hosts use the same exact-process recovery request. Binding continuity stays at spawn admission. */
+export function buildSessionRunnerProviderBindingRestartRequestV2(input: SessionRunnerRestartObservationV2 & Readonly<{
+  providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
+}>): RestartSessionRunnerRequestV2 | RestartSessionRunnerResultV1 {
+  const guard = readSessionRunnerRestartIdentityGuardV2(input);
+  if ('ok' in guard) return guard;
   return RestartSessionRunnerRequestV2Schema.parse({ v: 2, sessionId: input.runtimeState.sessionId,
     mode: 'force_current_cli', reason: 'provider_binding_change_recovery', ...guard,
-    expectedRunnerProcessIdentity: input.runnerProcessIdentity,
     ...(input.providerBindingSecurityChangeConfirmationV1
       ? { providerBindingSecurityChangeConfirmationV1: input.providerBindingSecurityChangeConfirmationV1 } : {}),
   });
 }
 
-/** Explicit consent changes the operation, while both predecessor request shapes remain unchanged. */
+/** Explicit consent changes the operation and uses the same restart request schemas. */
 export const RestartSessionRunnerConfirmedBackgroundRequestSchema = lazyZodSchema(() => z.union([
   RestartSessionRunnerRequestV1Schema,
   RestartSessionRunnerRequestV2Schema,

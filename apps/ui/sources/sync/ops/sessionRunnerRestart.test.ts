@@ -3,7 +3,8 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { RestartSessionRunnerRequestV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import type { SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
 vi.mock('@/modal', async () => {
@@ -36,7 +37,10 @@ beforeEach(async () => {
     boundary.setHttpResponder(async input => {
         const path = new URL(String(input)).pathname;
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        if (path === '/v2/sessions/s1') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 's1',
+            metadata: { path: '/work', host: 'tester.local', machineId: 'm1' } }) });
         return null;
     });
     decodedRequests.length = 0;
@@ -112,6 +116,27 @@ const restartCases = [
 ] as const;
 
 describe('session runner restart op', () => {
+    it.each(['unattested', 'malformed', 'legacy'] as const)('uses the ordinary Action only with the applicable status witness (%s)', async status => {
+        response = method => {
+            if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET) {
+                if (status === 'legacy') return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+                return { ...statusResponse(runtimeState), runnerProcessIdentity: status === 'unattested' ? null : { pid: 123 } };
+            }
+            if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET) return runtimeState;
+            return { ok: true, status: 'restarted', sessionId: 's1' };
+        };
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const result = await createDefaultActionExecutor().execute('session.runtime.refresh', {
+            sessionId: 's1', machineId: 'm1', serverId: home.id,
+        }, { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
+        expect(result).toMatchObject({ ok: true, result: status === 'legacy' ? { ok: true, status: 'restarted' }
+            : status === 'unattested' ? { ok: false, status: 'version_unknown', reasonCode: 'runner_generation_unattested' }
+                : { ok: false, status: 'partial_failure', diagnostics: { errorCode: 'invalid_response' } } });
+        expect(decodedRequests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET,
+            ...(status === 'legacy' ? [RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET, RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART] : []),
+        ]);
+    });
+
     it.each(['binding', 'same-session-model'])('executes the reviewed binding restart through the public runtime Action (%s)', async kind => {
         const confirmation = { v: 1, sessionId: 's1', connectionId: launchBinding.connectionId,
             previousBindingSecurityFingerprint: launchBinding.bindingSecurityFingerprint,
@@ -123,7 +148,7 @@ describe('session runner restart op', () => {
             sessionId: 's1', machineId: 'm1', serverId: home.id, mode: 'force_current_cli',
             ...(kind === 'binding' ? { providerBindingSecurityChangeConfirmationV1: confirmation } : {}),
         }, { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
-        expect(result).toEqual({ ok: true, result: { ok: true, status: 'restarted', sessionId: 's1' } });
+        expect(result).toMatchObject({ ok: true, result: { ok: true, status: 'restarted', sessionId: 's1' } });
         expect(decodedRequests).toEqual([
             { method: RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET, payload: { sessionId: 's1' } },
             { method: RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2, payload: {
@@ -155,7 +180,7 @@ describe('session runner restart op', () => {
     });
 
     it('refreshes from the public Action through the banner primitive and exact Home RPC', async () => {
-        response = method => method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
+        response = method => method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
             ? { ok: true, status: 'restarted', sessionId: 's1' } : statusResponse(runtimeState);
         const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
         const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
@@ -164,9 +189,10 @@ describe('session runner restart op', () => {
             { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
         expect(result).toMatchObject({ ok: true, result: { ok: true, status: 'restarted', sessionId: 's1' } });
         expect(Modal.confirm).not.toHaveBeenCalled();
-        expect(decodedRequests).toContainEqual({ method: RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, payload: {
-            sessionId: 's1', mode: 'if_stale', reason: 'ui_stale_runner_banner', expectedRunnerPid: 123,
+        expect(decodedRequests).toContainEqual({ method: RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2, payload: {
+            v: 2, sessionId: 's1', mode: 'if_stale', reason: 'ui_stale_runner_banner', expectedRunnerPid: 123,
             expectedProcessCommandHash: 'hash-old', expectedRunnerEntrypointIdentity: 'runner-runtime-old',
+            expectedRunnerProcessIdentity: processIdentity,
         } });
     });
 
@@ -267,11 +293,17 @@ describe('session runner restart op', () => {
         expect(decodedRequests.filter(request => request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART)).toEqual([]);
     });
 
-    it.each([true, false])('uses the same confirmation from the UI Action (accepted: %s)', async accepted => {
+    it.each(['accepted', 'cancelled', 'missing confirmation method'] as const)('uses the same confirmation from the UI Action (%s)', async outcome => {
         installActivity(true);
+        const accepted = outcome !== 'cancelled';
         vi.mocked(Modal.confirm).mockResolvedValue(accepted);
-        response = method => method === confirmedMethod
-            ? { ok: true, status: 'restarted', sessionId: 's1' } : statusResponse(runtimeState);
+        response = method => {
+            if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET) return statusResponse(runtimeState);
+            if (method === confirmedMethod && outcome === 'missing confirmation method') {
+                return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            return { ok: true, status: 'restarted', sessionId: 's1' };
+        };
         const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
         const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
         const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.runtime.refresh'),
@@ -280,8 +312,11 @@ describe('session runner restart op', () => {
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
         expect(result).toMatchObject(accepted ? { ok: true, result: { status: 'restarted' } }
             : { ok: false, errorCode: 'cancelled' });
-        expect(decodedRequests.filter(request => request.method.startsWith('daemon.sessionRunner.restart'))
-            .map(request => request.method)).toEqual(accepted ? [confirmedMethod] : []);
+        const restarts = decodedRequests.filter(request => request.method.startsWith('daemon.sessionRunner.restart'));
+        expect(restarts.map(request => request.method)).toEqual(!accepted ? [] : outcome === 'missing confirmation method'
+            ? [confirmedMethod, RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2] : [confirmedMethod]);
+        if (accepted) expect(restarts[0]?.payload).toMatchObject({ v: 2, expectedRunnerProcessIdentity: processIdentity });
+        if (outcome === 'missing confirmation method') expect(restarts[1]?.payload).toEqual(restarts[0]?.payload);
     });
 
     it.each(['accept', 'cancel', 'older daemon'] as const)('protects background work for a provider-binding restart (%s)', async outcome => {

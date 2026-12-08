@@ -9,9 +9,9 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
 import type { setSessionMode } from '@/session/services/setSessionMode';
 import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
-import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import { buildSessionRunnerProviderBindingRestartRequestV2, buildSessionRunnerRuntimeRefreshRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
-import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema, type SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -211,30 +211,39 @@ export function createCliControlActionDeps(
       const target = { machineId, serverId: serverId ?? context.serverId ?? params.serverId,
         context, effectActionId: 'session.runtime.refresh', exactMachine: true as const,
         ...(context.authority ? { authority: context.authority } : {}), ...(signal ? { signal } : {}) };
-      let rawState: unknown;
-      try {
-        rawState = await callMachineAction({ ...target,
-          method: mode === 'force_current_cli' ? RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET
-            : RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET, request: { sessionId } });
-      } catch (error) {
-        signal?.throwIfAborted();
-        return projectSessionRunnerReadFailureV1(sessionId, error);
+      const readStatus = async (method: typeof RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET | typeof RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET) => {
+        try {
+          return await callMachineAction({ ...target, method, request: { sessionId } });
+        } catch (error) {
+          signal?.throwIfAborted();
+          return error;
+        }
+      };
+      const rawStatus = await readStatus(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET);
+      const status = SessionRunnerRuntimeStatusV2Schema.safeParse(rawStatus);
+      let runtimeState: SessionRunnerRuntimeStateV1;
+      if (status.success) {
+        runtimeState = status.data.state;
+      } else {
+        const refusal = projectSessionRunnerReadFailureV1(sessionId, rawStatus);
+        if (mode === 'force_current_cli' || refusal.status !== 'unsupported_daemon') return refusal;
+        const rawLegacyStatus = await readStatus(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET);
+        const legacyStatus = SessionRunnerRuntimeStateV1Schema.safeParse(rawLegacyStatus);
+        if (!legacyStatus.success) return projectSessionRunnerReadFailureV1(sessionId, rawLegacyStatus);
+        runtimeState = legacyStatus.data;
       }
-      const parsed = mode === 'force_current_cli' ? SessionRunnerRuntimeStatusV2Schema.safeParse(rawState)
-        : SessionRunnerRuntimeStateV1Schema.safeParse(rawState);
-      if (!parsed.success) return projectSessionRunnerReadFailureV1(sessionId, rawState);
-      const snapshot = 'state' in parsed.data ? parsed.data : null;
-      const state = readSessionRunnerRuntimeStateForRestartV1('state' in parsed.data ? parsed.data.state : parsed.data, { sessionId, machineId });
+      const state = readSessionRunnerRuntimeStateForRestartV1(runtimeState, { sessionId, machineId });
       if ('ok' in state) return state;
-      const request = mode === 'force_current_cli'
-        ? buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state,
-          runnerProcessIdentity: snapshot?.runnerProcessIdentity ?? null,
+      const request = status.success
+        ? (mode === 'force_current_cli' ? buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state,
+          runnerProcessIdentity: status.data.runnerProcessIdentity,
           ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
+          : buildSessionRunnerRuntimeRefreshRequestV2({ runtimeState: state, runnerProcessIdentity: status.data.runnerProcessIdentity }))
         : buildSessionRunnerRuntimeRefreshRequestV1(state);
       if ('ok' in request) return request;
       // The daemon's existing planned-restart lifecycle owns completion and deferral.
       const result = RestartSessionRunnerResultV1Schema.safeParse(await callMachineAction({ ...target,
-        method: mode === 'force_current_cli' ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
+        method: 'v' in request ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
           : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, request, timeoutMs: null,
         authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId },
       }));

@@ -802,8 +802,10 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         const { socketRpcCodec } = await import('@happier-dev/sync-client');
         const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, rpc.params, rpc.method);
         const status = await getSessionRunnerRuntimeStatusSpy({ machineId: rpc.method.slice(0, separator) });
+        const state = status ?? storageState.sessions.s1.metadata[SESSION_RUNNER_RUNTIME_METADATA_KEY];
         const snapshot = status && typeof status === 'object' && 'state' in status
-          ? status : { state: status ?? storageState.sessions.s1.metadata[SESSION_RUNNER_RUNTIME_METADATA_KEY], runnerProcessIdentity: null };
+          ? status : { state, runnerProcessIdentity: state?.runner?.pid
+            ? { pid: state.runner.pid, processStartTimeMs: 1_000 } : null };
         const response = method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET ? { v: 2, ...snapshot } : snapshot.state;
         return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, response, request.callId) };
       }
@@ -2642,7 +2644,7 @@ describe('SessionView (direct sessions)', () => {
         machineId: 'machine-1',
       },
     };
-    getSessionRunnerRuntimeStatusSpy.mockResolvedValueOnce({
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
       v: 1,
       sessionId: 's1',
       machineId: 'machine-1',
@@ -2682,6 +2684,7 @@ describe('SessionView (direct sessions)', () => {
     expect(restartStaleSessionRunnerSpy).toHaveBeenCalledWith({
       signal: expect.any(AbortSignal),
       serverId: 'server-route-1',
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
       runtimeState: expect.objectContaining({
         sessionId: 's1',
         machineId: 'machine-1',
@@ -2822,6 +2825,7 @@ describe('SessionView (direct sessions)', () => {
     expect(restartStaleSessionRunnerSpy).toHaveBeenCalledWith({
       signal: expect.any(AbortSignal),
       serverId: 'server-route-1',
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
       runtimeState: expect.objectContaining({
         sessionId: 's1',
         machineId: 'machine-1',
@@ -2841,8 +2845,8 @@ describe('SessionView (direct sessions)', () => {
     ['foreground plus native background work', true, true, true, false],
     ['cancelled background restart', false, true, false, false],
     ['no background work', false, false, true, false],
-    ['older daemon', false, true, true, true],
-  ] as const)('confirms the banner restart through real RPC for %s', async (_name, foreground, active, accepted, olderDaemon) => {
+    ['missing confirmation method', false, true, true, true],
+  ] as const)('confirms the banner restart through real RPC for %s', async (_name, foreground, active, accepted, missingConfirmationMethod) => {
     installStaleSessionRunnerStatus();
     storageState.sessions.s1 = { ...storageState.sessions.s1,
       latestTurnStatus: foreground ? 'in_progress' : null,
@@ -2854,7 +2858,7 @@ describe('SessionView (direct sessions)', () => {
       request as Parameters<typeof real.restartSessionRunnerOnCurrentRuntime>[0],
     ));
     modalConfirmSpy.mockResolvedValue(accepted);
-    confirmedRestartUnsupported = olderDaemon;
+    confirmedRestartUnsupported = missingConfirmationMethod;
     pendingRestartReceipt = createDeferred<unknown>();
     pendingRestartReceipt.resolve({ ok: true, status: 'restarted', sessionId: 's1' });
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
@@ -2862,9 +2866,9 @@ describe('SessionView (direct sessions)', () => {
     await settleDirectSessionView();
     expect(modalConfirmSpy).toHaveBeenCalledTimes(active ? 1 : 0);
     const requests = externalRpcRequests.filter(request => request.method.startsWith('daemon.sessionRunner.restart'));
-    expect(requests.map(request => request.method)).toEqual(!accepted ? [] : olderDaemon
-      ? [RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND, RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]
-      : [active ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]);
+    expect(requests.map(request => request.method)).toEqual(!accepted ? [] : missingConfirmationMethod
+      ? [RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND, RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2]
+      : [active ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2]);
     if (!accepted) expect(screen.findByTestId('session-staleRunner-restart')).not.toBeNull();
   });
 
@@ -3031,7 +3035,7 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });
     }
     let failure: unknown;
-    const method = kind === 'stale runner' ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2;
+    const method = RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2;
     let pending!: Promise<unknown>;
     await act(async () => {
       pending = Promise.resolve(kind === 'stale runner'

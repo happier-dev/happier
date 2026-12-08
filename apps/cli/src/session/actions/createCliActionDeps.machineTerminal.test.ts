@@ -107,14 +107,16 @@ describe('CLI machine terminal Action', () => {
     const deps = createCliActionDeps({ token: credentials.token, credentials,
       sessionId: 'session', serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid', mode: 'plain', ctx: null });
     responses.push(response);
+    if (status === 'unsupported_daemon') responses.push(response);
     expect(await deps.sessionRuntimeRefresh!({
       sessionId: 'session', machineId: 'worker', serverId: 'home',
       context: { surface: 'cli', authority: 'present_user', serverId: 'home' } }))
       .toMatchObject({ ok: false, status,
         ...(errorCode ? { diagnostics: { errorCode } } : { reasonCode: 'unsupported_daemon_version' }) });
-    expect(requests.map(request => request.method)).toEqual([`worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET}`]);
+    expect(requests.map(request => request.method)).toEqual([`worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET}`,
+      ...(status === 'unsupported_daemon' ? [`worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET}`] : [])]);
   });
-  it.each(['session', 'different-session', 'busy', 'activity_unavailable'])('preserves exact refresh acknowledgement and diagnostics (%s)', async scenario => {
+  it.each(['session', 'different-session', 'busy', 'activity_unavailable', 'unattested', 'legacy'] as const)('preserves exact refresh acknowledgement and diagnostics (%s)', async scenario => {
     const credentials = { token: 'token', encryption: null };
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId: 'session', serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid', mode: 'plain', ctx: null }));
@@ -123,25 +125,35 @@ describe('CLI machine terminal Action', () => {
         diagnostics: { busySource: 'foreground_turn', turnId: 'active-turn' } }
       : scenario === 'activity_unavailable'
         ? { ok: false, status: 'partial_failure', sessionId: 'session', diagnostics: { activityObservation: 'unavailable' } }
-        : { ok: true, status: 'restarted', sessionId: scenario };
-    responses.push({ v: 1, sessionId: 'session', machineId: 'worker', daemonId: 'daemon', observedAtMs: 1,
+        : { ok: true, status: 'restarted', sessionId: scenario === 'different-session' ? 'different-session' : 'session' };
+    const runtimeState = { v: 1, sessionId: 'session', machineId: 'worker', daemonId: 'daemon', observedAtMs: 1,
       runner: { pid: 123, runtimeId: 'old-runtime', cliVersion: '1', entrypointVersion: 'old',
         processCommandHash: 'old-command', entrypointSource: 'process_command', startedBy: 'daemon', startingMode: 'remote' },
       daemon: { cliVersion: '2', startedWithCliVersion: '2', currentEntrypointVersion: 'current-runtime', currentEntrypointSource: 'packaged_runtime' },
       versionState: 'stale', statusSource: 'daemon_tracking', plannedRestart: { supported: true, eligible: true, disabledReason: null },
-    }, restartResult);
+    };
+    const identity = { pid: 123, processStartTimeMs: 123456 };
+    if (scenario === 'legacy') {
+      responses.push({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }, runtimeState);
+    } else {
+      responses.push({ v: 2, state: runtimeState, runnerProcessIdentity: scenario === 'unattested' ? null : identity });
+    }
+    responses.push(restartResult);
     expect(await executor.execute(ActionIdSchema.parse('session.runtime.refresh'), {
       sessionId: 'session', machineId: 'worker', serverId: 'home',
     }, { surface: 'cli', authority: 'present_user', serverId: 'home' }))
       .toEqual({ ok: true, result: scenario === 'different-session'
         ? { ok: false, status: 'partial_failure', sessionId: 'session', diagnostics: { errorCode: 'invalid_response' } }
-        : restartResult, automationNotices: unavailableAutomationNotices });
+        : scenario === 'unattested' ? { ok: false, status: 'version_unknown', sessionId: 'session', reasonCode: 'runner_generation_unattested' }
+          : restartResult, automationNotices: unavailableAutomationNotices });
     expect(requests).toEqual([
-      { method: `worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET}`, params: { sessionId: 'session' } },
-      { method: `worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART}`, params: {
+      { method: `worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET}`, params: { sessionId: 'session' } },
+      ...(scenario === 'legacy' ? [{ method: `worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET}`, params: { sessionId: 'session' } }] : []),
+      ...(scenario === 'unattested' ? [] : [{ method: `worker:${scenario === 'legacy' ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2}`, params: {
         sessionId: 'session', mode: 'if_stale', reason: 'ui_stale_runner_banner', expectedRunnerPid: 123,
         expectedProcessCommandHash: 'old-command', expectedRunnerEntrypointIdentity: 'old-runtime',
-      } },
+        ...(scenario === 'legacy' ? {} : { v: 2, expectedRunnerProcessIdentity: identity }),
+      } }]),
     ]);
   });
   it('keeps retained observation, explicit Stop and output bytes on their original Machines after replacement', async () => {

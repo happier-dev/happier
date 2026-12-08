@@ -4,6 +4,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { installSessionOpsNetworkBoundary } from '../../../../ui/sources/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { TrackedSession } from '../types';
 import { hashProcessCommand } from '../sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -17,7 +19,7 @@ const { createDaemonControlApp } = await import('../controlServer');
 const { adoptTrackedSessionRunnerIdentity } = await import('../sessions/sessionReportCorrelation');
 const { resolveSessionRunnerRuntimeState } = await import('./resolveRuntimeState');
 const { resolveSessionRunnerRuntimeStatusV2 } = await import('./resolveRuntimeStatusV2');
-const { restartSessionRunnerOnCurrentRuntime } = await import('../plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime');
+const { captureRunnerRestartIdentityWitness, restartSessionRunnerOnCurrentRuntime } = await import('../plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime');
 const { requestPlannedRunnerRestart } = await import('../plannedRunnerRestart/requestPlannedRunnerRestart');
 const { requestConnectedServiceSessionRestartSignal } = await import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal');
 const { isPidSafeHappySessionProcess } = await import('../pidSafety');
@@ -35,17 +37,24 @@ afterEach(async () => {
 });
 afterAll(() => boundary.dispose());
 
-describe('wrapped runner status → UI provider restart → daemon signal custody', () => {
+function installHomeSessionRead() {
+  boundary.setHttpResponder(async input => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+    if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+    if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+    if (path === '/v2/sessions/s1') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 's1',
+      metadata: { path: '/work', host: 'tester.local', machineId: 'm1' } }) });
+    return null;
+  });
+}
+
+describe('wrapped runner status → UI restart → daemon signal custody', () => {
   it('reports no runner before startup without blaming the current daemon version', async () => {
     boundary.resetRequests();
     resetScopedMachineTransportCacheForTests();
     const home = await boundary.addHome('https://pending-restart.test', 'account-a');
-    boundary.setHttpResponder(async input => {
-      const path = new URL(String(input)).pathname;
-      if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-      if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
-      return null;
-    });
+    installHomeSessionRead();
     const currentIdentity = { status: 'known' as const, source: 'launch_spec' as const,
       comparableId: 'version:0.3.0', entrypointVersion: '0.3.0' };
     const app = createDaemonControlApp({ getChildren: () => [], controlToken: 'fixture-token',
@@ -74,17 +83,12 @@ describe('wrapped runner status → UI provider restart → daemon signal custod
       expect(methods).toEqual([RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET]);
     } finally { await app.close(); }
   });
-  it.each(['stable', 'missing launcher birth', 'missing runner birth', 'missing launcher custody', 'missing runner birth replaced', 'replaced before request', 'reused at signal'] as const)('uses the executable guard while retaining exact launcher cleanup custody (%s)', async change => {
+  it.each(['stable', 'missing launcher birth', 'missing runner birth', 'missing launcher custody', 'missing runner birth replaced', 'replaced before request', 'reused at signal', 'ordinary restart after same-PID retracking'] as const)('uses the executable guard while retaining exact launcher cleanup custody (%s)', async change => {
     boundary.resetRequests();
     resetScopedMachineTransportCacheForTests();
     storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
     const home = await boundary.addHome('https://wrapped-restart.test', 'account-a');
-    boundary.setHttpResponder(async input => {
-      const path = new URL(String(input)).pathname;
-      if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-      if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
-      return null;
-    });
+    installHomeSessionRead();
     const command = 'node /cli/versions/0.3.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon';
     const launchBinding: SessionProviderBindingMetadataV1 = { v: 1, connectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
       contributionKey: null, connectionRevision: 1, protocol: 'openai-responses', materialization: 'engineConfig',
@@ -99,8 +103,10 @@ describe('wrapped runner status → UI provider restart → daemon signal custod
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } };
     const runner = { pid: 4343, processStartTimeMs: 200, processCommandHash: hashProcessCommand(command), processCommand: command };
     adoptTrackedSessionRunnerIdentity(tracked, { ...runner, processStartTimeMs: missingRunnerBirth ? undefined : 200 });
+    const ordinaryRestart = change === 'ordinary restart after same-PID retracking';
+    const currentVersion = ordinaryRestart ? '0.3.1' : '0.3.0';
     const currentIdentity = { status: 'known' as const, source: 'launch_spec' as const,
-      comparableId: 'version:0.3.0', entrypointVersion: '0.3.0' };
+      comparableId: `version:${currentVersion}`, entrypointVersion: currentVersion };
     let childBirth = 200;
     const readIdentity = async (pid: number) => ({ pid, command: pid === tracked.pid ? 'source-launcher' : command,
       processStartTimeMs: pid === tracked.pid ? 100 : childBirth });
@@ -120,6 +126,7 @@ describe('wrapped runner status → UI provider restart → daemon signal custod
       handleSessionRunnerRestart: request => {
         restartRequests++;
         return restartSessionRunnerOnCurrentRuntime({ request, tracked, currentIdentity,
+          ...(!('v' in request) ? { expectedRunnerProcessIdentity: captureRunnerRestartIdentityWitness(tracked) } : {}),
           readProcessIdentityByPidFn: readIdentity,
           requestRestart: input => {
             recoveryOptions = input.transientSpawnOptions;
@@ -144,16 +151,38 @@ describe('wrapped runner status → UI provider restart → daemon signal custod
       boundary.setRpcResponder(async request => {
         try {
           const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, request.payload, `${request.targetId}:${request.method}`);
-          const url = request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET
-            ? '/session-runners/status-v2' : request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
-              ? '/session-runners/restart-v2' : null;
+          const urls = {
+            [RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET]: '/session-runners/status-v2',
+            [RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2]: '/session-runners/restart-v2',
+            [RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]: '/session-runners/restart',
+          };
+          const url = Object.hasOwn(urls, request.method) ? urls[request.method as keyof typeof urls] : null;
           if (!url) throw new Error(`Unexpected RPC: ${request.method}`);
+          if (ordinaryRestart && url !== '/session-runners/status-v2') {
+            childBirth++;
+            adoptTrackedSessionRunnerIdentity(tracked, { ...runner, processStartTimeMs: childBirth });
+          }
           const response = await app.inject({ method: 'POST', url,
             headers: { 'x-happier-daemon-token': 'fixture-token' }, payload: decoded.params });
           expect(response.statusCode).toBe(200);
           return socketRpcCodec.encodeResponse({ mode: 'plain' }, response.json(), decoded.callId);
         } catch (error) { deliveryErrors.push(error); throw error; }
       });
+      if (ordinaryRestart) {
+        const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+        const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
+        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.runtime.refresh'),
+          { sessionId: 's1', machineId: 'm1', serverId: home.id },
+          { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
+        expect(deliveryErrors).toEqual([]);
+        expect(restartRequests, JSON.stringify({ result, paths: boundary.httpRequests.map(request => request.url) })).toBe(1);
+        expect({ result, signals: kill.mock.calls }).toMatchObject({
+          result: { ok: true, result: { ok: false, status: 'runner_identity_changed' } },
+          signals: [],
+        });
+        expect(statusReads).toBe(1);
+        return;
+      }
       const snapshot = await ops.getSessionRunnerRuntimeStatusSnapshot({ sessionId: 's1', machineId: 'm1', serverId: home.id });
       expect(deliveryErrors).toEqual([]);
       expect(snapshot).not.toBeNull();

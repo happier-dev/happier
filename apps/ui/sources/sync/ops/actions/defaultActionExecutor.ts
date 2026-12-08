@@ -3382,7 +3382,8 @@ function deferActionPort<T>(create: () => T): () => T {
         ? await restartSessionRunnerForProviderBindingChange({ runtimeState: status.state,
           runnerProcessIdentity: status.runnerProcessIdentity, serverId, signal,
           ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
-        : await restartSessionRunnerOnCurrentRuntime({ runtimeState: status.state, serverId, signal });
+        : await restartSessionRunnerOnCurrentRuntime({ runtimeState: status.state,
+          ...(status.statusVersion === 2 ? { runnerProcessIdentity: status.runnerProcessIdentity } : {}), serverId, signal });
       return result ?? { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     }),
 

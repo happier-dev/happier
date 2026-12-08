@@ -6327,7 +6327,14 @@ intermediates or a 0.3 client against a 0.2 Home.
 
 ## Confirmed background runner refresh (0.3 development)
 
-Ordinary runner-refresh V1 and process-attested V2 request bodies are unchanged.
+Matching 0.3 App, CLI and daemon builds carry the process birth from runtime
+status V2 into the existing restart V2 route for ordinary stale refresh and
+Provider recovery. If process birth is the only missing part of the restart
+guard, refresh returns `runner_generation_unattested`. Ordinary refresh can use
+the strict V1 status and restart contract when an older daemon reports that
+the V2 status method is missing. A malformed V2 status permits the App to read
+the V1 aggregate for display only.
+
 The explicit `daemon.sessionRunner.restart.confirmedBackground` operation accepts
 those same strict bodies and delegates to the ordinary restart owner with only
 native-background interruption allowed. It preserves child draining, foreground

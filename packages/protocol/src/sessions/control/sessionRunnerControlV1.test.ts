@@ -134,7 +134,7 @@ describe('session runner control contract', () => {
     }).success).toBe(false);
   });
 
-  it('accepts only exact process-attested Provider recovery on additive restart V2', () => {
+  it('requires exact process attestation for both V2 restart modes and confines confirmation to recovery', () => {
     const schema = protocolSchema('RestartSessionRunnerRequestV2Schema');
     const request = {
       v: 2,
@@ -172,6 +172,11 @@ describe('session runner control contract', () => {
     }).success).toBe(false);
     expect(schema.safeParse({ ...request, reason: 'ui_stale_runner_banner' }).success).toBe(false);
     expect(schema.safeParse({ ...request, extra: true }).success).toBe(false);
+    const { providerBindingSecurityChangeConfirmationV1: confirmation, ...guard } = request;
+    const stale = { ...guard, mode: 'if_stale', reason: 'ui_stale_runner_banner' };
+    expect(schema.parse(stale)).toEqual(stale);
+    expect(schema.safeParse({ ...stale, expectedRunnerProcessIdentity: null }).success).toBe(false);
+    expect(schema.safeParse({ ...stale, providerBindingSecurityChangeConfirmationV1: confirmation }).success).toBe(false);
   });
 
   it('rejects malformed planned restart requests', () => {
