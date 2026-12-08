@@ -40,10 +40,16 @@ test('the exact-tree worker archive can load its verifier and preparation toolin
     await import('./apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   `], { cwd: runner, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  // The actual structural check starts after a judged tree has an installation.
-  await symlink(join(root, 'node_modules'), join(runner, 'node_modules'));
-  const check = spawnSync(process.execPath, ['--input-type=module', '-e',
-    "await import('./scripts/workspaces/commitImportCycles.mjs')"], { cwd: runner, encoding: 'utf8' });
+  // A prepared installation supplies external tools. Its workspace builds can
+  // still be absent when this runner has to derive the first generated client.
+  await mkdir(join(runner, 'node_modules'));
+  for (const entry of await readdir(join(root, 'node_modules'))) {
+    if (entry !== '@happier-dev') await symlink(join(root, 'node_modules', entry), join(runner, 'node_modules', entry));
+  }
+  const check = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    await import('./scripts/workspaces/commitImportCycles.mjs');
+    await import('./apps/stack/scripts/build/source_revision.mjs');
+  `], { cwd: runner, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
 });
 

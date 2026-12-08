@@ -126,7 +126,7 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
-  prepareOffQueue, waitForDisk, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
+  prepareOffQueue, waitForDisk, waitForCompiler, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
   stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
   headAlertMs = 5 * 60_000, heartbeat, beforePublish }, run) {
   const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [],
@@ -143,8 +143,12 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const prepare = async (action, result) => {
     setStage('preparation');
     result ??= await action();
-    while (result?.diskLow && waitForDisk) {
-      await waitOnCapacity(result.diskLow);
+    while (result?.diskLow && waitForDisk || result?.compilerUnavailable && waitForCompiler) {
+      if (result.diskLow) await waitOnCapacity(result.diskLow);
+      else {
+        await waitForCompiler(result.unavailable);
+        beforeAdmission?.();
+      }
       setStage('preparation');
       result = await action();
     }
@@ -480,6 +484,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       if (observedHead && observedHead !== prepared.head) {
         setStage('preparation');
         observed = await refresh(prepared, observedHead, { beforeLock: true });
+        if (observed?.compilerUnavailable && waitForCompiler) {
+          prepared = await prepare(() => planOnQueue({ writerPriority: true }), observed);
+          continue;
+        }
       }
 
       lock = openSync(path, 'a');

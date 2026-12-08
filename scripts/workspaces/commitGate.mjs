@@ -32,6 +32,8 @@ export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 
+const BUNDLED_PLUGIN_COMPILE = 'bundled plugin source compile';
+
 class CommitGateUnavailable extends Error {
   constructor(check, cause) {
     super(`commit gate unavailable: ${check} could not judge: ${String(cause?.message ?? cause).slice(0, 600)}`);
@@ -39,6 +41,9 @@ class CommitGateUnavailable extends Error {
     this.unavailable = true;
     this.exitCode = COMMIT_GATE_EXIT.unavailable;
     if (cause?.code === COMMIT_GATE_DISK_LOW) this.code = cause.code;
+    if (check === BUNDLED_PLUGIN_COMPILE && cause?.exitCode === COMMIT_GATE_EXIT.unavailable) {
+      this.compilerUnavailable = true;
+    }
   }
 }
 
@@ -122,7 +127,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
       if (!importReads.unstable) reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads) });
     }
     if (touchesBundledPluginCompilerInputs(paths)) {
-      const check = 'bundled plugin source compile';
+      const check = BUNDLED_PLUGIN_COMPILE;
       const findings = await judge(check, async () => {
         const { bundledPluginCompileFindings } = await import('./checkCommitTypeCoherence.mjs');
         return await bundledPluginCompileFindings({ repo, base, tree });
@@ -607,7 +612,7 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
       return { head, tree: exact.tree, timing, importClosure, generated: exact.generated, message: regeneratedMessage, ...result };
     } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
-    return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { head, timing, unavailable: error.message };
+    return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { head, timing, unavailable: error.message, compilerUnavailable: error.compilerUnavailable };
   }
 }
 
@@ -827,7 +832,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         return recordResult(beforeLock ? await reproveOutside(prepared, Boolean(priority?.breaking)) : prepared);
       } catch (error) {
         if (!beforeLock) throw error;
-        return { head, unavailable: error.message };
+        return { head, unavailable: error.message, compilerUnavailable: error.compilerUnavailable };
       } finally {
         timing[beforeLock ? 'applyMs' : 'publicationApplyMs'] += phase.applyMs;
         timing[beforeLock ? 'recheckMs' : 'publicationChecksMs'] += phase.recheckMs;
@@ -864,6 +869,10 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
+      waitForCompiler: !dry && (async reason => {
+        console.error(`commit gate: waiting for compiler comparison (${reason}); keeping writer arrival ${arrival}`);
+        await delay(CAPACITY_RETRY_MS);
+      }),
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
       keepRestorationPriority: Boolean(priority?.breaking),
       onPublishedHold: (elapsed, queue) => {

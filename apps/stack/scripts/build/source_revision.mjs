@@ -13,7 +13,7 @@ import { BuildInputDriftError, mountInstalledNodeModules, unmountInstalledNodeMo
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, isSourceGeneratedInput, isWorkspaceBuildInputIgnoredPath, readSourceComponentBuildInputs, SERVER_GENERATED_INPUT_ROOTS } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients, SERVER_GENERATED_CLIENTS } from './server_generated_clients.mjs';
 import { run } from '../utils/proc/proc.mjs';
-import { sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
+import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { extractRevision, isRevisionDependencyInput, prepareRevisionServerClientLayout, readRevisionServerClientRoots } from './source_revision_install.mjs';
 
 /**

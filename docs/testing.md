@@ -917,7 +917,9 @@ failure counts when the candidate clears that project's build diagnostics and
 adds no diagnostics across the comparison. Packets touching Plugin SDK or
 Protocol also compile the bundled plugin source projects against the exact
 parent and candidate before publication. Newly introduced errors refuse the
-packet.
+packet. If that comparison returns an infrastructure refusal without a source
+verdict, the gate reports the failure and retries outside the publication lock
+with the same packet and arrival.
 A manifest or generated-output repair must clear an active finding introduced by
 the named ancestor without adding a finding to either freshness check. The gate
 checks the exact HEAD and candidate before taking a priority ticket. If HEAD

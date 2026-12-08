@@ -518,6 +518,64 @@ test('a queued writer uses the current gate admission at its publication turn',
     assert.deepEqual(upgrades.map(entry => ({ candidate: entry.candidate, arrival: entry.arrival })), [{ candidate, arrival }]);
   });
 
+test('an unavailable compiler comparison retries on the same writer ticket',
+  { skip: !hasFlock, timeout: 35_000 }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const base = git('rev-parse', 'HEAD');
+    const changed = 'packages/plugin-sdk/src/example.ts';
+    await mkdir(dirname(join(repo, changed)), { recursive: true });
+    await writeFile(join(repo, changed), 'export const value = 1;\n');
+    git('add', '--', changed);
+    const tree = git('write-tree');
+    const subject = 'fix(tooling): retain an unevaluated packet';
+    const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
+    const patch = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    const compilerReady = join(repo, 'compiler-ready');
+    const preload = join(repo, 'compiler-boundary.mjs');
+    await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
+    await writeFile(message, subject + '\n');
+    await writeFile(preload, `
+      import { existsSync } from 'node:fs';
+      if (process.argv[1]?.endsWith('/checkCommitTypeCoherence.mjs')) {
+        if (!existsSync(${JSON.stringify(compilerReady)})) process.exit(75);
+        process.stdout.write(JSON.stringify({ fresh: [], unowned: [] }));
+        process.exitCode = 0;
+        await new Promise(resolve => process.stdout.write('', resolve));
+        process.exit(0);
+      }
+    `);
+    const arrival = Date.now() - 10_000;
+    const writer = spawn(process.execPath, [gate, `--ref=${git('symbolic-ref', 'HEAD')}`, `--candidate=${candidate}`,
+      `--packet=${patch}`, `--message=${message}`], {
+      cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
+        P03_CP_PREPARE_OFF_QUEUE: 'false', NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const closed = once(writer, 'close');
+    t.after(async () => {
+      if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+      await closed;
+    });
+    const waiting = Promise.withResolvers();
+    let stderr = '';
+    writer.stderr.setEncoding('utf8').on('data', chunk => {
+      stderr += chunk;
+      if (stderr.includes('waiting for compiler comparison')) waiting.resolve(true);
+    });
+    assert.equal(await Promise.race([waiting.promise, closed.then(() => false)]), true, stderr);
+    const queue = commitGateLockPath(repo) + '.writers';
+    const [ticket] = (await readdir(queue)).filter(name => /^\d/u.test(name));
+    assert.match(ticket, new RegExp(`^${String(arrival).padStart(16, '0')}-`));
+    assert.equal(git('rev-parse', 'HEAD'), base);
+    await writeFile(compilerReady, '');
+    const [status] = await closed;
+    assert.equal(status, 0, stderr);
+    assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+    const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
+    assert.deepEqual(ledger.trim().split('\n').map(line => JSON.parse(line).ticket), [ticket]);
+  });
+
 test('a writer keeps its ticket below the disk floor and publishes below the old floor',
   { skip: !hasFlock, timeout: 35_000 }, async t => {
     const { repo, git } = await writerFixture(t);

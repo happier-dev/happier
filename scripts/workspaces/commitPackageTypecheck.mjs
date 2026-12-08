@@ -80,7 +80,7 @@ const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
 const COHERENCE_CHECKER = 'scripts/workspaces/checkCommitTypeCoherence.mjs';
 export const COMMIT_COHERENCE_RESULT = 'HAPPIER_COMMIT_COHERENCE ';
-const COHERENCE_TOOL_PATHS = ['apps/ui/scripts/uiTypedRoutesDeclaration.mjs', 'apps/server/scripts/prismaInstallLayout.mjs'];
+const COHERENCE_TOOL_PATHS = ['apps/ui/scripts/uiTypedRoutesDeclaration.mjs'];
 const CHANGED_TESTS_RESULT = 'HAPPIER_ROLLING_CHANGED_TESTS ';
 const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
@@ -1920,6 +1920,20 @@ export const GIT_WORKER_TOOL_PATHS = [
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
   'apps/cli/scripts/importCycleEvaluation.mjs', 'apps/cli/scripts/importCycleGuard.mjs',
   'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
+  // Build source inputs are imported when the checker derives revision-owned artifacts.
+  'apps/server/scripts/prismaInstallLayout.mjs',
+  'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
+  'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+  'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',
+  'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
+  'apps/ui/scripts/sourcePluginUiGraph.mjs',
+  'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs',
+  'apps/ui/scripts/bundledPluginUiDeclarationSource.mjs',
+  'apps/ui/scripts/brandMarkOpticalScale.mjs',
+  'apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs',
+  'packages/protocol/scripts/generate-embedded-feature-policies.mjs',
+  'packages/protocol/src/plugins/ui/hostRuntimeExternals.ts',
+  'scripts/plugins/publishable.mjs',
 ];
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
