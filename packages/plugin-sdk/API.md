@@ -2997,6 +2997,7 @@
 | `./protocol` | `ProtocolWorkspaceWorkerPreferenceSetInputV1Schema` | value | any |
 | `./protocol` | `PublicTelemetryCollectorDomainInputV1` | type | any |
 | `./protocol` | `PublicTelemetryCollectorDomainResultV1` | type | any |
+| `./protocol` | `ResourceCallerAccessV1ProtocolSchema` | value | any |
 | `./protocol` | `ReviewAttentionV1` | type | any |
 | `./protocol` | `ReviewAttentionV1ProtocolSchema` | value | any |
 | `./protocol` | `ReviewRoundBindingV1` | type | any |

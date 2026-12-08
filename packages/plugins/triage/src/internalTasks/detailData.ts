@@ -1,4 +1,4 @@
-import { TodoClaimAttemptBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ResourceCallerAccessV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
 
@@ -8,7 +8,7 @@ type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1Prot
  * no fact.
  */
 export type InternalTaskDetailLinkV1 = Readonly<{ url: string; title?: string }>;
-export type InternalTaskDetailAccessV1 = 'owner' | 'view' | 'edit' | 'admin';
+type InternalTaskDetailAccessV1 = ReturnType<typeof ResourceCallerAccessV1ProtocolSchema.parse>;
 
 export type InternalTaskDetailDataV1 = Readonly<{
   state?: string;
@@ -22,10 +22,6 @@ export type InternalTaskDetailDataV1 = Readonly<{
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
-}
-
-function readAccess(value: unknown): InternalTaskDetailAccessV1 | undefined {
-  return value === 'owner' || value === 'view' || value === 'edit' || value === 'admin' ? value : undefined;
 }
 
 function readLinks(value: unknown): readonly InternalTaskDetailLinkV1[] | undefined {
@@ -46,7 +42,7 @@ export function readInternalTaskDetailDataV1(
   if (value === null || typeof value !== 'object' || Array.isArray(value))
     return null;
   const record = value as Record<string, unknown>;
-  const access = readAccess(record.access);
+  const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
   const links = readLinks(record.links);
   const link = record.runLink;
   const runLink =
@@ -66,7 +62,7 @@ export function readInternalTaskDetailDataV1(
   return {
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
-    ...(access === undefined ? {} : { access }),
+    ...(access.success ? { access: access.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,

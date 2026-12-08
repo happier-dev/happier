@@ -100,6 +100,7 @@ export { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1 } from './machineRoles.js';
 export { ReviewRoundBindingV1ProtocolSchema, ReviewAttentionV1ProtocolSchema, type ReviewAttentionV1, type ReviewRoundBindingV1 } from './reviews.js';
 export { AccountNoticeActivityV1ProtocolSchema, type AccountNoticeActivityV1 } from './reviews.js';
 export {
+    ResourceCallerAccessV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
