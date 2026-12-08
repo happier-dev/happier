@@ -197,6 +197,64 @@ describe('happier auth logout', () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+  it('signs this device out on every saved Home before removing local data and names the Homes it could not reach', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-auth-logout-all-'));
+    const homes = { cloud: 'https://api.happier.dev', company: 'https://company.example.test', offline: 'https://offline.example.test' };
+    const signedOutAt: Array<Readonly<{ origin: string; authorization: string | undefined; credentialPresent: boolean }>> = [];
+    const originalAdapter = axios.defaults.adapter;
+    // The Homes' network is the boundary; each reachable Home answers the released logout route.
+    axios.defaults.adapter = async config => {
+      const url = new URL(axios.getUri(config));
+      if (url.origin === homes.offline) throw new AxiosError('offline', 'ERR_NETWORK');
+      expect(url.pathname).toBe(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1);
+      const serverId = Object.entries(homes).find(([, origin]) => origin === url.origin)?.[0] ?? 'unknown';
+      signedOutAt.push({ origin: url.origin, authorization: config.headers?.Authorization as string | undefined,
+        credentialPresent: existsSync(join(home, 'servers', serverId, 'access.key')) });
+      return { status: 200, statusText: 'OK', headers: {}, config, data: { status: 'signed_out' } };
+    };
+    const prev = { home: process.env.HAPPIER_HOME_DIR, server: process.env.HAPPIER_SERVER_URL,
+      webapp: process.env.HAPPIER_WEBAPP_URL, active: process.env.HAPPIER_ACTIVE_SERVER_ID };
+    const output = captureConsoleText();
+    try {
+      process.env.HAPPIER_HOME_DIR = home;
+      delete process.env.HAPPIER_SERVER_URL;
+      delete process.env.HAPPIER_WEBAPP_URL;
+      delete process.env.HAPPIER_ACTIVE_SERVER_ID;
+      const servers: Record<string, unknown> = {};
+      for (const [id, serverUrl] of Object.entries(homes)) {
+        mkdirSync(join(home, 'servers', id), { recursive: true });
+        await writeFile(join(home, 'servers', id, 'access.key'),
+          JSON.stringify({ token: `tok_${id}`, secret: Buffer.from(id).toString('base64') }), 'utf-8');
+        servers[id] = { id, name: `Home ${id}`, serverUrl, webappUrl: serverUrl, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
+      }
+      await writeFile(join(home, 'settings.json'),
+        JSON.stringify({ schemaVersion: 5, onboardingCompleted: false, activeServerId: 'cloud', servers }), 'utf-8');
+      reloadConfiguration();
+
+      await handleAuthCommand(['logout', '--all']);
+
+      expect(signedOutAt).toEqual(expect.arrayContaining([
+        { origin: homes.cloud, authorization: 'Bearer tok_cloud', credentialPresent: true },
+        { origin: homes.company, authorization: 'Bearer tok_company', credentialPresent: true },
+      ]));
+      expect(signedOutAt).toHaveLength(2);
+      expect(existsSync(home)).toBe(false);
+      expect(output.text()).toMatch(/signed out locally\. could not confirm sign-out/i);
+      expect(output.text()).toContain(`Home offline (${homes.offline})`);
+      expect(output.text()).not.toMatch(/Home (cloud|company) \(/);
+    } finally {
+      output.restore();
+      axios.defaults.adapter = originalAdapter;
+      for (const [key, value] of [['HAPPIER_HOME_DIR', prev.home], ['HAPPIER_SERVER_URL', prev.server],
+        ['HAPPIER_WEBAPP_URL', prev.webapp], ['HAPPIER_ACTIVE_SERVER_ID', prev.active]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('clears the local sign-in and reports a partial result when the Home is unreachable', async () => {
     await withConfiguredDaemonTestHome({
       prefix: 'auth-logout-offline-',

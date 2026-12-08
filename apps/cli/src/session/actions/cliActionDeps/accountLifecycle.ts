@@ -51,8 +51,9 @@ export function createCliAccountLifecycleAction(params: Readonly<{
         }
         const { retireAllLocalSignIns } = await import('@/cli/commands/auth/logout');
         context.signal?.throwIfAborted();
-        await retireAllLocalSignIns();
-        return { ok: true, result: { status: 'forgotten' } };
+        const { unconfirmedHomes } = await retireAllLocalSignIns(context.signal);
+        return { ok: true, result: { status: 'forgotten',
+          ...(unconfirmedHomes.length ? { unconfirmedServerIds: unconfirmedHomes.map(home => home.id) } : {}) } };
       } catch (error) {
         const { isDaemonStopIncompleteError } = await import('@/daemon/controlClient');
         if (!isDaemonStopIncompleteError(error)) throw error;

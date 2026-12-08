@@ -14,7 +14,11 @@ export const ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS = {
     z.strictObject({ status: z.literal('signed_out'), homeSignOut: z.optional(z.literal('unconfirmed')) }),
     z.strictObject({ status: z.literal('cancelled') }),
   ]),
-  'account.credentials.forgetAll': z.strictObject({ status: z.enum(['forgotten', 'cancelled']) }),
+  'account.credentials.forgetAll': z.union([
+    // Local sign-ins are gone; these saved Homes could not confirm they signed this device out.
+    z.strictObject({ status: z.literal('forgotten'), unconfirmedServerIds: z.optional(z.array(z.string().check(z.minLength(1)))) }),
+    z.strictObject({ status: z.literal('cancelled') }),
+  ]),
   'account.delete': z.union([AccountErasureResponseV1Schema,
     z.strictObject({ status: z.enum(['deleted_cleanup_pending', 'cancelled']) })]),
 } as const;

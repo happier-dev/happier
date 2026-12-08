@@ -10335,7 +10335,10 @@ including removed profiles and every release-ring filename. Stop-all opts into s
 lock discovery, while direct Action ingress retains its published-state-only inventory.
 Stop-all attempts siblings after failures, counts only confirmed stopped owners, and repeats
 that inventory after shutdown to reject live successors or startup locks before
-`auth logout --all` deletes the home. Normal publication cleanup remains owned by the lifecycle
+`auth logout --all` deletes the home. Before deleting it, `--all` (and
+`account.credentials.forgetAll`) asks every saved Home that holds a session sign-in to sign this
+device out through the account sign-in logout route, then names the Homes that could not confirm
+(`unconfirmedServerIds`) instead of reporting a clean sign-out. Normal publication cleanup remains owned by the lifecycle
 holder; persistence owns narrowly scoped departed-publication reclamation for both stop paths.
 Hidden successor uncertainty is scoped to the exact observed publication and lock
 path; unrelated proven-dead release-ring siblings can be reclaimed with the same owner checks.

@@ -5,10 +5,15 @@ import { cmd, neutral, ok, warn } from '@happier-dev/cli-common/output';
 
 import {
   CliReloginRequiredError,
+  hasStoredSessionCredentialProvenance,
   readStoredCredentials,
+  readStoredCredentialsForServerId,
   type StoredCredentials,
 } from '@/persistence';
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { listServerProfiles, type ServerProfile } from '@/server/serverProfiles';
 import { isDaemonStopIncompleteError } from '@/daemon/controlClient';
 import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -16,14 +21,41 @@ import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { signOutActiveHome } from './retireActiveHomeSignIn';
 
-export async function retireAllLocalSignIns(): Promise<void> {
+/** Asks one saved Home to sign this device out; true only when the Home confirmed it. */
+async function signOutSavedHome(profile: ServerProfile, signal?: AbortSignal): Promise<boolean> {
+  let credentials: StoredCredentials | null;
+  try {
+    credentials = await readStoredCredentialsForServerId(profile.id);
+  } catch (error) {
+    if (error instanceof CliReloginRequiredError) return false;
+    throw error;
+  }
+  // Only a stored session sign-in has a Home sign-in row to revoke.
+  if (!credentials || !hasStoredSessionCredentialProvenance(credentials)) return true;
+  const { token } = credentials;
+  return profile.id === configuration.activeServerId
+    ? await confirmAccountSignInLogout(token, signal)
+    : await runWithServerHttpBaseUrl(profile.serverUrl, () => confirmAccountSignInLogout(token, signal));
+}
+
+/**
+ * Signs this device out on every saved Home, then forgets all local sign-ins
+ * and data. Local data is removed even when a Home could not confirm; those
+ * Homes are returned so no caller claims a complete remote sign-out.
+ */
+export async function retireAllLocalSignIns(signal?: AbortSignal): Promise<Readonly<{ unconfirmedHomes: readonly ServerProfile[] }>> {
   const happyDir = configuration.happyHomeDir;
   clearActiveAccountSettingsSnapshot();
   await stopAllDaemonsBestEffort();
+  let unconfirmedHomes: ServerProfile[] = [];
   if (existsSync(happyDir)) {
+    const profiles = await listServerProfiles();
+    const confirmed = await Promise.all(profiles.map(profile => signOutSavedHome(profile, signal)));
+    unconfirmedHomes = profiles.filter((_, index) => !confirmed[index]);
     await createSkillStore({ happyHomeDir: happyDir }).retire();
     rmSync(happyDir, { recursive: true, force: true });
   }
+  return { unconfirmedHomes };
 }
 
 export async function handleAuthLogout(args: string[], signal?: AbortSignal): Promise<void> {
@@ -59,19 +91,21 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
 
   if (confirmed) {
     try {
-      let homeSignOutConfirmed = false;
       if (logoutAll) {
-        await retireAllLocalSignIns();
+        const { unconfirmedHomes } = await retireAllLocalSignIns(signal);
+        if (unconfirmedHomes.length === 0) console.log(ok('Signed out'));
+        else {
+          console.log(warn('Signed out locally. Could not confirm sign-out with these Homes:'));
+          for (const home of unconfirmedHomes) console.log(chalk.gray(`  ${home.name} (${home.serverUrl})`));
+        }
       } else {
         const retired = await signOutActiveHome(credentials, signal, () => {
           console.log(ok('The Home signed out this device.'));
         });
-        homeSignOutConfirmed = retired.homeSignOutConfirmed;
         if (retired.daemonStopped) console.log(ok('Stopped the daemon'));
+        if (retired.homeSignOutConfirmed) console.log(ok('Signed out'));
+        else console.log(warn('Signed out locally. Could not confirm sign-out with the Home.'));
       }
-
-      if (logoutAll || homeSignOutConfirmed) console.log(ok('Signed out'));
-      else console.log(warn('Signed out locally. Could not confirm sign-out with the Home.'));
       console.log(chalk.gray(`  Run ${cmd('happier auth login')} to sign in again.`));
     } catch (error) {
       if (isDaemonStopIncompleteError(error)) throw error;

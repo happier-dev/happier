@@ -3,7 +3,7 @@ import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema 
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -60,6 +60,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     activeServerId: 'plain-server',
     apiServerUrl: 'https://home.test',
+    buildDefaultProfile: {},
     get happyHomeDir() { return settingsFixture.homeDir; },
     get serversDir() { return join(settingsFixture.homeDir, 'servers'); },
     get settingsFile() { return join(settingsFixture.homeDir, 'settings.json'); },
@@ -152,6 +153,45 @@ describe('happier auth logout token-only authentication', () => {
         expect(signOuts).toBe(0);
         expect(rmSyncMock).toHaveBeenCalledWith(settingsFixture.homeDir, { recursive: true, force: true });
       }
+    } finally {
+      restoreHttp();
+      await home.close();
+      readStoredCredentialsMock.mockReset().mockResolvedValue({ token: 'plain-token', encryption: null });
+    }
+  });
+
+  it('signs every saved Home out on forgetAll and names the Homes that could not confirm', async () => {
+    const payload = Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url');
+    const credentials: StoredCredentials = { token: `header.${payload}.signature`, encryption: null, credentialProvenance: 'stored_session' };
+    const homes = { 'plain-server': 'https://home.test', 'offline-home': 'https://offline.test' };
+    const servers: Record<string, unknown> = {};
+    for (const [id, serverUrl] of Object.entries(homes)) {
+      await mkdir(join(settingsFixture.homeDir, 'servers', id), { recursive: true });
+      await writeFile(join(settingsFixture.homeDir, 'servers', id, 'access.key'),
+        JSON.stringify({ token: `tok_${id}`, secret: Buffer.from(id).toString('base64') }));
+      servers[id] = { id, name: id, serverUrl, webappUrl: serverUrl, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
+    }
+    await writeFile(join(settingsFixture.homeDir, 'settings.json'),
+      JSON.stringify({ schemaVersion: 6, onboardingCompleted: true, activeServerId: 'plain-server', servers }));
+    readStoredCredentialsMock.mockResolvedValueOnce(credentials);
+    const home = Fastify();
+    const bearers: string[] = [];
+    home.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async request => {
+      bearers.push(String(request.headers.authorization));
+      return AccountSignInsRevokeOutputSchema.parse({ status: 'signed_out' });
+    });
+    // Only the active Home is reachable; the offline Home's network refuses.
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
+    const action = createCliAccountLifecycleAction({
+      credentials, serverId: 'plain-server', serverHttpBaseUrl: () => 'https://home.test', retireLocalSignIn: async () => {},
+    });
+    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+    try {
+      await expect(action({ actionId: 'account.credentials.forgetAll',
+        input: { serverId: 'plain-server', accountId: 'account', scope: 'all-credentials' }, context }))
+        .resolves.toEqual({ ok: true, result: { status: 'forgotten', unconfirmedServerIds: ['offline-home'] } });
+      expect(bearers).toEqual(['Bearer tok_plain-server']);
+      expect(rmSyncMock).toHaveBeenCalledWith(settingsFixture.homeDir, { recursive: true, force: true });
     } finally {
       restoreHttp();
       await home.close();
