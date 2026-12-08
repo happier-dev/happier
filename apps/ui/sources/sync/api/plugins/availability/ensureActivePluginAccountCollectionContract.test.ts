@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { PluginPortableReleaseManifestV1Schema, PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 import { createActivePluginAccountAvailabilityProjectionHydrator } from './pluginAvailabilityProjection';
@@ -14,6 +15,7 @@ describe('bundled Account Collection contract bootstrap', () => {
         let hydrationLifetime = accountLifetime;
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
             schemaVersion: 2, id: 'acme.notes', version: '1.0.0', displayName: 'Notes', runtime: { apiVersion: 1 },
+            description: 'Bundled fixture content. '.repeat(2048).trim(),
             contributes: { accountCollections: [{ id: 'notes', schemaVersion: 1,
                 schema: { type: 'object', properties: { id: { type: 'string', maxLength: 256 } }, required: ['id'], additionalProperties: false },
                 rowIdField: 'id', indexes: [], uiQueries: [], relations: [], serverReadable: ['id'], readableSchemaVersions: [1] }] },
@@ -28,15 +30,28 @@ describe('bundled Account Collection contract bootstrap', () => {
         expect(store.bind(scope).readCurrentCollectionContract({ pluginId, collectionId, ref })).toMatchObject({ kind: 'unavailable' });
         let claimed = false;
         let claimCount = 0;
+        let claimBytes = 0;
+        let fullClaimCount = 0;
+        let holdsDeclaration = true;
         let listCount = 0;
         let exactCount = 0;
         let claimGate: Promise<void> | null = null;
         const response = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
         const request = async (path: string, init?: RequestInit) => {
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']) {
-                expect(JSON.parse(String(init?.body))).toEqual({ manifest });
+                const body = String(init?.body);
+                claimBytes += new TextEncoder().encode(body).length;
+                const claim = JSON.parse(body);
                 claimCount += 1;
                 if (claimGate) await claimGate;
+                if ('manifest' in claim) {
+                    expect(claim).toEqual({ manifest });
+                    fullClaimCount += 1;
+                    holdsDeclaration = true;
+                } else {
+                    expect(claim).toEqual({ pluginId, manifestDigestSha256: computePluginManifestDigestV2(manifest) });
+                    if (!holdsDeclaration) return Response.json({ error: 'plugin_declaration_not_found' }, { status: 404 });
+                }
                 claimed = true;
                 return response({ intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [ref], revision: '1' } });
             }
@@ -76,6 +91,8 @@ describe('bundled Account Collection contract bootstrap', () => {
         expect(await Promise.all([ensure({ pluginId, collectionId, accountLifetime,
             readAvailability: input.readAvailability }), ensure(input)])).toEqual([true, true]);
         expect(claimCount).toBe(1);
+        expect(claimBytes).toBeLessThan(160);
+        expect(fullClaimCount).toBe(0);
         // One page census, then one exact read shared by the concurrent Collection readers.
         expect({ listCount, exactCount }).toEqual({ listCount: 1, exactCount: 1 });
         expect(store.bind(scope).readCurrentCollectionContract({ pluginId, collectionId, ref })).toMatchObject({ kind: 'available' });
@@ -85,6 +102,7 @@ describe('bundled Account Collection contract bootstrap', () => {
         store.replace({ scope, snapshot: { availabilityCursor: 2, intentReads: [], materializations: [], snapshots: [] } });
         const gate = createDeferred<void>();
         claimGate = gate.promise;
+        holdsDeclaration = false;
         const controller = new AbortController();
         const cancelled = ensure({ ...input, signal: controller.signal });
         const retained = ensure(input);
@@ -92,7 +110,8 @@ describe('bundled Account Collection contract bootstrap', () => {
         expect(await cancelled).toBe(false);
         gate.resolve();
         expect(await retained).toBe(true);
-        expect(claimCount).toBe(2);
+        expect(claimCount).toBe(3);
+        expect(fullClaimCount).toBe(1);
         store.clear();
         store.replace({ scope, snapshot: { availabilityCursor: 3, intentReads: [], materializations: [], snapshots: [] } });
         const replacementGate = createDeferred<void>();

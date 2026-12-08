@@ -1,6 +1,7 @@
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { sync } from '@/sync/sync';
@@ -28,7 +29,7 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
     | Readonly<{ ref?: never; collectionId: string }>);
 
 const normalizedContractsByManifest = new WeakMap<object, ReturnType<typeof normalizePluginAccountCollectionContractsV1>>();
-const claimBodyByManifest = new WeakMap<object, string>();
+const digestClaimBodyByManifest = new WeakMap<object, string>();
 
 function readNormalizedManifestContracts(
     pluginId: string,
@@ -44,11 +45,11 @@ function readNormalizedManifestContracts(
     return normalized;
 }
 
-function readSerializedClaimBody(manifest: object): string {
-    const cached = claimBodyByManifest.get(manifest);
+function readDigestClaimBody(manifest: Parameters<typeof computePluginManifestDigestV2>[0]): string {
+    const cached = digestClaimBodyByManifest.get(manifest);
     if (cached !== undefined) return cached;
-    const serialized = JSON.stringify({ manifest });
-    claimBodyByManifest.set(manifest, serialized);
+    const serialized = JSON.stringify({ pluginId: manifest.id, manifestDigestSha256: computePluginManifestDigestV2(manifest) });
+    digestClaimBodyByManifest.set(manifest, serialized);
     return serialized;
 }
 
@@ -87,10 +88,16 @@ export function createPluginAccountCollectionContractBootstrap(
                     authority = await dependencies.captureRequestAuthority(input.accountLifetime.scope);
                     const selection = input.readAvailability().readCurrentAccountExecution(input.pluginId);
                     if (!input.accountLifetime.isCurrent() || selection.kind !== 'available' || selection.custodyId !== selected.custodyId) return false;
-                    const response = await authority.request(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], {
+                    const { request } = authority;
+                    const sendClaim = (body: string) => request(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: readSerializedClaimBody(selected.manifest), signal: controller.signal,
+                        body, signal: controller.signal,
                     });
+                    let response = await sendClaim(readDigestClaimBody(selected.manifest));
+                    if (response.status === 404 && (await response.json())?.error === 'plugin_declaration_not_found') {
+                        if (!input.accountLifetime.isCurrent()) return false;
+                        response = await sendClaim(JSON.stringify({ manifest: selected.manifest }));
+                    }
                     if (!response.ok) return false;
                     const result = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.safeParse(await response.json());
                     if (!result.success || result.data.intent.pluginId !== input.pluginId || !input.accountLifetime.isCurrent()) return false;
