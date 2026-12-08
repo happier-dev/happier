@@ -98,3 +98,10 @@ test('server compiler roots keep cross-app composition in the test-only project'
   }
   assert.ok(browser.options.lib.includes('lib.dom.d.ts'));
 });
+
+test('the public-viewer compiler has the Server storage ambient types', () => {
+  const viewer = readProject('tsconfig.publicViewer.json');
+  const ambient = resolve(serverRoot, 'sources/storage/types.ts');
+  assert.ok(viewer.fileNames.includes(ambient),
+    'Server source reached by the viewer must resolve PrismaJson session and usage types');
+});

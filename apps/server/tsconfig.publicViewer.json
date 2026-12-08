@@ -5,6 +5,7 @@
     "jsx": "react-jsx",
     "tsBuildInfoFile": "node_modules/.cache/tsc/server.publicViewer.typecheck.tsbuildinfo"
   },
+  "files": ["sources/storage/types.ts"],
   "include": [
     "../ui/sources/components/workflows/flow/WorkflowReadOnlyViewer.ts",
     "sources/app/api/routes/share/publicArtifactViewers.d.ts",
